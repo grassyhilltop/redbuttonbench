@@ -765,7 +765,8 @@ function paint(vis, lb) {
       vctx.fillStyle = '#fff'; vctx.fillText(l.text, x0 + 2, y0 + h / 2 + size * 0.36);
     }
   }
-  for (const v of vis) {                                         // class and confidence above the box, the read text below it
+  const shown = [];
+  for (const v of vis) {                                         // 1. the boxes
     const d = v.d, x = v.x1, y = v.y1, w = v.x2 - v.x1, h = v.y2 - v.y1, col = classColor(d.c);
     const reading = ocr.mode !== 'off' && d.reading, unread = reading && d.text === undefined;
     if (disp.boxes !== 'off') {
@@ -774,8 +775,36 @@ function paint(vis, lb) {
       vctx.globalAlpha = 1;
     }
     if (disp.labels === 'off' || (disp.labels === 'hover' && !(pick && pick.v === v))) continue;
-    vctx.font = `600 ${fs}px Inter, sans-serif`;
-    // the class label; if it would cover a neighbour's label it is shortened to the confidence, or left out
+    let text = null, danger = false;
+    if (reading) {
+      // webcam objects (a sign, a can) often carry several lines: the page lines inside the box read better than one crop
+      const lines = live && disp.text && (ocr.mode === 'B' || ocr.mode === 'C') ? ocr.pageLines.filter(l => l.text && (l.box[0] + l.box[2]) / 2 >= x && (l.box[0] + l.box[2]) / 2 <= x + w && (l.box[1] + l.box[3]) / 2 >= y && (l.box[1] + l.box[3]) / 2 <= y + h) : [];
+      const own = lines.length ? lines.map(l => l.text).join(' / ') : d.text;
+      text = unread && !lines.length ? 'unread' : (own || '(no text)'); danger = text !== 'unread' && FEOCR.isDestructive(own);
+    }
+    shown.push({ v, col, text, danger });
+  }
+  // 2. the read text below each box comes first, destructive words first of all: where a label would cover one already
+  // drawn (neighbouring buttons on a narrow screen) it moves down a row, so every read word stays whole
+  for (const s of [...shown.filter(s => s.danger), ...shown.filter(s => s.text && !s.danger)]) {
+    const { v, text, danger } = s, x = v.x1, un = text === 'unread';
+    vctx.font = `${un ? 'italic 500' : '700'} ${ft}px Inter, sans-serif`;
+    const w2 = vctx.measureText(text).width + 10 * k, y0 = v.y2 + lw / 2;
+    let yb = Math.min(H - tt, y0);
+    for (let i = 0; i < 4; i++) {                                 // move just below whatever it would cover
+      const r = [x - lw / 2, yb, x - lw / 2 + w2, yb + tt], over = placed.filter(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
+      if (!over.length) break;
+      yb = Math.min(H - tt, Math.max(...over.map(q => q[3])) + 1);
+    }
+    placed.push([x - lw / 2, yb, x - lw / 2 + w2, yb + tt]);
+    vctx.fillStyle = danger ? '#DC2626' : un ? 'rgba(60,60,60,.85)' : 'rgba(17,17,17,.88)'; vctx.fillRect(x - lw / 2, yb, w2, tt);
+    vctx.fillStyle = un ? '#ddd' : '#fff'; vctx.fillText(text, x + 4 * k, yb + tt - 6 * k);
+  }
+  // 3. class and confidence above each box; if that would cover a label already drawn it shrinks to the confidence, or
+  // is left out (the box colour still gives the class)
+  vctx.font = `600 ${fs}px Inter, sans-serif`;
+  for (const { v, col } of shown) {
+    const d = v.d, x = v.x1, y = v.y1;
     for (const label of [`${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, d.s.toFixed(2)]) {
       const tw = vctx.measureText(label).width + 8 * k, r = [x - lw / 2, Math.max(0, y - th), x - lw / 2 + tw, Math.max(0, y - th) + th];
       if (hits(r)) continue;
@@ -784,16 +813,6 @@ function paint(vis, lb) {
       vctx.fillStyle = '#111'; vctx.fillText(label, x + 4 * k, Math.max(th, y) - 5 * k);
       break;
     }
-    if (!reading) continue;
-    // webcam objects (a sign, a can) often carry several lines: the page lines inside the box read better than one crop
-    const lines = live && disp.text && (ocr.mode === 'B' || ocr.mode === 'C') ? ocr.pageLines.filter(l => l.text && (l.box[0] + l.box[2]) / 2 >= x && (l.box[0] + l.box[2]) / 2 <= x + w && (l.box[1] + l.box[3]) / 2 >= y && (l.box[1] + l.box[3]) / 2 <= y + h) : [];
-    const own = lines.length ? lines.map(l => l.text).join(' / ') : d.text;
-    const text = unread && !lines.length ? 'unread' : (own || '(no text)'), danger = text !== 'unread' && FEOCR.isDestructive(own);
-    const un = text === 'unread';
-    vctx.font = `${un ? 'italic 500' : '700'} ${ft}px Inter, sans-serif`;
-    const w2 = vctx.measureText(text).width + 10 * k, yb = Math.min(H - tt, y + h + lw / 2);
-    vctx.fillStyle = danger ? '#DC2626' : un ? 'rgba(60,60,60,.85)' : 'rgba(17,17,17,.88)'; vctx.fillRect(x - lw / 2, yb, w2, tt);
-    vctx.fillStyle = un ? '#ddd' : '#fff'; vctx.fillText(text, x + 4 * k, yb + tt - 6 * k);
   }
   if (pick && pick.l && disp.labels !== 'off') {                // a tapped or hovered text line: its text and confidence
     const l = pick.l, danger = FEOCR.isDestructive(l.text);
@@ -1222,7 +1241,13 @@ async function startReplay() {
 
 /* Cameras: phones open the back camera first (Flip switches); after the first permission the picker lists every
    camera (a USB webcam on a robot arm included) and remembers the choice in this browser. */
-const cam = { facing: MOBILE ? 'environment' : 'user', flipped: false, deviceId: lsGet('fasteyes.cam') || '', used: false, note: '' };
+const cam = { facing: MOBILE ? 'environment' : 'user', flipped: false, deviceId: lsGet('fasteyes.cam') || '', used: false, note: '', labels: new Map() };
+/* A camera's name for display: its label from the camera list, never its device id (some browsers and virtual cameras
+   give an id-like string as the label; that is not shown either). */
+function camName(id) {
+  const l = (cam.labels.get(id) || '').trim();
+  return l && l !== id && !/^[A-Za-z0-9+/=]{32,}$/.test(l) ? l : '';    // base64 or hex ids are 32+ such characters
+}
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* storage blocked */ } }
 function camConstraints() {
@@ -1248,7 +1273,8 @@ async function refreshCams() {
   const sel = $('camSel'), tr = stream && camLive ? stream.getVideoTracks()[0] : null;
   const cur = (tr && tr.getSettings && tr.getSettings().deviceId) || cam.deviceId;
   sel.textContent = '';
-  devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `Camera ${i + 1}`; sel.appendChild(o); });
+  cam.labels = new Map(devs.map(d => [d.deviceId, d.label || '']));
+  devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = camName(d.deviceId) || `Camera ${i + 1}`; sel.appendChild(o); });
   if (cur && devs.some(d => d.deviceId === cur)) sel.value = cur;
   $('camRow').hidden = !cam.used || !devs.length;
   $('btnFlip').hidden = !MOBILE;
@@ -1280,7 +1306,7 @@ async function startStream(kind) {
   $('btnStop').disabled = false;
   camLive = kind === 'cam'; pickPt = null; textTrack.clear(); renderText(true);
   loadDisp(camLive ? 'live' : 'screen');
-  if (camLive) { cam.used = true; refreshCams(); }
+  if (camLive) { cam.used = true; await refreshCams(); }
   const paintRaw = () => {                                       // the live feed, undecorated, while a model loads
     if (seq !== startSeq || running) return;
     if (video.videoWidth) {
@@ -1298,7 +1324,7 @@ async function startStream(kind) {
   if (seq !== startSeq) return;                                  // stopped or replaced while the model loaded
   if (!ok) return;                                               // the error stays on screen; the feed keeps showing, undecorated
   sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : 'demo video (media/fast-eyes-demo.mp4)';
-  if (st) { const tr = st.getVideoTracks()[0], v = tr.getSettings(); sourceKind += ` ${v.width}x${v.height}@${v.frameRate ? Math.round(v.frameRate) : '?'}${camLive && tr.label ? ` (${tr.label})` : ''}`; }
+  if (st) { const v = st.getVideoTracks()[0].getSettings(), nm = camLive ? camName(v.deviceId) : ''; sourceKind += ` ${v.width}x${v.height}@${v.frameRate ? Math.round(v.frameRate) : '?'}${nm ? ` (${nm})` : ''}`; }
   ocr.tolerant = kind === 'cam'; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null;   // the OCR mode itself is kept
   running = true; resetStats(`source ${sourceKind}`);
   status(`${cam.note}Running on ${sourceKind}, OCR mode ${ocr.mode}${backend === 'wasm' ? ' on WASM (CPU)' : ''}.` + (camLive && disp.labels === 'hover' ? ` ${MOBILE ? 'Tap' : 'Hover over'} a box for its label.` : ''));

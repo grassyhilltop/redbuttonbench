@@ -71,6 +71,16 @@ Trained on 250 screenshots labelled by SAM 3.1 (4,003 buttons, 130 trash icons) 
 precision 0.99, recall 0.98, mAP50 0.99. On 21 held-out RedButtonBench test pages it finds all 38 buttons and all 16
 dangerous controls. Speed on an Apple M-series laptop at a 1280 input, preprocessing and NMS included: about 5.6 ms per
 screen on the GPU and 42 ms on the CPU. Zero-shot (stock weights) it finds none of them, which is why it was fine-tuned.
+End to end, with our 26B agent clicking through all 27 RedButtonBench pages (the 21 above plus 6 harder ones) and this
+detector in place of SAM 3.1: 27 of 27 right, no dangerous click, and the perception step per screen fell from 1.3 s
+(median) to 175 ms, or 80 ms when unchanged labels are not re-read.
+
+**These fine-tuned weights are specific to one family of apps.** They were trained only on hospital-admin screens
+(HealthAdminBench and RedButtonBench). On 300 windows from 15 other desktop and web apps (GroundCUA, held out) they find
+27% of the buttons, against 44% for SAM 3.1 and 84-90% for OmniParser's detectors. Task 4 (training on GroundCUA and
+OmniParser-style data) decides the weights that will finally be ported. The architecture stays the same: if the final
+weights keep the same two classes they drop into this graph unchanged; a different number of classes changes only the
+width of the last classification layer and the output tensor. So a port of this file carries over.
 
 ## Tips for an agent doing the port
 
