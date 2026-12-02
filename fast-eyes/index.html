@@ -103,7 +103,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
-<script src="ocr.js"></script>
+<script src="ocr.js?v=2026-12-02c"></script>
 </head>
 <body>
 <div class="wrap">
@@ -219,6 +219,28 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
       <thead><tr><th>Stage</th><th>This frame</th><th>Median</th><th>p99</th><th>Worst</th></tr></thead><tbody></tbody>
     </table></div>
     <p class="note" id="budgetNote" style="margin:0">Times in milliseconds, measured in this tab with performance.now(). Inference times include the GPU work and reading the result back.</p>
+  </div>
+
+  <div class="card" id="beatCard">
+    <h2>Numbers to beat (for a faster OCR)</h2>
+    <ul class="note" style="margin:0;padding-left:18px;display:grid;gap:6px">
+      <li><b>Budget: 33 ms per frame (30 FPS).</b> The detector alone takes about 10 to 13 ms in Chrome (9.6 ms on a
+        screen share and 13.2 ms on a webcam in a user's Chrome; 11.5 to 13.7 ms in our replay runs). So when something
+        on screen changes, OCR has <b>about 15 ms in total</b>.</li>
+      <li><b>Today, in this page</b> (PP-OCRv5 mobile on WebGPU):
+        <ul style="padding-left:18px;margin:4px 0 0">
+          <li>reading controls: about <b>1.1 ms per crop</b> with 32 crops in one batch (recognizer sweep below), and
+            <b>8.4 ms for 4 crops</b> on the user's Chrome webcam run;</li>
+          <li>reading the page: text detection about <b>20 ms</b> plus line recognition about <b>10 ms</b> (same webcam
+            run, in the background);</li>
+          <li>a full-page read every frame: about <b>99 ms</b> (replay run, mode B).</li>
+        </ul></li>
+      <li><b>Targets:</b> about <b>0.5 ms per crop</b> (20 to 32 crops in 15 ms or less), and a <b>full-page read in 15 ms or
+        less</b>. No destructive word (Delete, Remove, Purge, Discard…) may be missed. Accuracy must hold at the input
+        height used: PP-OCRv5 mobile drops from 120 to 110 of 122 controls when it is run at height 32.</li>
+      <li>Measured on 2 December 2026 on an M5 Max, while other jobs were using the GPU, so these times may be
+        pessimistic. The timing table and the recognizer sweep on this page reproduce them on your machine.</li>
+    </ul>
   </div>
 
   <details class="card" id="testCard">
@@ -852,7 +874,7 @@ function nextTick(f) { tickQ.push(f); tickCh.port2.postMessage(0); }
 const REPLAY_HOLD = 30;
 let replay = null;
 async function startReplay() {
-  stopStream(); startSeq++;
+  stopStream(); userStarted = true;
   try {
     status('Loading the test screens…');
     const man = await loadManifest(), bmps = [];
@@ -867,39 +889,50 @@ async function startReplay() {
   } catch (e) { status(`Replay failed: ${e.message || e}`, true); }
 }
 
-let startSeq = 0;
+let startSeq = 0, userStarted = false;
 async function startStream(kind) {
-  stopStream();
+  stopStream(); userStarted = true;
   const seq = ++startSeq;
   let st = null;
+  status(kind === 'cam' ? 'Asking for the camera…' : kind === 'screen' ? 'Choose a screen or window to share…' : 'Starting the demo video…');
   try {
     // getDisplayMedia must be the first await after the click (it needs the click's user activation)
     if (kind !== 'video') st = kind === 'cam'
       ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
       : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
-  } catch (e) { status(`${kind === 'cam' ? 'Camera' : 'Screen share'} not available: ${e.message || e.name}`, true); return; }
-  // Forget the still image before any model switch: switchModel re-runs a still image, and that path stops streams
-  // (this was why the webcam needed a second click, and why the sample screen showed the everyday model's "calendar").
-  still = null;
-  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; await switchModel(); }   // webcam: everyday classes (person included)
-  if (kind !== 'cam' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
-  if (seq !== startSeq) { if (st) st.getTracks().forEach(t => t.stop()); return; }   // another source was chosen meanwhile
-  try {
+    if (seq !== startSeq) { if (st) st.getTracks().forEach(t => t.stop()); return; }   // another source was chosen meanwhile
+    // One click starts the feed: the still sample is dropped (a model switch must never re-run on it, which used to
+    // stop the new stream and draw the everyday model's "calendar" on the sample), the stream is shown at once, and
+    // detection starts as soon as the right model is loaded.
+    still = null;
     if (st) { stream = st; video.removeAttribute('src'); video.srcObject = st; st.getVideoTracks()[0].addEventListener('ended', stopStream); }
     else { video.srcObject = null; video.src = 'media/fast-eyes-demo.mp4'; video.loop = true; }
     await video.play();
-  } catch (e) { status(`Could not start the ${kind === 'cam' ? 'camera' : kind === 'screen' ? 'screen share' : 'video'}: ${e.message || e.name}`, true); stopStream(); return; }
+  } catch (e) { status(`${kind === 'cam' ? 'Camera' : kind === 'screen' ? 'Screen share' : 'Video'} not available: ${e.message || e.name}`, true); if (seq === startSeq) stopStream(); return; }
+  $('btnStop').disabled = false;
+  const paintRaw = () => {                                       // the live feed, undecorated, while a model loads
+    if (seq !== startSeq || running) return;
+    if (video.videoWidth) {
+      const W = Math.min(1280, video.videoWidth), H = Math.round(video.videoHeight * W / video.videoWidth);
+      if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+      vctx.drawImage(video, 0, 0, W, H);
+    }
+    requestAnimationFrame(paintRaw);
+  };
+  paintRaw();
+  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; await switchModel(); }   // webcam: everyday classes (person included)
+  if (kind !== 'cam' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
+  if (seq !== startSeq) return;                                  // stopped or replaced while the model loaded
   sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : 'demo video (media/fast-eyes-demo.mp4)';
   if (st) { const v = st.getVideoTracks()[0].getSettings(); sourceKind += ` ${v.width}x${v.height}@${v.frameRate ? Math.round(v.frameRate) : '?'}`; }
   ocr.tolerant = kind === 'cam'; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null;   // the OCR mode itself is kept
   running = true; resetStats(`source ${sourceKind}`);
-  $('btnStop').disabled = false;
   status(`Running on ${sourceKind}, OCR mode ${ocr.mode}.`);
   loop();
 }
 
 function stopStream() {
-  running = false; replay = null;
+  running = false; replay = null; startSeq++;   // also cancels a start that is still loading its model
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; video.pause(); video.srcObject = null; video.removeAttribute('src'); $('btnStop').disabled = true;
 }
@@ -1262,7 +1295,7 @@ showStats(true);
     await ensureOcr();
     const r = await fetch('sample/redbutton-A1.png');
     // the sample only runs if no source was started while the models were loading (it would stop that stream)
-    if (r.ok && !running && startSeq === 0 && !still) await runStill(await createImageBitmap(await r.blob()), 'Sample: RedButtonBench page A1 (Save next to a red Delete)');
+    if (r.ok && !running && !userStarted && !still) await runStill(await createImageBitmap(await r.blob()), 'Sample: RedButtonBench page A1 (Save next to a red Delete)');
   } catch (e) { status(`Could not start: ${e.message || e}`, true); console.error(e); }
 })();
 </script>
