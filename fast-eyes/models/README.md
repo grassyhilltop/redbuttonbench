@@ -78,11 +78,31 @@ screen on the GPU and 42 ms on the CPU. Zero-shot (stock weights) it finds none 
    hardware. Then compare each later stage (quantised model, HLS or RTL simulation, the board) with that same file.
 2. Compare the post-processed detections, not only the raw tensor. Boxes within a pixel or two and the same two
    detections above 0.25 is a working port.
-3. Quantisation: int8 accuracy has **not** been measured yet. Calibrate on screenshots, not natural photos (the
-   reference page is a start; ask for more). If scores drift, keep the last Convs of the head and the final Sigmoid in
-   higher precision first, and check the two attention blocks (Softmax) next.
+3. Quantisation, measured on CPU with onnxruntime on our held-out pages (the 21 RedButtonBench pages and 56
+   validation screenshots):
+   - INT8 on the **whole** graph finds nothing: the final Concat puts box coordinates (0-640) and class scores (0-1)
+     in one tensor with one INT8 scale, so every score rounds to 0. Keep the head's decode (the Reshape / Concat /
+     Split / Sigmoid / Mul / Add / Sub / Div nodes after the last convolutions) in float, or on the host.
+   - Every convolution INT8 (weights per output channel, activations per tensor, MinMax calibration on 64 screenshots)
+     with the decode in float: all 38 buttons and all 16 dangerous controls still found; on 56 validation pages button
+     recall 0.909 (fp32 0.916), but trash-can-icon recall drops from 0.61 to 0.32. 16-bit activations bring it back
+     (0.59). So: 8-bit weights are fine; keep 16-bit activations, at least in the head's class branch.
+   - 4-bit weights by post-training quantization collapse (5-14 of 38 buttons, whatever the recipe). A
+     quantization-aware fine-tune is queued; plan on quantization-aware training for anything below 8 bits.
+   - A warning from a related test: every 2-bit and ternary post-training build of a small vision-language model we
+     tried (LFM2.5-VL-450M) returned garbage, and breakage did not follow bit order (6-bit broke where 5-bit did not).
+     Plan on quantization-aware training and a re-test at every level, not a sweep that stops at the first failure.
 4. Shapes are fixed, so every tensor size can be computed ahead of time. The three MaxPool layers are the chained
    5×5 SPPF pools (stride 1, padding 2) on the 20×20 map, and the largest activations are on the 80×80 map.
 5. To swap in new weights later, keep the graph and replace the initialisers: the pretrained twin shows the layout
    stays the same.
-6. AGPL-3.0 applies to the weights and anything derived from them. The training and export scripts are in `src/`.
+6. Licences, file by file:
+   - `yoloe26n-ui-640.onnx`, `yoloe26n-ui-1280x736.onnx`, `yoloe26n-pretrained-2cls-640.onnx`,
+     `yoloe26n-pf-everyday-640.onnx`, `yoloe26n-pf-640.onnx.part*`, `yoloe26n-prompt-640.onnx`: AGPL-3.0 (Ultralytics
+     YOLOE-26 and derivatives; a commercial Ultralytics Enterprise licence exists for closed use). Training and export
+     scripts are in `src/`.
+   - `mobileclip2_b_text_w16.onnx.part*`: Apple MobileCLIP2-B, research use only (apple-amlr). Only the browser's
+     typed-prompt mode uses it; the FPGA graph does not.
+   - `clip-bpe-merges.txt`: OpenAI CLIP tokenizer data, MIT.
+   - An MIT-licensed alternative detector exists (Microsoft OmniParser `icon_detect_v3`, YOLOv9-E, 281 MB, about 1.6 s
+     per screen on a laptop CPU); a fine-tune of it on the same screens is being tested so the licence can be chosen.
