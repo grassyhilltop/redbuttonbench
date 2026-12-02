@@ -1,0 +1,88 @@
+# Fast Eyes UI detector: model files and porting notes
+
+A small YOLOE-26n detector, fine-tuned to find **buttons** and **trash-can icons** on screenshots. It is the fast
+replacement we are testing for SAM 3.1 in a computer-use agent's "eyes".
+
+- **Live demo:** https://grassyhilltop.github.io/redbuttonbench/fast-eyes/ (runs in the browser with WebGPU, falling back to
+  WASM; webcam, screen share or an image; nothing leaves the browser)
+- **Model list with sha256:** https://grassyhilltop.github.io/redbuttonbench/fast-eyes/models/
+- **Same files on GitHub:** https://github.com/grassyhilltop/redbuttonbench/tree/main/fast-eyes/models
+- **Training and export source:** https://grassyhilltop.github.io/redbuttonbench/fast-eyes/src/
+
+## The file to port
+
+| | |
+|---|---|
+| File | `yoloe26n-ui-640.onnx` (9.9 MB) |
+| Direct download | https://grassyhilltop.github.io/redbuttonbench/fast-eyes/models/yoloe26n-ui-640.onnx |
+| Mirror | https://raw.githubusercontent.com/grassyhilltop/redbuttonbench/main/fast-eyes/models/yoloe26n-ui-640.onnx |
+| sha256 | `0863961ec37f90f064dbc953e56223d9fb92956bf3bc00c1c5005d0b654e6d49` |
+| Size | about 2.4 M weights (2,432,013 values in the ONNX initialisers), fp32 |
+| Format | ONNX opset 17, static shapes, batch 1, exported by Ultralytics 8.4.225 |
+| Licence | AGPL-3.0 (Ultralytics YOLOE-26 and derivatives) |
+
+Two other files with the **same graph** (same nodes, same weight shapes, so new weights drop in with no graph change):
+
+- `yoloe26n-pretrained-2cls-640.onnx`: the stock pretrained weights in the identical graph. Useful to check that a
+  weight-swap path works; it finds no UI controls.
+- `yoloe26n-ui-1280x736.onnx`: the same fine-tuned weights at a 1280×736 input (screen aspect; sharper on small
+  buttons). Use it only if the hardware has room for the larger feature maps.
+
+## Interface
+
+**Input** `images`: float32 `[1, 3, 640, 640]`, RGB, values 0 to 1 (pixel / 255), **no mean or std**. Letterbox the
+screenshot: scale it to fit 640×640 keeping its aspect ratio (bilinear), centre it, fill the rest with grey 114.
+
+**Output** `output0`: float32 `[1, 6, 8400]`, one column per anchor.
+
+- Rows 0 to 3: box centre x, centre y, width, height, in 640-pixel input coordinates (already decoded; there is no DFL
+  step to run).
+- Rows 4 and 5: class scores for `button` and `trash can icon`, already passed through a sigmoid (0 to 1).
+- 8,400 anchors = 80×80 + 40×40 + 20×20 grid cells (strides 8, 16, 32).
+
+**Post-processing** (not in the graph; cheap on a CPU): score = max of rows 4 and 5; keep anchors with score ≥ 0.25;
+sort by score; greedy NMS at IoU 0.5; undo the letterbox (subtract the padding, divide by the scale).
+
+## Ops in the graph (368 nodes)
+
+Conv 102, Mul 90, Sigmoid 88, Concat 23, Add 22, Reshape 12, Split 11, Transpose 4, MatMul 4, MaxPool 3, Softmax 2,
+Resize 2, Slice 2, Sub 2, Div 1.
+
+- Most Sigmoid + Mul pairs are SiLU activations; batch norm is already folded into the Convs.
+- MatMul and Softmax come from two small attention blocks (`/model.10/.../attn` and `/model.22/.../attn`), both on the
+  20×20 map: 400 tokens and 2 heads, so a 400×400 attention matrix per head. Everything else is convolutional.
+- Both Resize nodes are nearest-neighbour ×2 upsampling (`asymmetric`, `floor`).
+- The class embeddings for the two classes are fused into the head as constants, so the text model used in the demo's
+  "type what to find" mode is **not** needed on the FPGA.
+
+## Reference input and output (to check a port number for number)
+
+In `models/reference/` on the site and on GitHub:
+
+- `redbutton-A1-letterboxed-640.png`: a RedButtonBench page already letterboxed to 640×640. Divide by 255, convert to
+  NCHW, and that is the exact input tensor.
+- `redbutton-A1-output0.npy`: the `[1, 6, 8400]` output from onnxruntime 1.32.0 on the CPU for that input.
+- `redbutton-A1-dets.json`: the post-processed result: two buttons (Save at score 0.907 and the red Delete at 0.902),
+  with their boxes in 640 space and in the original page's pixels.
+
+## How well it works (our measurements)
+
+Trained on 250 screenshots labelled by SAM 3.1 (4,003 buttons, 130 trash icons) and validated on 56 held-out pages:
+precision 0.99, recall 0.98, mAP50 0.99. On 21 held-out RedButtonBench test pages it finds all 38 buttons and all 16
+dangerous controls. Speed on an Apple M-series laptop at a 1280 input, preprocessing and NMS included: about 5.6 ms per
+screen on the GPU and 42 ms on the CPU. Zero-shot (stock weights) it finds none of them, which is why it was fine-tuned.
+
+## Tips for an agent doing the port
+
+1. Load the ONNX in onnxruntime first and reproduce `redbutton-A1-output0.npy` from the reference PNG before touching
+   hardware. Then compare each later stage (quantised model, HLS or RTL simulation, the board) with that same file.
+2. Compare the post-processed detections, not only the raw tensor. Boxes within a pixel or two and the same two
+   detections above 0.25 is a working port.
+3. Quantisation: int8 accuracy has **not** been measured yet. Calibrate on screenshots, not natural photos (the
+   reference page is a start; ask for more). If scores drift, keep the last Convs of the head and the final Sigmoid in
+   higher precision first, and check the two attention blocks (Softmax) next.
+4. Shapes are fixed, so every tensor size can be computed ahead of time. The three MaxPool layers are the chained
+   5×5 SPPF pools (stride 1, padding 2) on the 20×20 map, and the largest activations are on the 80×80 map.
+5. To swap in new weights later, keep the graph and replace the initialisers: the pretrained twin shows the layout
+   stays the same.
+6. AGPL-3.0 applies to the weights and anything derived from them. The training and export scripts are in `src/`.
