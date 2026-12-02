@@ -106,3 +106,28 @@ screen on the GPU and 42 ms on the CPU. Zero-shot (stock weights) it finds none 
    - `clip-bpe-merges.txt`: OpenAI CLIP tokenizer data, MIT.
    - An MIT-licensed alternative detector exists (Microsoft OmniParser `icon_detect_v3`, YOLOv9-E, 281 MB, about 1.6 s
      per screen on a laptop CPU); a fine-tune of it on the same screens is being tested so the licence can be chosen.
+
+## OCR models (PP-OCRv5 mobile, version 2 of the demo)
+
+The page reads the detector's boxes with PP-OCRv5 mobile (PaddleOCR, **Apache-2.0**), called directly on onnxruntime-web
+as two sessions (text detection, recognition), so the recognizer can read detector boxes with no text detection and
+each stage is timed. Source: PaddlePaddle's official ONNX exports, the same files the PaddleOCR.js SDK
+(`@paddleocr/paddleocr-js` 0.4.2) downloads, from
+`https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/<model>_onnx_infer.tar`.
+Prepared by `scripts/ocr_web/prepare_models.py` in tiny-cua; file list with sha256 in `ocr-models.json`.
+
+| File | Size | Model | Change from the official file |
+|---|---|---|---|
+| `ppocrv5-mobile-det.onnx` | 4.8 MB | PP-OCRv5_mobile_det | none |
+| `ppocrv5-mobile-rec-en.onnx` | 7.8 MB | en_PP-OCRv5_mobile_rec (436 characters) | outputs `idx` (ArgMax, int32) and `prob` (ReduceMax) appended after the softmax; input height made dynamic |
+| `ppocrv5-mobile-rec.onnx` | 16.5 MB | PP-OCRv5_mobile_rec (18,383 characters: Chinese, English, Japanese) | same as above |
+| `*.dict.txt` | | the recognizers' dictionaries, one entry per line | class 0 = CTC blank, 1..n = the lines, n+1 = space |
+
+- Recognition input `x`: float32 `[N, 3, 48, W]`, **BGR**, `(pixel / 255 - 0.5) / 0.5`, the crop resized to height 48
+  keeping its aspect ratio and right-padded with zeros (W at least 320). Output `idx` / `prob` `[N, W/8]`; greedy CTC:
+  drop repeats, then blanks. The appended outputs only avoid reading back `N x W/8 x classes` floats (94 MB for 32
+  crops of width 320 with the 18,383-character model); weights and the softmax output are unchanged.
+- Text detection input `x`: float32 `[1, 3, H, W]`, H and W multiples of 32, BGR, ImageNet mean / std in PaddleOCR's
+  channel order (`(B/255 - 0.485) / 0.229`, then G with 0.456 / 0.224, R with 0.406 / 0.225). Output: a text
+  probability map `[1, 1, H, W]`; boxes = components above 0.3 with mean score at least 0.6, grown by DB's unclip
+  (ratio 1.5).

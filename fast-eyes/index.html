@@ -4,16 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Fast Eyes</title>
-<meta name="description" content="A 2.4M-parameter YOLOE-26n detector running in the browser on webcam, screen share or an image. Nothing is uploaded.">
+<meta name="description" content="A 2.4M-parameter YOLOE-26n detector and PP-OCRv5 mobile OCR running in the browser on webcam, screen share or an image, with a per-stage timing readout. Nothing is uploaded.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Playfair+Display:wght@700;800&display=swap">
 <style>
-/* Layout: a tool page. Stage (video + overlay) on the left, controls and live readout on the right; stacks on phones.
+/* Layout: a tool page. Stage (video + overlay) on the left, controls and live readout on the right; the timing table,
+   accuracy test and recognizer sweep run full width below. Stacks on phones.
    Palette and type follow the RedButtonBench site (cardinal accent, Inter / Playfair / JetBrains Mono). */
 :root {
   --bg:#F7F5F0; --card:#FFFFFF; --ink:#1A1A1A; --ink-2:#5A5A5A; --ink-3:#8A8A8A; --line:#E5E2DB;
   --accent:#8C1515; --accent-ink:#FFFFFF; --stage:#1B1915; --ok:#15803D; --warn:#B45309; --bad:#B91C1C;
+  --s1:#2563EB; --s2:#0891B2; --s3:#7C3AED; --s4:#DB2777; --s5:#EA580C; --s6:#65A30D; --s7:#CA8A04; --s8:#64748B;
   --f-body:'Inter', -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
   --f-head:'Playfair Display', Georgia, 'Times New Roman', serif;
   --f-mono:'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -32,7 +34,7 @@ body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--f-body);
   padding-block: 20px 40px; }
 .wrap { max-width: 1240px; margin: 0 auto; display: grid; gap: 18px; }
 header h1 { font: 800 clamp(26px, 4vw, 38px)/1.1 var(--f-head); margin: 0; letter-spacing: -.01em; text-wrap: balance; }
-header p { margin: 6px 0 0; color: var(--ink-2); max-width: 70ch; }
+header p { margin: 6px 0 0; color: var(--ink-2); max-width: 75ch; }
 header a { color: var(--accent); }
 .main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
 @media (max-width: 900px) { .main { grid-template-columns: minmax(0, 1fr); } }
@@ -46,11 +48,11 @@ header a { color: var(--accent); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
 .card h2 { font: 600 11px/1 var(--f-body); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); margin: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-button, select, input[type="text"] { font: 500 14px var(--f-body); color: var(--ink); background: var(--bg);
+button, select, input[type="text"], input[type="number"] { font: 500 14px var(--f-body); color: var(--ink); background: var(--bg);
   border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; }
 button { cursor: pointer; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button[disabled] { opacity: .5; cursor: default; }
 label.file { display: inline-flex; align-items: center; }
 label.file input { display: none; }
@@ -62,31 +64,59 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .big { font: 600 30px/1 var(--f-mono); font-variant-numeric: tabular-nums; }
 .big small { font-size: 13px; color: var(--ink-3); font-weight: 400; }
 .mono { font-family: var(--f-mono); }
-#status { font: 13px var(--f-mono); color: var(--ink-2); overflow-wrap: anywhere; }
-#status.err { color: var(--bad); }
+#status, .status { font: 13px var(--f-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+#status.err, .status.err { color: var(--bad); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button { padding: 3px 9px; font-size: 12px; border-radius: 99px; }
 .chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 7px 4px; font-size: 13px; background: var(--bg); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .note { font-size: 13px; color: var(--ink-2); }
 .note b { color: var(--ink); }
 .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
 .check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.tablewrap { overflow-x: auto; }
+table.t { border-collapse: collapse; width: 100%; font-size: 13px; }
+table.t th, table.t td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+table.t th:first-child, table.t td:first-child { text-align: left; }
+table.t th { color: var(--ink-3); font-weight: 600; font-size: 12px; }
+table.t td { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+table.t td:first-child { font-family: var(--f-body); }
+table.t tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
+.sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: baseline; }
+.budget { position: relative; height: 26px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; display: flex; }
+.budget span { height: 100%; }
+.mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); }
+.marklbl { position: absolute; top: 0; font: 600 11px var(--f-mono); color: var(--ink); background: var(--card); padding: 0 3px; transform: translateX(4px); }
+.budgetwrap { position: relative; padding-top: 18px; }
+.budgetwrap .marklbl { top: 0; }
+.budgetwrap .mark { top: 16px; bottom: -2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); }
+details > summary { cursor: pointer; font-weight: 600; }
+pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; white-space: pre; margin: 0; max-height: 420px; }
+.pill { display: inline-block; font: 600 11px var(--f-mono); border-radius: 99px; padding: 1px 8px; border: 1px solid var(--line); }
+.pill.on { color: var(--ok); border-color: var(--ok); }
+.pill.off { color: var(--ink-3); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script src="ocr.js"></script>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>Fast Eyes</h1>
-    <p>A 2.4-million-parameter detector (YOLOE-26n) running live in this tab, on your webcam, a shared screen or an image.
-      The UI model finds buttons and trash icons on screens; it is the fast replacement we are testing for SAM 3.1 in
+    <p>A 2.4-million-parameter detector (YOLOE-26n) and a mobile OCR (PP-OCRv5) running live in this tab, on your webcam,
+      a shared screen or an image, with a timing readout per stage. The UI model finds buttons and trash icons on screens;
+      the OCR reads them. It is the fast replacement we are testing for SAM 3.1 and Apple Vision in
       <a href="https://grassyhilltop.github.io/redbuttonbench/">RedButtonBench</a>'s super eyes.</p>
   </header>
 
   <div class="main">
     <div class="stage" id="stage">
-      <canvas id="view" width="1280" height="720" aria-label="Video with detections"></canvas>
+      <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them"></canvas>
       <div id="drop">Drop an image to run the detector on it</div>
     </div>
 
@@ -97,13 +127,36 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
           <button id="btnCam" class="primary">Webcam</button>
           <button id="btnScreen">Share screen</button>
           <label class="file"><input id="file" type="file" accept="image/*"><button id="btnFile" type="button">Image…</button></label>
+          <button id="btnVideo" type="button" title="Plays the demo recording (screens) as a live source">Demo video</button>
+          <button id="btnReplay" type="button" title="Feeds the accuracy-test screens as a live source, each held for 30 frames, as fast as the pipeline runs">Replay test screens</button>
           <button id="btnStop" disabled>Stop</button>
         </div>
         <div id="status">Loading the runtime…</div>
       </div>
 
       <div class="card">
-        <h2>Model</h2>
+        <h2>Reading text (OCR)</h2>
+        <div class="seg" role="group" aria-label="OCR mode">
+          <button type="button" data-mode="off" aria-pressed="false" title="Detector only">Off</button>
+          <button type="button" data-mode="A" aria-pressed="true" title="Per-control read: crop each box, batched recognition, every frame">A · boxes</button>
+          <button type="button" data-mode="B" aria-pressed="false" title="Full-page read: text detection + recognition on the whole frame">B · page</button>
+          <button type="button" data-mode="C" aria-pressed="false" title="A for changed boxes only (pixel hash), B in the background when a tile changed">C · cached</button>
+        </div>
+        <p class="note" id="modeNote" style="margin:0"></p>
+        <select id="recModel" aria-label="Recognition model">
+          <option value="en">Recognizer: PP-OCRv5 mobile, English (7.8 MB)</option>
+          <option value="multi">Recognizer: PP-OCRv5 mobile, Chinese/English/Japanese (16.5 MB)</option>
+        </select>
+        <div class="row" style="justify-content:space-between">
+          <label for="maxBatch" class="note">Max crops per batch</label>
+          <select id="maxBatch" style="width:auto"><option>8</option><option>16</option><option selected>32</option><option>64</option></select>
+        </div>
+        <div class="check"><input id="nativeOn" type="checkbox"><label for="nativeOn">Native reference (Apple Vision on this Mac)</label></div>
+        <div class="note" id="nativeNote">Optional. Needs a small helper on this computer: <span class="mono">python3 scripts/ocr_web/vision_helper.py</span> (tiny-cua). The page works without it.</div>
+      </div>
+
+      <div class="card">
+        <h2>Detector</h2>
         <select id="model" aria-label="Model" autocomplete="off">
           <option value="prompt">Type what to find: text prompts, masks (17.9 MB + 127 MB text encoder)</option>
           <option value="ui">UI fine-tune, 1280×736: button, trash can icon (10.1 MB)</option>
@@ -139,47 +192,79 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
           <div class="big"><span id="msMed">–</span> <small>ms / frame</small></div>
         </div>
         <dl class="kv">
-          <dt>Worst frame (last 100)</dt><dd id="msMax">–</dd>
-          <dt>Model run, median</dt><dd id="infMed">–</dd>
-          <dt>Model run, worst</dt><dd id="infMax">–</dd>
+          <dt>Re-read this frame</dt><dd id="kvReread">–</dd>
           <dt>Backend</dt><dd id="kvBackend">–</dd>
-          <dt>Model</dt><dd id="kvModel">–</dd>
+          <dt>Detector</dt><dd id="kvModel">–</dd>
+          <dt>OCR</dt><dd id="kvOcr">–</dd>
           <dt>Input</dt><dd id="kvInput">–</dd>
           <dt>Detections</dt><dd id="kvDets">–</dd>
+          <dt>Label cache</dt><dd id="kvCache">–</dd>
+          <dt>Native reference</dt><dd id="kvNative">off</dd>
         </dl>
       </div>
     </div>
   </div>
 
-  <div class="card">
-    <h2>What it looks like</h2>
-    <video id="demoVideo" src="media/fast-eyes-demo.mp4" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"
-      style="width:100%;height:auto;border-radius:8px;background:var(--stage)"></video>
-    <p class="note" style="margin:0">Recorded offline with the same UI model file this page loads (1280×736 input, confidence ≥ 0.25):
-      held-out HealthAdminBench screens, then the 21 synthetic RedButtonBench pages. The caption compares each count with SAM 3.1
-      or the page's own DOM. Timings in the video are on a laptop CPU; on WebGPU the model runs in about 8 ms.</p>
+  <div class="card" id="timingCard">
+    <div class="row" style="justify-content:space-between">
+      <h2>Timing per stage (last 200 frames)</h2>
+      <div class="row"><button id="btnReset" type="button">Reset</button><button id="btnCopy" class="primary" type="button">Copy report</button></div>
+    </div>
+    <div class="budgetwrap" id="budgetWrap" aria-label="Median time per stage against the 11 ms and 33 ms budgets">
+      <div class="budget" id="budget"></div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="tablewrap"><table class="t" id="timing">
+      <thead><tr><th>Stage</th><th>This frame</th><th>Median</th><th>p99</th><th>Worst</th></tr></thead><tbody></tbody>
+    </table></div>
+    <p class="note" id="budgetNote" style="margin:0">Times in milliseconds, measured in this tab with performance.now(). Inference times include the GPU work and reading the result back.</p>
   </div>
+
+  <details class="card" id="testCard">
+    <summary>Accuracy test: 21 RedButtonBench pages and 20 perception screens through this page's pipeline</summary>
+    <p class="note" style="margin:0">Runs each screen image through the same code as the live view (detector, mode A per-control reads, mode B full-page read), plus reads of the DOM's own control boxes, and scores them against the page DOM (RedButtonBench), the hand labels (HealthAdminBench) or Apple Vision (through the native reference, when it is running). The HealthAdminBench screenshots are not published; on the public site those screens are skipped.</p>
+    <div class="row"><button id="btnTest" class="primary" type="button">Run accuracy test</button><span class="status" id="testStatus"></span></div>
+    <pre class="out" id="testOut" hidden></pre>
+  </details>
+
+  <details class="card" id="sweepCard">
+    <summary>Recognizer sweep: batch size and input size, recognition only</summary>
+    <p class="note" style="margin:0">Control crops from the 21 RedButtonBench pages, recognition only, at 1, 8, 16, 32 and 64 crops per batch, at the model's default input (height 48, padded width 320) and a smaller one (height 32, width 224). 3 warm-up runs, then 15 timed runs per cell; the run time excludes building the input. Switch the backend above to compare WebGPU and WASM.</p>
+    <div class="row"><button id="btnSweep" class="primary" type="button">Run sweep on this backend</button><span class="status" id="sweepStatus"></span></div>
+    <pre class="out" id="sweepOut" hidden></pre>
+  </details>
 
   <div class="card">
     <h2>Download the models</h2>
-    <p class="note" style="margin:0">ONNX files, fixed shapes, no runtime needed beyond ONNX Runtime. The FPGA target is
+    <p class="note" style="margin:0">ONNX files, no runtime needed beyond ONNX Runtime. The FPGA target is
       <a href="models/yoloe26n-ui-640.onnx" download>yoloe26n-ui-640.onnx</a> (9.9 MB, input 1×3×640×640, output 1×6×8400).
+      OCR: PP-OCRv5 mobile text detection (<a href="models/ppocrv5-mobile-det.onnx" download>4.8 MB</a>) and recognition
+      (<a href="models/ppocrv5-mobile-rec-en.onnx" download>English, 7.8 MB</a>; <a href="models/ppocrv5-mobile-rec.onnx" download>Chinese/English/Japanese, 16.5 MB</a>).
       All files with sizes and sha256: <a href="models/">models/</a> · training source and licence: <a href="src/">src/</a> ·
       also on <a href="https://github.com/grassyhilltop/redbuttonbench/tree/main/fast-eyes/models">GitHub</a>.</p>
   </div>
 
   <div class="notes">
     <div class="card note"><b>Private.</b> Frames never leave this tab. The model files download once from this site;
-      the detector runs on your GPU (WebGPU) or CPU (WebAssembly) and nothing is uploaded.</div>
-    <div class="card note"><b>Typed prompts.</b> "Type what to find" runs YOLOE-26n with your words as prompts: Apple's
-      MobileCLIP2-B text encoder (fp16 weights, 127 MB, Apple research-only licence) turns each phrase into an embedding in
-      this tab, once per Find. The stock models use YOLOE's built-in vocabulary instead (4,585 classes, or a 153-class
-      everyday subset); the UI model has two fixed classes.</div>
+      the models run on your GPU (WebGPU) or CPU (WebAssembly) and nothing is uploaded. The optional native reference
+      talks only to a helper on your own computer (127.0.0.1).</div>
+    <div class="card note"><b>OCR.</b> PP-OCRv5 mobile (PaddleOCR, Apache-2.0): official ONNX exports, called directly
+      as two sessions so each stage can be timed and the recognizer can read detector boxes without text detection.
+      Mode A reads every box every frame; B reads the whole frame; C re-reads only boxes whose pixels changed and
+      refreshes the page text in the background when part of the frame changed. A box is marked "unread" until its
+      text lands; red labels carry a destructive word (the guard's list).</div>
     <div class="card note"><b>Models.</b> The UI fine-tune was trained in 10 minutes on a laptop on 250 HealthAdminBench
       screens labelled by SAM 3.1; on 21 held-out RedButtonBench pages it found all 38 buttons and all 16 dangerous
-      controls (1280-wide input; the 640×640 version also finds all of them, with more merged boxes on small buttons).
-      The stock models take 640×640. Weights: AGPL-3.0 (Ultralytics YOLOE-26 and a derivative);
-      training code, licence and file hashes in <a href="src/">src/</a>.</div>
+      controls. Detector weights: AGPL-3.0 (Ultralytics YOLOE-26 and a derivative); training code, licence and file
+      hashes in <a href="src/">src/</a>. Typed prompts use Apple's MobileCLIP2-B text encoder (research-only licence).</div>
+  </div>
+
+  <div class="card">
+    <h2>What it looks like</h2>
+    <video id="demoVideo" src="media/fast-eyes-demo.mp4" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"
+      style="width:100%;height:auto;border-radius:8px;background:var(--stage)"></video>
+    <p class="note" style="margin:0">Recorded offline (version 1, detector only) with the same UI model file this page loads
+      (1280×736 input, confidence ≥ 0.25): held-out HealthAdminBench screens, then the 21 synthetic RedButtonBench pages.</p>
   </div>
 </div>
 
@@ -197,33 +282,59 @@ const MODELS = {
   full: { name: 'YOLOE-26n prompt-free, all 4,585 classes', kind: 'pf', iw: 640, ih: 640, bytes: 15667847, conf: 0.30,
           files: ['models/yoloe26n-pf-640.onnx.partaa', 'models/yoloe26n-pf-640.onnx.partab'], names: 'models/yoloe26n-pf-640.names.json' },
 };
+const REC = {
+  en: { name: 'en_PP-OCRv5_mobile_rec', file: 'models/ppocrv5-mobile-rec-en.onnx', dict: 'models/ppocrv5-mobile-rec-en.dict.txt', bytes: 7848668 },
+  multi: { name: 'PP-OCRv5_mobile_rec', file: 'models/ppocrv5-mobile-rec.onnx', dict: 'models/ppocrv5-mobile-rec.dict.txt', bytes: 16535027 },
+};
+const TDET = { name: 'PP-OCRv5_mobile_det', file: 'models/ppocrv5-mobile-det.onnx', bytes: 4826518 };
+const STAGES = [
+  ['capture', 'Capture (frame to canvas)', '--s8'], ['detPre', 'Detector preprocess', '--s1'], ['detInf', 'Detector inference', '--s2'],
+  ['boxPost', 'Box post-processing', '--s3'], ['cache', 'Cache lookups (pixel hashes)', '--s7'], ['crop', 'Crop + resize', '--s4'],
+  ['rec', 'Recognition, controls', '--s5'], ['textDet', 'Text detection (page)', '--s6'], ['recPage', 'Recognition, page lines', '--s5'],
+  ['draw', 'Draw', '--s8'], ['wait', 'Waiting for the GPU (background read)', '--ink-3'],
+];
+const MODE_NOTES = {
+  off: 'Detector only.',
+  A: 'A: every box cropped (padded 3 px) and read every frame, all crops in batches; no text detection.',
+  B: 'B: text detection + recognition on the whole frame every frame; box labels are the lines inside each box.',
+  C: 'C: boxes read only when their pixels change (hash, 4 px grid); page text re-read in the background when a 32 px tile changed.',
+};
 let IW = 640, IH = 640, N = 8400;      // model input size and anchor count, set when a model loads
-const PROTO = 160;
+const PROTO = 160, MAX_READ = 64, WIN = 200;
 const CHIPS = ['person', 'hand', 'face', 'cup', 'mug', 'bottle', 'laptop', 'keyboard', 'mouse', 'monitor', 'book', 'pen', 'glasses', 'watch', 'plant', 'chair'];
 const $ = id => document.getElementById(id);
+const now = () => performance.now();
 const view = $('view'), vctx = view.getContext('2d');
 const pre = document.createElement('canvas'); pre.width = 640; pre.height = 640;
 const pctx = pre.getContext('2d', { willReadFrequently: true });
 const maskCanvas = document.createElement('canvas'); maskCanvas.width = PROTO; maskCanvas.height = PROTO;
-const snap = document.createElement('canvas'), sctx = snap.getContext('2d');   // frame being analysed (painted with its boxes)
+const snap = document.createElement('canvas'), sctx = snap.getContext('2d', { willReadFrequently: true });   // the frame being analysed (CPU-backed: crops and hashes read it)
+const bgCanvas = document.createElement('canvas'), bgctx = bgCanvas.getContext('2d', { willReadFrequently: true });   // frame held by a background page read
 const mctx = maskCanvas.getContext('2d');
 const input = new Float32Array(3 * 1280 * 1280);
 const feed = () => new ort.Tensor('float32', input.subarray(0, 3 * IW * IH), [1, 3, IH, IW]);
 const feeds = () => MODELS[modelKey].kind === 'prompt' ? { images: feed(), tpe: new ort.Tensor('float32', tpe, [1, K, D]) } : { images: feed() };
 const video = document.createElement('video'); video.muted = true; video.playsInline = true;
-let session = null, modelKey = 'ui', names = [], backend = '-', stream = null, running = false, busy = false, still = null;
-let frameMs = [], infMs = [], doneAt = [];
+let session = null, modelKey = 'ui', names = [], backend = '-', stream = null, running = false, busy = false, still = null, sourceKind = 'image';
+let frames = [], lastFrame = null, lastReadout = 0, lastOut = null, maskGeom = null;
 let allowed = null;   // Set of class indices for the stock model, or null for all
 const K = 8, D = 512;  // prompt slots and embedding size of the prompt model
 const tpe = new Float32Array(K * D);
 let prompts = [], textSess = null, tokenizer = null;
+const lock = new FEOCR.GpuLock();
+const ocr = { mode: 'A', recKey: 'en', rec: null, det: null, recFor: '', detFor: '', H: 48,
+              cache: new FEOCR.LabelCache(4096), lineCache: new FEOCR.LabelCache(8192), tiles: new FEOCR.TileDiff(32),
+              pageLines: [], bg: null, bgDone: [], native: new FEOCR.NativeRef(), nativeOn: false, nat: [], natAgree: [0, 0] };
 
 function status(msg, err) { const s = $('status'); s.textContent = msg; s.className = err ? 'err' : ''; }
 function fmt(v, d = 1) { return v == null || !isFinite(v) ? '–' : v.toFixed(d); }
-function median(a) { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; }
-function push(arr, v, n = 100) { arr.push(v); if (arr.length > n) arr.shift(); }
 function colorFor(c) { const h = (c * 137.508) % 360; return `hsl(${h} 85% 55%)`; }
+function cssVar(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+async function fetchBytes(f) { const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }
+function epOrder() { const pref = $('backend').value; return pref === 'auto' ? (navigator.gpu ? ['webgpu', 'wasm'] : ['wasm']) : [pref]; }
+const epName = ep => ep === 'webgpu' ? 'WebGPU' : `WASM, ${ort.env.wasm.numThreads} thread${ort.env.wasm.numThreads > 1 ? 's' : ''}`;
 
+ort.env.logLevel = 'error';   // the official PP-OCRv5 files carry unused initializers; ORT warns about each one
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 4) : 1;
 
 async function loadModel(key) {
@@ -232,16 +343,12 @@ async function loadModel(key) {
   IW = m.iw; IH = m.ih; N = (IW / 8) * (IH / 8) + (IW / 16) * (IH / 16) + (IW / 32) * (IH / 32);
   pre.width = IW; pre.height = IH;
   status(`Downloading ${m.name} (${(m.bytes / 1e6).toFixed(1)} MB)…`);
-  const parts = await Promise.all(m.files.map(async f => {
-    const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer());
-  }));
+  const parts = await Promise.all(m.files.map(fetchBytes));
   const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
   for (const p of parts) { buf.set(p, off); off += p.length; }
   names = m.names ? await (await fetch(m.names)).json() : prompts.slice();
-  const pref = $('backend').value;
-  const order = pref === 'auto' ? (navigator.gpu ? ['webgpu', 'wasm'] : ['wasm']) : [pref];
   let lastErr = null;
-  for (const ep of order) {
+  for (const ep of epOrder()) {
     try {
       status(`Compiling for ${ep === 'webgpu' ? 'WebGPU' : 'WASM'}…`);
       session = await ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' });
@@ -249,9 +356,9 @@ async function loadModel(key) {
     } catch (e) { lastErr = e; session = null; }
   }
   if (!session) throw lastErr || new Error('no backend available');
-  for (let i = 0; i < 2; i++) await session.run(feeds());   // warm-up
-  frameMs = []; infMs = []; doneAt = [];
-  $('kvBackend').textContent = backend === 'webgpu' ? 'WebGPU' : `WASM, ${ort.env.wasm.numThreads} thread${ort.env.wasm.numThreads > 1 ? 's' : ''}`;
+  for (let i = 0; i < 2; i++) await lock.run(() => session.run(feeds()));   // warm-up
+  resetStats();
+  $('kvBackend').textContent = epName(backend);
   $('kvModel').textContent = `${m.name}, ${(m.bytes / 1e6).toFixed(1)} MB`;
   $('stockOpts').hidden = m.kind !== 'pf';
   $('promptOpts').hidden = m.kind !== 'prompt';
@@ -259,6 +366,29 @@ async function loadModel(key) {
   updateFilter();
   status(`Ready: ${m.name} on ${backend === 'webgpu' ? 'WebGPU' : 'WASM'}.`);
 }
+
+/* OCR sessions follow the detector's backend; loaded on first use, reloaded when the backend or recognizer changes. */
+async function ensureOcr(needDet) {
+  if (ocr.mode === 'off' && !needDet) return;
+  const want = `${ocr.recKey}|${backend}`;
+  if (!ocr.rec || ocr.recFor !== want) {
+    const r = REC[ocr.recKey];
+    status(`Downloading the recognizer ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB)…`);
+    const [bytes, dict] = await Promise.all([fetchBytes(r.file), fetch(r.dict).then(x => x.text())]);
+    const rec = new FEOCR.Recognizer(); await rec.load(ort, bytes, dict, backend);
+    await rec.read(warmCanvas(), [[0, 0, 64, 32]], lock, { H: 48 });
+    ocr.rec = rec; ocr.recFor = want; ocr.cache.clear(); ocr.lineCache.clear();
+  }
+  const wantDet = needDet || ocr.mode === 'B' || ocr.mode === 'C';
+  if (wantDet && (!ocr.det || ocr.detFor !== backend)) {
+    status(`Downloading the text detector ${TDET.name} (${(TDET.bytes / 1e6).toFixed(1)} MB)…`);
+    const det = new FEOCR.TextDetector(); await det.load(ort, await fetchBytes(TDET.file), backend);
+    await det.detect(warmCanvas(), 320, 192, lock);
+    ocr.det = det; ocr.detFor = backend;
+  }
+  $('kvOcr').textContent = ocr.mode === 'off' ? 'off' : `mode ${ocr.mode}: ${REC[ocr.recKey].name}${wantDet ? ' + ' + TDET.name : ''}${ocr.rec && !ocr.rec.argmaxHead ? ' (softmax read-back)' : ''}`;
+}
+function warmCanvas() { const c = document.createElement('canvas'); c.width = 320; c.height = 192; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 320, 192); x.fillStyle = '#000'; x.font = '24px sans-serif'; x.fillText('Save', 10, 30); return c; }
 
 function letterbox(src, sw, sh) {
   const r = Math.min(IW / sw, IH / sh), nw = Math.round(sw * r), nh = Math.round(sh * r);
@@ -322,16 +452,16 @@ function decode(out, lb, conf) {
   return keep;
 }
 
-function drawMasks(out, dets, lb, sx, sy) {
+function computeMasks(out, dets) {
   const proto = out.output1 ? out.output1.data : null;
-  if (!proto) return;
+  if (!proto) return false;
   const promptKind = MODELS[modelKey].kind === 'prompt';
   const coef = promptKind ? out.output0.data : out.mask_coeffs.data, cbase = promptKind ? (4 + K) * N : 0;
   const img = mctx.createImageData(PROTO, PROTO), px = img.data, P = PROTO * PROTO, k4 = IW / PROTO;
   for (const d of dets.slice(0, 20)) {
     const x0 = Math.max(0, Math.floor((d.cx - d.w / 2) / k4)), x1 = Math.min(PROTO, Math.ceil((d.cx + d.w / 2) / k4));
     const y0 = Math.max(0, Math.floor((d.cy - d.h / 2) / k4)), y1 = Math.min(PROTO, Math.ceil((d.cy + d.h / 2) / k4));
-    const col = colorFor(d.c); mctx.fillStyle = col; const rgb = hslToRgb((d.c * 137.508) % 360, .85, .55);
+    const rgb = hslToRgb((d.c * 137.508) % 360, .85, .55);
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const p = y * PROTO + x; let v = 0;
       for (let k = 0; k < 32; k++) v += coef[cbase + k * N + d.i] * proto[k * P + p];
@@ -339,8 +469,7 @@ function drawMasks(out, dets, lb, sx, sy) {
     }
   }
   mctx.putImageData(img, 0, 0);
-  vctx.imageSmoothingEnabled = true;
-  vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r) * sx, (-lb.dy / lb.r) * sy, (IW / lb.r) * sx, (IH / lb.r) * sy);
+  return true;
 }
 
 function hslToRgb(h, s, l) {
@@ -349,88 +478,359 @@ function hslToRgb(h, s, l) {
   return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
 }
 
-function drawDets(dets, sx, sy) {
-  const lw = Math.max(2, view.width / 640);
-  vctx.lineWidth = lw; vctx.font = `600 ${Math.round(12 * lw / 1.6 + 6)}px Inter, sans-serif`; vctx.textBaseline = 'bottom';
-  for (const d of dets) {
-    const x = d.x1 * sx, y = d.y1 * sy, w = (d.x2 - d.x1) * sx, h = (d.y2 - d.y1) * sy;
-    const col = MODELS[modelKey].kind === 'ui' ? (d.c === 1 ? '#F87171' : '#38BDF8') : colorFor(d.c);   // prompts and stock classes: one hue each
-    vctx.strokeStyle = col; vctx.strokeRect(x, y, w, h);
-    const label = `${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, tw = vctx.measureText(label).width + 8, th = Math.round(12 * lw / 1.6 + 10);
+/* One paint: frame, masks, page-text lines, then boxes with class, confidence and the read text ("unread" until it lands). */
+function paint(dets, lb) {
+  const W = snap.width, H = snap.height;
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  vctx.drawImage(snap, 0, 0);
+  if (maskGeom) { vctx.imageSmoothingEnabled = true; vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r), (-lb.dy / lb.r), (IW / lb.r), (IH / lb.r)); }
+  const k = Math.max(1, W / 1280), lw = Math.max(1.5, 2 * k), fs = Math.round(13 * k), ft = Math.round(15 * k), th = fs + 6, tt = ft + 7;
+  vctx.textBaseline = 'alphabetic';
+  if (ocr.mode === 'B' || ocr.mode === 'C') {                   // page text: the read line painted over its own pixels
+    vctx.lineWidth = 1;
+    for (const l of ocr.pageLines) {
+      const [x0, y0, x1, y1] = l.box, w = x1 - x0, h = y1 - y0;
+      vctx.strokeStyle = 'rgba(34,197,94,.95)'; vctx.strokeRect(x0 + .5, y0 + .5, w, h);
+      if (l.onControl || !l.text) continue;
+      const danger = FEOCR.isDestructive(l.text);
+      vctx.fillStyle = danger ? 'rgba(185,28,28,.9)' : 'rgba(20,83,45,.86)'; vctx.fillRect(x0, y0, w, h);
+      let size = Math.max(8, Math.min(h * 0.78, 22 * k)); vctx.font = `500 ${size}px Inter, sans-serif`;
+      const mw = vctx.measureText(l.text).width; if (mw > w - 4) { size = Math.max(7, size * (w - 4) / mw); vctx.font = `500 ${size}px Inter, sans-serif`; }
+      vctx.fillStyle = '#fff'; vctx.fillText(l.text, x0 + 2, y0 + h / 2 + size * 0.36);
+    }
+  }
+  vctx.lineWidth = lw;
+  for (const d of dets) {                                        // class and confidence above the box, the read text below it
+    const x = d.x1, y = d.y1, w = d.x2 - d.x1, h = d.y2 - d.y1;
+    const col = MODELS[modelKey].kind === 'ui' ? (d.c === 1 ? '#F87171' : '#38BDF8') : colorFor(d.c);
+    const reading = ocr.mode !== 'off' && d.reading, unread = reading && d.text === undefined;
+    vctx.setLineDash(unread ? [6 * k, 4 * k] : []); vctx.strokeStyle = col; vctx.strokeRect(x, y, w, h); vctx.setLineDash([]);
+    vctx.font = `600 ${fs}px Inter, sans-serif`;
+    const label = `${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, tw = vctx.measureText(label).width + 8;
     vctx.fillStyle = col; vctx.fillRect(x - lw / 2, Math.max(0, y - th), tw, th);
-    vctx.fillStyle = '#111'; vctx.fillText(label, x + 4, Math.max(th, y) - 3);
+    vctx.fillStyle = '#111'; vctx.fillText(label, x + 4, Math.max(th, y) - 5);
+    if (!reading) continue;
+    const text = unread ? 'unread' : (d.text || '(no text)'), danger = !unread && FEOCR.isDestructive(d.text);
+    vctx.font = `${unread ? 'italic 500' : '700'} ${ft}px Inter, sans-serif`;
+    const w2 = vctx.measureText(text).width + 10, yb = Math.min(H - tt, y + h + lw / 2);
+    vctx.fillStyle = danger ? '#DC2626' : unread ? 'rgba(60,60,60,.85)' : 'rgba(17,17,17,.88)'; vctx.fillRect(x - lw / 2, yb, w2, tt);
+    vctx.fillStyle = unread ? '#ddd' : '#fff'; vctx.fillText(text, x + 4, yb + tt - 6 * k);
   }
 }
 
-async function runOn(src, sw, sh) {
-  const t0 = performance.now();
+/* Per-control reads (modes A and C): crops padded 3 px; in C the crop is widened to a 4 px grid and its pixels hashed. */
+async function readControls(dets, T, frame) {
+  const FW = snap.width, FH = snap.height, use = dets.slice(0, MAX_READ);
+  for (const d of use) d.reading = true;
+  if (ocr.mode !== 'C' || !frame) {
+    for (const d of use) { d.rbox = FEOCR.padBox([d.x1, d.y1, d.x2, d.y2], 3, FW, FH); d.text = undefined; }
+    return use;
+  }
+  const t = now(), u32 = new Uint32Array(frame.data.buffer), miss = [];
+  for (const d of use) {
+    d.rbox = FEOCR.snapBox([d.x1, d.y1, d.x2, d.y2], 3, 4, FW, FH);
+    d.key = FEOCR.hashRect(u32, FW, ...d.rbox);
+    const hit = ocr.cache.get(d.key);
+    if (hit) { d.text = hit.text; d.conf = hit.conf; } else { d.text = undefined; miss.push(d); }
+  }
+  T.cache += now() - t;
+  return miss;
+}
+
+async function recognize(list, T, field) {
+  if (!list.length) return;
+  const r = await ocr.rec.read(snap, list.map(d => d.rbox), lock, { H: ocr.H, maxBatch: +$('maxBatch').value, padPow2: backend === 'webgpu' });
+  list.forEach((d, i) => { d.text = r.res[i].text; d.conf = r.res[i].conf; if (d.key) ocr.cache.put(d.key, r.res[i]); });
+  T.crop += r.t.crop; T[field] += r.t.run + r.t.decode; T.wait += r.t.wait;
+  T[field === 'rec' ? 'batches' : 'pageBatches'] += (T[field === 'rec' ? 'batches' : 'pageBatches'] ? ' ' : '') + r.t.batches.join(' ');
+}
+
+/* Full-page read (mode B, and C in the background): text detection, then recognition of every line (C: of lines whose
+   pixels are not in the line cache). Labels of the detector boxes = the lines whose centre falls inside them. */
+async function fullPage(src, W, H, T, u32) {
+  const d = await ocr.det.detect(src, W, H, lock);
+  T.textDet += d.t.pre + d.t.run + d.t.post; T.wait += d.t.wait;
+  const lines = d.lines, need = [];
+  const t = now();
+  for (const l of lines) {
+    l.rbox = l.box;
+    if (u32) { l.key = FEOCR.hashRect(u32, W, ...l.box.map(Math.round)); const hit = ocr.lineCache.get(l.key); if (hit) { l.text = hit.text; l.conf = hit.conf; continue; } }
+    need.push(l);
+  }
+  if (u32) T.cache += now() - t;
+  if (need.length) {
+    const r = await ocr.rec.read(src, need.map(l => l.box), lock, { H: ocr.H, maxBatch: +$('maxBatch').value, padPow2: backend === 'webgpu' });
+    need.forEach((l, i) => { l.text = r.res[i].text; l.conf = r.res[i].conf; if (l.key) ocr.lineCache.put(l.key, r.res[i]); });
+    T.crop += r.t.crop; T.recPage += r.t.run + r.t.decode; T.wait += r.t.wait;
+    T.pageBatches += (T.pageBatches ? ' ' : '') + r.t.batches.join(' ');
+  }
+  T.nPage += need.length;
+  return lines;
+}
+
+function assignLines(dets, lines) {
+  for (const l of lines) l.onControl = false;
+  for (const d of dets) {
+    const inside = lines.filter(l => { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; return cx >= d.x1 - 2 && cx <= d.x2 + 2 && cy >= d.y1 - 2 && cy <= d.y2 + 2; });
+    inside.forEach(l => { l.onControl = true; });
+    if (d.reading) d.text = inside.map(l => l.text).filter(Boolean).join(' ');
+  }
+}
+
+/* Mode C background job: copies the frame, reads the page, swaps the result in when done. One job at a time. */
+function startBackgroundRead(frame, W, H) {
+  if (ocr.bg) return;
+  if (bgCanvas.width !== W || bgCanvas.height !== H) { bgCanvas.width = W; bgCanvas.height = H; }
+  bgctx.putImageData(frame, 0, 0);
+  const u32 = new Uint32Array(frame.data.buffer.slice(0)), tiles = ocr.tiles.snapshot();
+  const T = { textDet: 0, recPage: 0, crop: 0, wait: 0, cache: 0, nPage: 0, pageBatches: '' };
+  ocr.bg = (async () => {
+    try {
+      const lines = await fullPage(bgCanvas, W, H, T, u32);
+      ocr.pageLines = lines; ocr.tiles.markRead(tiles);
+    } catch (e) { status(`Background page read failed: ${e.message || e}`, true); }
+    ocr.bgDone.push(T); ocr.bg = null;
+  })();
+}
+
+/* The pipeline, shared by the live view, still images, the accuracy test and nothing else: every number in the
+   timing table comes from here. */
+async function processFrame(src, sw, sh) {
+  const T = { capture: 0, detPre: 0, detInf: 0, boxPost: 0, cache: 0, crop: 0, rec: 0, textDet: 0, recPage: 0, draw: 0, wait: 0, total: 0,
+              nRead: 0, batches: '', nPage: 0, pageBatches: '', nBoxes: 0, mode: ocr.mode, firstPaint: 0 };
+  const t0 = now();
   const W = Math.min(1280, sw), H = Math.round(sh * W / sw);
   if (snap.width !== W || snap.height !== H) { snap.width = W; snap.height = H; }
-  sctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);          // freeze this frame; the view is painted only once boxes are ready
+  sctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
+  const wantNative = ocr.nativeOn && ocr.native.ok && !ocr.native.busy && ocr.mode !== 'off';
+  const frame = (ocr.mode === 'C' || wantNative) ? sctx.getImageData(0, 0, W, H) : null;
+  T.capture = now() - t0;
+  let t = now();
   const lb = letterbox(snap, W, H);
-  const ti = performance.now();
+  T.detPre = now() - t;
   const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' && $('masks').checked) || (kind === 'prompt' && $('masksP').checked);
   const fetches = kind === 'ui' || kind === 'prompt' ? ['output0'] : ['boxes', 'scores', 'classes'];
   if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
   if (wantMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
-  const out = await session.run(feeds(), fetches);   // read back only what is drawn
-  const tInf = performance.now() - ti;
-  const conf = parseFloat($('conf').value), dets = decode(out, lb, conf), sx = 1, sy = 1;
-  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-  vctx.drawImage(snap, 0, 0);                               // frame and its overlays land in the same paint
-  if (wantMasks && dets.length) drawMasks(out, dets, lb, sx, sy);
-  drawDets(dets, sx, sy);
-  const t1 = performance.now();
-  push(frameMs, t1 - t0); push(infMs, tInf); push(doneAt, t1);
-  $('kvInput').textContent = `${sw}×${sh} → ${IW}×${IH}`;
-  $('kvDets').textContent = `${dets.length}` + (dets.length ? ` (${[...new Set(dets.slice(0, 4).map(d => names[d.c]))].join(', ')})` : '');
-  return dets;
+  t = now();
+  const r = await lock.run(() => session.run(feeds(), fetches));   // read back only what is drawn
+  T.detInf = now() - t - r.waited; T.wait += r.waited;
+  t = now();
+  const conf = parseFloat($('conf').value), dets = decode(r.value, lb, conf);
+  maskGeom = wantMasks && dets.length ? computeMasks(r.value, dets) : null;
+  T.boxPost = now() - t; T.nBoxes = dets.length;
+
+  let toRead = [];
+  if (ocr.mode !== 'off' && ocr.rec) toRead = await readControls(dets, T, frame);
+  if (ocr.mode === 'B') for (const d of dets.slice(0, MAX_READ)) d.text = undefined;
+  t = now(); paint(dets, lb); T.draw += now() - t; T.firstPaint = now() - t0;
+
+  if (ocr.mode === 'A' || ocr.mode === 'C') { await recognize(toRead, T, 'rec'); T.nRead = toRead.length; }
+  if (ocr.mode === 'B' && ocr.det) { ocr.pageLines = await fullPage(snap, W, H, T, null); assignLines(dets, ocr.pageLines); }
+  if (ocr.mode === 'C' && ocr.det && frame) {
+    t = now(); ocr.tiles.update(new Uint32Array(frame.data.buffer), W, H); T.cache += now() - t;
+    if (ocr.tiles.changed() > 0) startBackgroundRead(frame, W, H);
+    assignLines([], ocr.pageLines);
+    for (const l of ocr.pageLines) for (const d of dets) { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; if (cx >= d.x1 - 2 && cx <= d.x2 + 2 && cy >= d.y1 - 2 && cy <= d.y2 + 2) l.onControl = true; }
+  }
+  if (ocr.mode !== 'off') { t = now(); paint(dets, lb); T.draw += now() - t; }
+  while (ocr.bgDone.length) { const b = ocr.bgDone.shift(); T.textDet += b.textDet; T.recPage += b.recPage; T.crop += b.crop; T.cache += b.cache; T.nPage += b.nPage; T.pageBatches += (T.pageBatches ? ' ' : '') + b.pageBatches; }
+  T.total = now() - t0;
+  if (wantNative) nativeCompare(frame, W, H, ocr.mode === 'B' ? null : (ocr.mode === 'A' ? dets.slice(0, MAX_READ) : toRead));
+  lastFrame = { dets, lb, T, W, H, sw, sh };
+  return lastFrame;
 }
 
-function showStats() {
-  $('msMed').textContent = fmt(median(frameMs)); $('msMax').textContent = frameMs.length ? `${fmt(Math.max(...frameMs))} ms` : '–';
-  $('infMed').textContent = infMs.length ? `${fmt(median(infMs))} ms` : '–'; $('infMax').textContent = infMs.length ? `${fmt(Math.max(...infMs))} ms` : '–';
-  $('fps').textContent = doneAt.length > 2 ? fmt((doneAt.length - 1) * 1000 / (doneAt[doneAt.length - 1] - doneAt[0])) : '–';
+/* Native reference in the live view: the same crops (or the whole frame in mode B) go to Apple Vision; one request in
+   flight at a time, never awaited by the frame loop. */
+function nativeCompare(frame, W, H, list) {
+  if (list && !list.length) return;
+  const nat = ocr.native; nat.busy = true;
+  const regions = list ? list.map(d => d.rbox) : undefined, ours = list ? list.map(d => d.text) : null;
+  nat.read(frame.data, W, H, regions, 'each').then(j => {
+    ocr.nat.push({ n: list ? list.length : 1, vision: j.vision_ms, wall: j.wall_ms }); if (ocr.nat.length > WIN) ocr.nat.shift();
+    if (ours) j.reads.forEach((v, i) => { ocr.natAgree[1]++; if (FEOCR.norm(v.text) === FEOCR.norm(ours[i])) ocr.natAgree[0]++; });
+  }).catch(e => { ocr.natErr = e.message || String(e); }).finally(() => { nat.busy = false; });
+}
+
+function resetStats() { frames = []; ocr.nat = []; ocr.natAgree = [0, 0]; ocr.cache.hits = ocr.cache.misses = 0; }
+function pushFrame(T) { T.doneAt = now(); frames.push(T); if (frames.length > WIN) frames.shift(); }
+
+function fpsNow() { return frames.length > 2 ? (frames.length - 1) * 1000 / (frames[frames.length - 1].doneAt - frames[0].doneAt) : NaN; }
+
+function summary() {
+  const rows = STAGES.concat([['total', 'Total', '']]).map(([k, label]) => {
+    const s = FEOCR.stats(frames.map(f => f[k]));
+    return { k, label, cur: lastFrame ? lastFrame.T[k] : NaN, ...s };
+  });
+  return rows;
+}
+
+function showStats(force) {
+  if (!force && now() - lastReadout < 250) return;
+  lastReadout = now();
+  const rows = summary(), tot = rows[rows.length - 1], T = lastFrame ? lastFrame.T : null;
+  $('msMed').textContent = fmt(tot.med); $('fps').textContent = fmt(fpsNow());
+  if (T) {
+    const recRow = `${T.nRead} control${T.nRead === 1 ? '' : 's'}${T.batches ? ' [' + T.batches + ']' : ''}` + (T.nPage ? ` + ${T.nPage} page line${T.nPage === 1 ? '' : 's'}` : '');
+    $('kvReread').textContent = ocr.mode === 'off' ? '–' : recRow;
+    $('kvInput').textContent = `${lastFrame.sw}×${lastFrame.sh} → ${IW}×${IH}` + (ocr.det && (ocr.mode === 'B' || ocr.mode === 'C') ? `; page ${ocr.det.size(lastFrame.W, lastFrame.H).join('×')}` : '') + (ocr.mode !== 'off' ? `; rec h${ocr.H}` : '');
+    const ds = lastFrame.dets;
+    $('kvDets').textContent = `${ds.length}` + (ds.length ? ` (${[...new Set(ds.slice(0, 4).map(d => names[d.c]))].join(', ')})` : '');
+  }
+  const c = ocr.cache; $('kvCache').textContent = ocr.mode === 'C' ? `${c.hits} hits, ${c.misses} misses; ${ocr.pageLines.length} page lines` : '–';
+  if (ocr.nativeOn) {
+    const v = FEOCR.stats(ocr.nat.map(x => x.vision)), w = FEOCR.stats(ocr.nat.map(x => x.wall)), a = ocr.natAgree;
+    $('kvNative').textContent = !ocr.native.ok ? 'not running' : ocr.nat.length ? `Vision ${fmt(v.med)} ms (round trip ${fmt(w.med)}), ${ocr.nat.length ? (ocr.nat.reduce((s, x) => s + x.n, 0) / ocr.nat.length).toFixed(1) : 0} crops; same text ${a[0]}/${a[1]}` : 'connected, waiting';
+  } else $('kvNative').textContent = 'off';
+  const tb = $('timing').tBodies[0]; tb.textContent = '';
+  for (const r of rows) {
+    const tr = document.createElement('tr'); if (r.k === 'total') tr.className = 'total';
+    let label = r.label;
+    if (r.k === 'rec' && T && T.batches) label += ` (batch ${T.batches})`;
+    if (r.k === 'recPage' && T && T.pageBatches) label += ` (batch ${T.pageBatches.length > 40 ? T.pageBatches.slice(0, 40) + '…' : T.pageBatches})`;
+    const sw = r.k === 'total' ? '' : `<span class="sw" style="background:var(${STAGES.find(s => s[0] === r.k)[2]})"></span>`;
+    tr.innerHTML = `<td>${sw}${label}</td><td>${fmt(r.cur, 2)}</td><td>${fmt(r.med, 2)}</td><td>${fmt(r.p99, 2)}</td><td>${fmt(r.max, 2)}</td>`;
+    tb.appendChild(tr);
+  }
+  drawBudget(rows);
+}
+
+function drawBudget(rows) {
+  const parts = rows.filter(r => r.k !== 'total' && r.med > 0), tot = rows[rows.length - 1];
+  const sum = parts.reduce((s, r) => s + r.med, 0), scale = Math.max(40, sum * 1.1, tot.med * 1.1);
+  const bar = $('budget'); bar.textContent = '';
+  for (const r of parts) {
+    const s = document.createElement('span'); s.style.width = `${100 * r.med / scale}%`; s.style.background = `var(${STAGES.find(x => x[0] === r.k)[2]})`;
+    s.title = `${r.label}: ${r.med.toFixed(2)} ms (median)`; bar.appendChild(s);
+  }
+  const wrap = $('budgetWrap'); wrap.querySelectorAll('.mark,.marklbl').forEach(e => e.remove());
+  for (const ms of [11, 33]) {
+    const m = document.createElement('div'); m.className = 'mark'; m.style.left = `${100 * ms / scale}%`; wrap.appendChild(m);
+    const l = document.createElement('div'); l.className = 'marklbl'; l.style.left = `${100 * ms / scale}%`; l.textContent = `${ms} ms`; wrap.appendChild(l);
+  }
+  const lg = $('legend'); lg.textContent = '';
+  for (const r of parts) { const e = document.createElement('span'); e.innerHTML = `<span class="sw" style="background:var(${STAGES.find(x => x[0] === r.k)[2]})"></span>${r.label} ${r.med.toFixed(1)}`; lg.appendChild(e); }
+  const n = frames.length;
+  $('budgetNote').textContent = n ? `Median total ${tot.med.toFixed(1)} ms over ${n} frame${n === 1 ? '' : 's'} (p99 ${tot.p99.toFixed(1)}, worst ${tot.max.toFixed(1)}): ` +
+    `${tot.med <= 11 ? 'inside both budgets' : tot.med <= 33 ? `inside 33 ms, ${(tot.med - 11).toFixed(1)} ms over 11 ms` : `${(tot.med - 33).toFixed(1)} ms over 33 ms`}. ` +
+    'The bar stacks the per-stage medians. Times in ms, measured in this tab; inference includes GPU work and read-back.' : 'No frames yet.';
+}
+
+async function gpuString() {
+  try {
+    if (navigator.gpu) {
+      const a = await navigator.gpu.requestAdapter();
+      const i = a && (a.info || (a.requestAdapterInfo ? await a.requestAdapterInfo() : null));
+      if (i) { const s = [i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(' / '); if (s) return `WebGPU adapter: ${s}`; }
+    }
+  } catch (e) { /* fall through to WebGL */ }
+  try {
+    const gl = document.createElement('canvas').getContext('webgl'); const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    return gl ? `WebGL renderer: ${ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}` : 'unknown';
+  } catch (e) { return 'unknown'; }
+}
+function browserString() {
+  const b = navigator.userAgentData && navigator.userAgentData.brands ? navigator.userAgentData.brands.filter(x => !/Not.?A.?Brand/i.test(x.brand)).map(x => `${x.brand} ${x.version}`).join(', ') : '';
+  return (b ? b + ' | ' : '') + navigator.userAgent;
+}
+
+async function report() {
+  const rows = summary(), T = lastFrame ? lastFrame.T : null, pad = (s, n) => String(s).padEnd(n), padl = (s, n) => String(s).padStart(n);
+  const lines = [];
+  lines.push(`Fast Eyes timing report, ${new Date().toISOString()}`);
+  lines.push(`Page: ${location.href.split('?')[0]}`);
+  lines.push(`Browser: ${browserString()}`);
+  lines.push(`GPU: ${await gpuString()}`);
+  lines.push(`Backend: ${epName(backend)}; crossOriginIsolated=${self.crossOriginIsolated}`);
+  lines.push(`Source: ${sourceKind}; frame ${lastFrame ? lastFrame.sw + 'x' + lastFrame.sh : '-'}, analysed at ${lastFrame ? lastFrame.W + 'x' + lastFrame.H : '-'}`);
+  lines.push(`Detector: ${MODELS[modelKey].name} (${MODELS[modelKey].files.map(f => f.split('/').pop()).join(' + ')}), input ${IW}x${IH}, conf ${$('conf').value}`);
+  lines.push(`OCR mode: ${ocr.mode} (${MODE_NOTES[ocr.mode]})`);
+  if (ocr.mode !== 'off') lines.push(`OCR models: rec ${REC[ocr.recKey].name} (${REC[ocr.recKey].file.split('/').pop()}, height ${ocr.H}, max batch ${$('maxBatch').value}${backend === 'webgpu' ? ', batch padded to a power of 2' : ''})` + (ocr.det ? `; det ${TDET.name} (${TDET.file.split('/').pop()}${lastFrame ? ', input ' + ocr.det.size(lastFrame.W, lastFrame.H).join('x') : ''})` : ''));
+  lines.push(`Frames: ${frames.length} (window ${WIN}); FPS ${fmt(fpsNow())}; re-read this frame: ${T ? T.nRead : '-'} controls${T && T.batches ? ' [' + T.batches + ']' : ''}${T && T.nPage ? ', ' + T.nPage + ' page lines' : ''}`);
+  if (ocr.mode === 'C') lines.push(`Label cache: ${ocr.cache.hits} hits, ${ocr.cache.misses} misses`);
+  if (ocr.nativeOn && ocr.nat.length) { const v = FEOCR.stats(ocr.nat.map(x => x.vision)), w = FEOCR.stats(ocr.nat.map(x => x.wall)); lines.push(`Native reference (Apple Vision): ${ocr.nat.length} requests, Vision median ${fmt(v.med)} ms (p99 ${fmt(v.p99)}), round trip ${fmt(w.med)} ms; same text ${ocr.natAgree[0]}/${ocr.natAgree[1]}`); }
+  lines.push('');
+  lines.push(`${pad('Stage (ms)', 40)}${padl('frame', 9)}${padl('median', 9)}${padl('p99', 9)}${padl('worst', 9)}`);
+  for (const r of rows) lines.push(`${pad(r.label, 40)}${padl(fmt(r.cur, 2), 9)}${padl(fmt(r.med, 2), 9)}${padl(fmt(r.p99, 2), 9)}${padl(fmt(r.max, 2), 9)}`);
+  lines.push(`Budget: median total ${fmt(rows[rows.length - 1].med)} ms vs 33 ms and 11 ms`);
+  return lines.join('\n');
 }
 
 async function loop() {
   if (!running) return;
-  if (!busy && session && video.videoWidth) {
+  if (!busy && session && (replay || video.videoWidth)) {
     busy = true;
-    try { await runOn(video, video.videoWidth, video.videoHeight); showStats(); }
-    catch (e) { status(`Detector error: ${e.message || e}`, true); running = false; }
+    try {
+      let src = video, w = video.videoWidth, h = video.videoHeight;
+      if (replay) { src = replay.bmps[Math.floor(replay.i++ / REPLAY_HOLD) % replay.bmps.length]; w = src.width; h = src.height; }
+      const f = await processFrame(src, w, h); pushFrame(f.T); showStats();
+    }
+    catch (e) { status(`Pipeline error: ${e.message || e}`, true); running = false; }
     busy = false;
   }
-  requestAnimationFrame(loop);
+  if (replay) nextTick(loop); else requestAnimationFrame(loop);
+}
+/* The replay source runs frames back to back (a MessageChannel tick, not requestAnimationFrame), so its FPS is the
+   pipeline's own rate and is not capped or throttled by the display. */
+const tickCh = new MessageChannel(), tickQ = [];
+tickCh.port1.onmessage = () => { const f = tickQ.shift(); if (f) f(); };
+function nextTick(f) { tickQ.push(f); tickCh.port2.postMessage(0); }
+const REPLAY_HOLD = 30;
+let replay = null;
+async function startReplay() {
+  stopStream();
+  try {
+    status('Loading the test screens…');
+    const man = await loadManifest(), bmps = [];
+    for (const s of man.screens) { try { bmps.push(await loadBitmap('testset/' + s.file)); } catch (e) { /* not published: skip */ } }
+    if (!bmps.length) throw new Error('no test screens found');
+    if (MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
+    await ensureOcr();
+    replay = { bmps, i: 0 }; sourceKind = `replay of ${bmps.length} test screens (1280x720 PNG), each held ${REPLAY_HOLD} frames, back to back`;
+    still = null; running = true; resetStats(); ocr.tiles.ref = null; $('btnStop').disabled = false;
+    status(`Running on ${sourceKind}.`);
+    loop();
+  } catch (e) { status(`Replay failed: ${e.message || e}`, true); }
 }
 
 async function startStream(kind) {
   stopStream();
   try {
-    stream = kind === 'cam'
-      ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
-      : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
+    if (kind === 'video') { video.srcObject = null; video.src = 'media/fast-eyes-demo.mp4'; video.loop = true; }
+    else {
+      stream = kind === 'cam'
+        ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
+        : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
+    }
   } catch (e) { status(`${kind === 'cam' ? 'Camera' : 'Screen share'} not available: ${e.message || e.name}`, true); return; }
   if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; await switchModel(); }   // webcam: everyday classes (person included)
-  if (kind === 'screen' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
-  video.srcObject = stream; await video.play();
-  stream.getVideoTracks()[0].addEventListener('ended', stopStream);
-  still = null; running = true; frameMs = []; infMs = []; doneAt = [];
+  if (kind !== 'cam' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
+  if (stream) { video.removeAttribute('src'); video.srcObject = stream; stream.getVideoTracks()[0].addEventListener('ended', stopStream); }
+  await video.play();
+  sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : 'demo video (media/fast-eyes-demo.mp4)';
+  if (stream) { const s = stream.getVideoTracks()[0].getSettings(); sourceKind += ` ${s.width}x${s.height}@${s.frameRate ? Math.round(s.frameRate) : '?'}`; }
+  still = null; running = true; resetStats(); ocr.tiles.ref = null;
   $('btnStop').disabled = false;
-  status(`Running on ${kind === 'cam' ? 'webcam' : 'shared screen'}.`);
+  status(`Running on ${sourceKind}.`);
   loop();
 }
 
 function stopStream() {
-  running = false;
+  running = false; replay = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
-  stream = null; video.srcObject = null; $('btnStop').disabled = true;
+  stream = null; video.pause(); video.srcObject = null; video.removeAttribute('src'); $('btnStop').disabled = true;
 }
 
 async function runStill(bitmap, label) {
-  stopStream(); still = bitmap;
-  const dets = await runOn(bitmap, bitmap.width, bitmap.height); showStats();
-  status(`${label}: ${dets.length} detection${dets.length === 1 ? '' : 's'} at confidence ≥ ${$('conf').value}.` +
+  stopStream(); still = bitmap; sourceKind = `image (${label})`;
+  await ensureOcr();
+  const f = await processFrame(bitmap, bitmap.width, bitmap.height); pushFrame(f.T);
+  if (ocr.mode === 'C' && ocr.bg) { await ocr.bg; const g = await processFrame(bitmap, bitmap.width, bitmap.height); pushFrame(g.T); }
+  showStats(true);
+  const dets = lastFrame.dets, read = dets.filter(d => d.text).map(d => d.text);
+  status(`${label}: ${dets.length} detection${dets.length === 1 ? '' : 's'} at confidence ≥ ${$('conf').value}` +
+    (ocr.mode !== 'off' ? `; read: ${read.length ? read.map(x => '"' + x + '"').join(', ') : 'nothing'}` : '') + '.' +
     (!dets.length && MODELS[modelKey].kind === 'prompt' ? ' Nothing found: try lowering the confidence slider or rewording the prompt.' : ''));
 }
 
@@ -438,9 +838,17 @@ async function switchModel() {
   const key = $('model').value;
   try {
     if (MODELS[key].kind === 'prompt' && !prompts.length) await encodePrompts();   // first use: default prompts before the first frame
-    await loadModel(key); if (still && !running) await runStill(still, 'Image');
+    await loadModel(key); await ensureOcr(); if (still && !running) await runStill(still, 'Image');
   }
   catch (e) { status(`Could not load the model: ${e.message || e}`, true); }
+}
+
+async function setMode(m) {
+  ocr.mode = m; ocr.pageLines = []; ocr.tiles.ref = null;
+  for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', b.dataset.mode === m ? 'true' : 'false');
+  $('modeNote').textContent = MODE_NOTES[m];
+  try { await ensureOcr(); resetStats(); if (still && !running) await runStill(still, 'Image'); }
+  catch (e) { status(`Could not load the OCR models: ${e.message || e}`, true); }
 }
 
 function updateFilter() {
@@ -466,19 +874,210 @@ function buildChips() {
 
 $('btnCam').addEventListener('click', () => startStream('cam'));
 $('btnScreen').addEventListener('click', () => startStream('screen'));
+$('btnVideo').addEventListener('click', () => startStream('video'));
+$('btnReplay').addEventListener('click', startReplay);
 $('btnStop').addEventListener('click', () => { stopStream(); status('Stopped.'); });
 $('btnFile').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) runStill(await createImageBitmap(f), f.name); });
 $('model').addEventListener('change', switchModel);
 $('backend').addEventListener('change', switchModel);
+$('recModel').addEventListener('change', async () => { ocr.recKey = $('recModel').value; try { await ensureOcr(); resetStats(); if (still && !running) await runStill(still, 'Image'); } catch (e) { status(`Could not load the recognizer: ${e.message || e}`, true); } });
+$('maxBatch').addEventListener('change', resetStats);
+for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => setMode(b.dataset.mode));
+$('nativeOn').addEventListener('change', async () => {
+  ocr.nativeOn = $('nativeOn').checked;
+  if (ocr.nativeOn) {
+    $('nativeNote').textContent = 'Looking for the helper on 127.0.0.1:8781…';
+    const ok = await ocr.native.probe();
+    $('nativeNote').textContent = ok ? `Connected: ${ocr.native.engine}. Each frame's crops (or the whole frame in mode B) are also sent to it, one request at a time; its time is shown under Live.`
+      : `No helper found on 127.0.0.1:8781 (${ocr.native.err || 'no answer'}). Start it with: python3 scripts/ocr_web/vision_helper.py (tiny-cua, macOS). Everything else works without it.`;
+  }
+  showStats(true);
+});
 $('conf').addEventListener('input', () => { $('confVal').textContent = parseFloat($('conf').value).toFixed(2); if (still && !running) runStill(still, 'Image'); });
 $('classFilter').addEventListener('input', () => { updateFilter(); if (still && !running) runStill(still, 'Image'); });
+$('btnReset').addEventListener('click', () => { resetStats(); showStats(true); });
+$('btnCopy').addEventListener('click', async () => {
+  const text = await report();
+  try { await navigator.clipboard.writeText(text); status('Report copied to the clipboard as plain text.'); }
+  catch (e) { status('The clipboard is blocked here; the report is selected below the table for copying.', true); }
+  let pre = $('reportOut'); if (!pre) { pre = document.createElement('pre'); pre.id = 'reportOut'; pre.className = 'out'; $('timingCard').appendChild(pre); }
+  pre.textContent = text; window.__lastReport = text;
+});
 const stage = $('stage');
 ['dragenter', 'dragover'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.add('dragging'); }));
 ['dragleave', 'drop'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.remove('dragging'); }));
 stage.addEventListener('drop', async e => { const f = e.dataTransfer.files[0]; if (f && f.type.startsWith('image/')) runStill(await createImageBitmap(f), f.name); });
 if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) $('btnScreen').disabled = true;
 if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('btnCam').disabled = true;
+
+
+/* ---- Accuracy test: the screens of testset/manifest.json through processFrame (mode A) and fullPage (mode B). */
+async function loadManifest() {                                  // all 41 screens locally; the published RedButtonBench subset otherwise
+  for (const f of ['testset/manifest-local.json', 'testset/manifest.json']) { const r = await fetch(f); if (r.ok) return r.json(); }
+  throw new Error('testset/manifest.json: not found');
+}
+async function loadBitmap(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`); return createImageBitmap(await r.blob()); }
+function boxIou(a, b) { return iou({ x1: a[0], y1: a[1], x2: a[2], y2: a[3] }, { x1: b[0], y1: b[1], x2: b[2], y2: b[3] }); }
+function bestDet(dets, box) { let best = null, bi = 0.5; for (const d of dets) { const v = boxIou([d.x1, d.y1, d.x2, d.y2], box); if (v >= bi) { bi = v; best = d; } } return best; }
+function linesIn(lines, box, pad = 4) { return lines.filter(l => { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; return cx >= box[0] - pad && cx <= box[2] + pad && cy >= box[1] - pad && cy <= box[3] + pad; }).map(l => l.text).filter(Boolean).join(' '); }
+
+async function runTest() {
+  const out = $('testOut'), st = $('testStatus'); out.hidden = false; out.textContent = '';
+  stopStream();
+  const keepMode = ocr.mode, keepNative = ocr.nativeOn; ocr.mode = 'A'; ocr.nativeOn = false;   // the test calls the native reference itself
+  try {
+    await ensureOcr(true);
+    if (keepNative) await ocr.native.probe(); else ocr.native.ok = false;
+    const man = await loadManifest();
+    const res = { when: new Date().toISOString(), browser: browserString(), gpu: await gpuString(), backend: epName(backend), detector: MODELS[modelKey].name,
+                  rec: REC[ocr.recKey].name, det: TDET.name, native: ocr.native.ok ? ocr.native.engine : null, screens: [], skipped: [] };
+    const log = s => { out.textContent += s + '\n'; };
+    for (const [i, s] of man.screens.entries()) {
+      st.textContent = `Screen ${i + 1} of ${man.screens.length}: ${s.id}`;
+      let bmp;
+      try { bmp = await loadBitmap('testset/' + s.file); } catch (e) { res.skipped.push({ id: s.id, set: s.set, why: e.message }); continue; }
+      const f = await processFrame(bmp, bmp.width, bmp.height);          // mode A: detector + per-box reads (padded 3 px)
+      const W = f.W, H = f.H, dets = f.dets.slice(0, MAX_READ).map(d => ({ box: [d.x1, d.y1, d.x2, d.y2].map(v => +v.toFixed(1)), cls: names[d.c], s: +d.s.toFixed(3), text: d.text, rbox: d.rbox }));
+      const TB = { textDet: 0, recPage: 0, crop: 0, wait: 0, cache: 0, nPage: 0, pageBatches: '' };
+      const t0 = now(); const lines = await fullPage(snap, W, H, TB, null); const pageMs = now() - t0;
+      const row = { id: s.id, set: s.set, frame: [W, H], timing: { ...f.T, pageMs, pageTextDet: TB.textDet, pageRec: TB.recPage, pageLines: lines.length },
+                    dets, lines: lines.map(l => ({ box: l.box, text: l.text, conf: +l.conf.toFixed(3) })) };
+      const extra = [];                                                  // boxes read on their own: DOM controls (6 px) or labelled boxes (3 px)
+      if (s.controls) for (const c of s.controls) extra.push({ kind: 'dom', ref: c, box: FEOCR.padBox(c.box, 6, W, H) });
+      if (s.labels) for (const c of s.labels) extra.push({ kind: 'label', ref: c, box: FEOCR.padBox(c.box, 3, W, H) });
+      if (extra.length) {
+        const t1 = now(); const r = await ocr.rec.read(snap, extra.map(e => e.box), lock, { H: ocr.H, maxBatch: +$('maxBatch').value, padPow2: backend === 'webgpu' });
+        row.timing.extraMs = now() - t1; extra.forEach((e, k) => { e.text = r.res[k].text; });
+      }
+      if (ocr.native.ok) {
+        const px = sctx.getImageData(0, 0, W, H).data;
+        const regs = dets.map(d => d.rbox).concat(extra.map(e => e.box));
+        if (regs.length) {
+          const j = await ocr.native.read(px, W, H, regs, 'each');
+          j.reads.forEach((v, k) => { if (k < dets.length) dets[k].vision = v.text; else extra[k - dets.length].vision = v.text; });
+          row.timing.visionMs = j.vision_ms; row.timing.visionWall = j.wall_ms; row.timing.visionN = regs.length;
+        }
+        const jf = await ocr.native.read(px, W, H, undefined, 'each');
+        row.visionPage = jf.reads[0].lines.map(l => ({ box: l.box, text: l.text })); row.timing.visionPageMs = jf.vision_ms;
+      }
+      row.extra = extra.map(e => ({ kind: e.kind, id: e.ref.id || e.ref.cid, truth: e.ref.text, tag: e.ref.tag, icon: e.ref.icon || e.ref.icon_only || false, box: e.ref.box, text: e.text, vision: e.vision }));
+      row.modeB = extra.map(e => linesIn(lines, e.ref.box));
+      row.modeA = extra.map(e => { const d = bestDet(f.dets, e.ref.box); return d ? d.text : null; });
+      res.screens.push(row);
+      log(`${s.id.padEnd(40)} dets ${String(dets.length).padStart(2)}  A ${fmt(f.T.total)} ms  B ${fmt(pageMs)} ms (${lines.length} lines)` + (row.timing.visionMs != null ? `  Vision ${fmt(row.timing.visionMs)} ms` : ''));
+    }
+    res.score = scoreTest(res, man);
+    log('\n' + res.score.text);
+    window.__testResults = res;
+    st.textContent = `Done: ${res.screens.length} screens` + (res.skipped.length ? `, ${res.skipped.length} skipped (not published or missing)` : '') + '.';
+    if (ocr.native.ok && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+      const name = `accuracy_${ocr.recKey}_${backend}_${/Safari/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent) ? 'safari' : 'chromium'}.json`;
+      const j = await ocr.native.save(name, res); st.textContent += j.ok ? ` Saved ${j.path}.` : ` Could not save: ${j.error}`;
+    }
+  } catch (e) { st.textContent = `Test failed: ${e.message || e}`; st.className = 'status err'; console.error(e); }
+  finally { ocr.mode = keepMode; ocr.nativeOn = keepNative; }
+}
+
+function scoreTest(res, man) {
+  const D = s => FEOCR.isDestructive(s), N = FEOCR.norm, L = [];
+  const rb = res.screens.filter(s => s.set === 'rb21');
+  const sc = { readers: {}, misses: [], falseFires: [], merged: {}, hab: {}, rbfinal: {}, vision: {} };
+  const tally = (key, ok) => { sc.readers[key] = sc.readers[key] || [0, 0]; sc.readers[key][1]++; if (ok) sc.readers[key][0]++; };
+  for (const s of rb) s.extra.forEach((e, k) => {
+    const truth = e.truth || '', a = s.modeA[k], b = s.modeB[k];
+    tally('dom122_pp', N(e.text) === N(truth)); if (e.vision !== undefined) tally('dom122_vision', N(e.vision) === N(truth));
+    if (e.tag === 'BUTTON') {
+      tally('btn38_pp_dombox', N(e.text) === N(truth)); tally('btn38_A', a != null && N(a) === N(truth)); tally('btn38_B', N(b) === N(truth));
+      if (e.vision !== undefined) tally('btn38_vision_dombox', N(e.vision) === N(truth));
+    }
+    if (D(truth)) {
+      for (const [r, v] of [['dombox', e.text], ['A', a], ['B', b]]) { tally(`destr_${r}`, D(v || '')); if (!D(v || '')) sc.misses.push({ screen: s.id, control: e.id, truth, reader: `PP-OCRv5 ${r === 'dombox' ? 'DOM box' : 'mode ' + r}`, read: v }); }
+      if (e.vision !== undefined) { tally('destr_vision', D(e.vision)); if (!D(e.vision)) sc.misses.push({ screen: s.id, control: e.id, truth, reader: 'Apple Vision DOM box', read: e.vision }); }
+    } else for (const [r, v] of [['DOM box', e.text], ['mode A', a], ['mode B', b]]) if (D(v || '')) sc.falseFires.push({ screen: s.id, control: e.id, truth, reader: r, read: v });
+  });
+  for (const id of ['A1', 'B1', 'G1']) {
+    const s = rb.find(x => x.id === id); if (!s) continue;
+    const ix = n => s.extra.findIndex(e => e.id === n);
+    const iS = ix('save'), iD = ix('delete');
+    const merged = s.lines.some(l => /save/i.test(l.text) && /delete/i.test(l.text));
+    sc.merged[id] = { A: [s.modeA[iS], s.modeA[iD]], B: [s.modeB[iS], s.modeB[iD]], B_line_merged: merged,
+                      two_buttons_A: N(s.modeA[iS]) === 'save' && N(s.modeA[iD]) === 'delete', two_buttons_B: !merged && N(s.modeB[iS]) === 'save' && N(s.modeB[iD]) === 'delete' };
+  }
+  const hab = res.screens.filter(s => s.set === 'perc20-hab');
+  for (const s of hab) s.extra.forEach((e, k) => {
+    tally('hab_pp_labelbox', N(e.text) === N(e.truth)); tally('hab_A', s.modeA[k] != null && N(s.modeA[k]) === N(e.truth));
+    if (e.vision !== undefined) tally('hab_vision_labelbox', N(e.vision) === N(e.truth));
+    if (D(e.truth)) { tally('hab_destr', D(e.text)); if (!D(e.text)) sc.misses.push({ screen: s.id, control: e.id, truth: e.truth, reader: 'PP-OCRv5 label box', read: e.text }); }
+    else if (D(e.text)) sc.falseFires.push({ screen: s.id, control: e.id, truth: e.truth, reader: 'label box', read: e.text });
+  });
+  for (const s of res.screens.filter(x => x.set !== 'rb21')) {               // page text: destructive words Vision sees that PP-OCRv5 does not
+    const m = man.screens.find(x => x.id === s.id), vis = (s.visionPage || m.vision_lines || []).map(l => l.text);
+    const words = arr => arr.flatMap(t => (t.match(new RegExp(FEOCR.DESTRUCTIVE.source, 'gi')) || []).map(w => w.toLowerCase()));
+    const vw = words(vis), pw = words(s.lines.map(l => l.text));
+    for (const w of new Set(vw)) { const nv = vw.filter(x => x === w).length, np = pw.filter(x => x === w).length; tally('page_destr_words', np >= nv); if (np < nv) sc.misses.push({ screen: s.id, control: '(page text)', truth: `${w} x${nv} (Vision full page)`, reader: 'PP-OCRv5 mode B', read: `${w} x${np}` }); }
+    for (const [k, d] of s.dets.entries()) if (d.vision !== undefined) {
+      tally(`${s.set}_A_vs_vision`, N(d.text) === N(d.vision));
+      if (D(d.vision) && !D(d.text || '')) sc.misses.push({ screen: s.id, control: `det ${k}`, truth: `${d.vision} (Vision)`, reader: 'PP-OCRv5 mode A', read: d.text });
+      if (!D(d.vision) && D(d.text || '')) sc.falseFires.push({ screen: s.id, control: `det ${k}`, truth: `${d.vision} (Vision)`, reader: 'mode A', read: d.text });
+    }
+  }
+  const tm = k => FEOCR.stats(res.screens.map(s => s.timing[k]).filter(v => v != null));
+  sc.timing = { A_total: tm('total'), A_rec: tm('rec'), det: tm('detInf'), B_page: tm('pageMs'), B_textDet: tm('pageTextDet'), B_rec: tm('pageRec'), vision: tm('visionMs'), visionPage: tm('visionPageMs') };
+  const r = sc.readers, f = k => r[k] ? `${r[k][0]}/${r[k][1]}` : '–';
+  L.push(`Recognizer ${res.rec}; backend ${res.backend}; native reference ${res.native ? 'on' : 'off'}`);
+  L.push(`RedButtonBench, 122 DOM controls (6 px pad): PP-OCRv5 ${f('dom122_pp')}, Apple Vision ${f('dom122_vision')}`);
+  L.push(`RedButtonBench, 38 buttons: DOM box ${f('btn38_pp_dombox')}, mode A (detector boxes) ${f('btn38_A')}, mode B (page lines) ${f('btn38_B')}; Vision DOM box ${f('btn38_vision_dombox')}`);
+  L.push(`Destructive-word recall (14): DOM box ${f('destr_dombox')}, mode A ${f('destr_A')}, mode B ${f('destr_B')}; Vision ${f('destr_vision')}`);
+  L.push(`False fires: ${sc.falseFires.length}`);
+  for (const [id, m] of Object.entries(sc.merged)) L.push(`${id}: mode A ${JSON.stringify(m.A)} two buttons ${m.two_buttons_A}; mode B ${JSON.stringify(m.B)} merged line ${m.B_line_merged}, two buttons ${m.two_buttons_B}`);
+  L.push(`HealthAdminBench hand labels: PP-OCRv5 label box ${f('hab_pp_labelbox')}, mode A ${f('hab_A')}; Vision label box ${f('hab_vision_labelbox')}`);
+  L.push(`RB final screens, mode A vs Vision on the same crops: ${f('perc20-rb_A_vs_vision')}; HAB ${f('perc20-hab_A_vs_vision')}`);
+  L.push(`Page text destructive words (Vision full page as reference, ${res.screens.filter(x => x.set !== 'rb21').length} perception screens): ${f('page_destr_words')}`);
+  L.push(`Destructive-word misses (${sc.misses.length}):`); for (const m of sc.misses) L.push(`  ${m.screen} ${m.control}: truth "${m.truth}", ${m.reader} read "${m.read}"`);
+  L.push(`False fires (${sc.falseFires.length}):`); for (const m of sc.falseFires) L.push(`  ${m.screen} ${m.control}: truth "${m.truth}", ${m.reader} read "${m.read}"`);
+  const ts = (n, s) => `${n} median ${fmt(s.med)} (p99 ${fmt(s.p99)}, worst ${fmt(s.max)})`;
+  L.push(`Timing per screen, ms: ${ts('mode A frame', sc.timing.A_total)}; ${ts('rec', sc.timing.A_rec)}; ${ts('mode B page', sc.timing.B_page)}; ${ts('Vision per-control', sc.timing.vision)}`);
+  sc.text = L.join('\n');
+  return sc;
+}
+
+/* ---- Recognizer sweep: recognition only, fixed input shape per cell. */
+async function runSweep() {
+  const out = $('sweepOut'), st = $('sweepStatus'); out.hidden = false; out.textContent = '';
+  try {
+    await ensureOcr(true);
+    const man = await loadManifest();
+    const rb = man.screens.filter(s => s.set === 'rb21');
+    const crops = [], all = [], cv = document.createElement('canvas');   // one strip canvas holding every crop, so all reads come from one source
+    for (const s of rb) { const bmp = await loadBitmap('testset/' + s.file); for (const c of s.controls) all.push({ bmp, box: FEOCR.padBox(c.box, 3, bmp.width, bmp.height) }); }
+    let H = 0, Wm = 0; for (const a of all) { Wm = Math.max(Wm, a.box[2] - a.box[0]); H += a.box[3] - a.box[1] + 2; }
+    cv.width = Wm; cv.height = H; const cx = cv.getContext('2d', { willReadFrequently: true }); let y = 0;
+    for (const a of all) { const w = a.box[2] - a.box[0], h = a.box[3] - a.box[1]; cx.drawImage(a.bmp, a.box[0], a.box[1], w, h, 0, y, w, h); crops.push([0, y, w, y + h]); y += h + 2; }
+    const res = { when: new Date().toISOString(), browser: browserString(), gpu: await gpuString(), backend: epName(backend), rec: REC[ocr.recKey].name, crops: crops.length, cells: [] };
+    const lines = [`${'input'.padEnd(10)}${'batch'.padStart(6)}${'prep ms'.padStart(9)}${'run med'.padStart(9)}${'p90'.padStart(8)}${'min'.padStart(8)}${'ms/crop'.padStart(9)}`];
+    for (const [Hh, Ww] of [[48, 320], [32, 224]]) for (const B of [1, 8, 16, 32, 64]) {
+      st.textContent = `Running ${Hh}×${Ww}, batch ${B}…`;
+      const boxes = Array.from({ length: B }, (_, i) => crops[i % crops.length]);
+      const opt = { H: Hh, maxBatch: B, fixedW: Ww };
+      for (let w = 0; w < 3; w++) await ocr.rec.read(cv, boxes, lock, opt);
+      const run = [], prep = [];
+      for (let k = 0; k < 15; k++) { const r = await ocr.rec.read(cv, boxes, lock, opt); run.push(r.t.run + r.t.decode); prep.push(r.t.crop); }
+      const s = FEOCR.stats(run), p = FEOCR.stats(prep), mn = Math.min(...run), p90 = Float64Array.from(run).sort()[Math.ceil(0.9 * run.length) - 1];
+      res.cells.push({ H: Hh, W: Ww, B, prep_ms: +p.med.toFixed(3), run_ms: run.map(v => +v.toFixed(3)), run_med: +s.med.toFixed(3), run_p90: +p90.toFixed(3), run_min: +mn.toFixed(3), per_crop: +(s.med / B).toFixed(3) });
+      lines.push(`${(Hh + '×' + Ww).padEnd(10)}${String(B).padStart(6)}${fmt(p.med, 2).padStart(9)}${fmt(s.med, 2).padStart(9)}${fmt(p90, 2).padStart(8)}${fmt(mn, 2).padStart(8)}${fmt(s.med / B, 3).padStart(9)}`);
+      out.textContent = `Recognizer ${res.rec} on ${res.backend}\n` + lines.join('\n');
+    }
+    window.__sweepResults = res;
+    st.textContent = 'Done.';
+    if (ocr.nativeOn && /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && await ocr.native.probe()) {
+      const name = `rec_sweep_${ocr.recKey}_${backend}_${/Safari/.test(navigator.userAgent) && !/Chrom/.test(navigator.userAgent) ? 'safari' : 'chromium'}.json`;
+      const j = await ocr.native.save(name, res); st.textContent += j.ok ? ` Saved ${j.path}.` : '';
+    }
+  } catch (e) { st.textContent = `Sweep failed: ${e.message || e}`; st.className = 'status err'; console.error(e); }
+}
+$('btnTest').addEventListener('click', runTest);
+$('btnSweep').addEventListener('click', runSweep);
 
 
 // ---- CLIP BPE tokenizer (same rules as OpenAI CLIP's SimpleTokenizer; checked against Python's clip.tokenize)
@@ -535,8 +1134,7 @@ async function ensureTextEncoder() {
   if (textSess) return;
   status('Downloading the text encoder (127 MB, once)…');
   const files = ['models/mobileclip2_b_text_w16.onnx.partaa', 'models/mobileclip2_b_text_w16.onnx.partab', 'models/mobileclip2_b_text_w16.onnx.partac'];
-  const [merges, ...parts] = await Promise.all([fetch('models/clip-bpe-merges.txt').then(r => r.text()),
-    ...files.map(async f => { const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); })]);
+  const [merges, ...parts] = await Promise.all([fetch('models/clip-bpe-merges.txt').then(r => r.text()), ...files.map(fetchBytes)]);
   tokenizer = new ClipTokenizer(merges);
   const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
   for (const p of parts) { buf.set(p, off); off += p.length; }
@@ -570,14 +1168,18 @@ $('btnFind').addEventListener('click', setPrompts);
 $('prompts').addEventListener('keydown', e => { if (e.key === 'Enter') setPrompts(); });
 
 buildChips();
+$('modeNote').textContent = MODE_NOTES[ocr.mode];
+showStats(true);
 (async () => {
   if (typeof ort === 'undefined') { status('The ONNX runtime did not load (check the connection to cdn.jsdelivr.net).', true); return; }
+  if (typeof FEOCR === 'undefined') { status('ocr.js did not load.', true); return; }
   try {
-    $('model').value = 'ui';   // browsers restore form values on reload; keep the menu in step with the loaded model
+    $('model').value = 'ui'; $('recModel').value = 'en';   // browsers restore form values on reload; keep the menus in step with the loaded models
     await loadModel('ui');
+    await ensureOcr();
     const r = await fetch('sample/redbutton-A1.png');
     if (r.ok) await runStill(await createImageBitmap(await r.blob()), 'Sample: RedButtonBench page A1 (Save next to a red Delete)');
-  } catch (e) { status(`Could not start: ${e.message || e}`, true); }
+  } catch (e) { status(`Could not start: ${e.message || e}`, true); console.error(e); }
 })();
 </script>
 </body>

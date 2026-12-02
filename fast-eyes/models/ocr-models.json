@@ -1,0 +1,39 @@
+{
+ "source": "PaddlePaddle official ONNX exports (PaddleX model server), licence Apache-2.0",
+ "sdk_reference": "@paddleocr/paddleocr-js 0.4.2 uses the same files",
+ "files": [
+  {
+   "file": "ppocrv5-mobile-det.onnx",
+   "model": "PP-OCRv5_mobile_det",
+   "bytes": 4826518,
+   "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+   "source_url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv5_mobile_det_onnx_infer.tar",
+   "source_sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+   "changes": "none"
+  },
+  {
+   "file": "ppocrv5-mobile-rec-en.onnx",
+   "model": "en_PP-OCRv5_mobile_rec",
+   "bytes": 7848668,
+   "sha256": "6f46666816929c28b1ed517363925264abc9b77b30d3d0b456fbdd4716bcec7f",
+   "source_url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/en_PP-OCRv5_mobile_rec_onnx_infer.tar",
+   "source_sha256": "b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f",
+   "classes": 438,
+   "dict": "ppocrv5-mobile-rec-en.dict.txt",
+   "dict_entries": 436,
+   "changes": "outputs idx (ArgMax, int32) and prob (ReduceMax) appended; input height dynamic"
+  },
+  {
+   "file": "ppocrv5-mobile-rec.onnx",
+   "model": "PP-OCRv5_mobile_rec",
+   "bytes": 16535027,
+   "sha256": "16c993af0e250ec5bd81fc327fcf509e6f2ebef91f66bb928fd27a4092debb6b",
+   "source_url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv5_mobile_rec_onnx_infer.tar",
+   "source_sha256": "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092",
+   "classes": 18385,
+   "dict": "ppocrv5-mobile-rec.dict.txt",
+   "dict_entries": 18383,
+   "changes": "outputs idx (ArgMax, int32) and prob (ReduceMax) appended; input height dynamic"
+  }
+ ]
+}
