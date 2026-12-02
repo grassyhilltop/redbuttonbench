@@ -104,7 +104,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
       <div class="card">
         <h2>Model</h2>
-        <select id="model" aria-label="Model">
+        <select id="model" aria-label="Model" autocomplete="off">
+          <option value="prompt">Type what to find: text prompts, masks (17.9 MB + 127 MB text encoder)</option>
           <option value="ui">UI fine-tune, 1280×736: button, trash can icon (10.1 MB)</option>
           <option value="ui640">UI fine-tune, 640×640: the graph for the FPGA port (9.9 MB)</option>
           <option value="stock">Stock prompt-free: 153 everyday classes, masks (11.3 MB)</option>
@@ -117,6 +118,12 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
         </select>
         <label for="conf" class="row" style="justify-content:space-between"><span>Confidence ≥</span><span id="confVal" class="mono">0.25</span></label>
         <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.25">
+        <div id="promptOpts" hidden>
+          <label for="prompts" class="note">What to find (up to 8, comma-separated)</label>
+          <div class="row" style="flex-wrap:nowrap"><input id="prompts" type="text" value="person, cup, phone, glasses"><button id="btnFind" class="primary" type="button">Find</button></div>
+          <div class="check"><input id="masksP" type="checkbox" checked><label for="masksP">Draw masks</label></div>
+          <div class="note">The first Find downloads a 127 MB text encoder once (Apple MobileCLIP2-B, research use) and turns each phrase into a prompt in your browser.</div>
+        </div>
         <div id="stockOpts" hidden>
           <div class="check"><input id="masks" type="checkbox" checked><label for="masks">Draw masks</label></div>
           <label for="classFilter" class="note">Show only these classes (comma-separated; empty = all)</label>
@@ -164,10 +171,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   <div class="notes">
     <div class="card note"><b>Private.</b> Frames never leave this tab. The model files download once from this site;
       the detector runs on your GPU (WebGPU) or CPU (WebAssembly) and nothing is uploaded.</div>
-    <div class="card note"><b>Why no typed prompts.</b> YOLOE turns a typed word into a prompt with Apple's MobileCLIP2-B
-      text encoder (254 MB, research-only licence), which is too large and not licensed to ship here. The stock model uses
-      its built-in vocabulary (all 4,585 classes, or a 153-class everyday subset that runs faster); filter it above. The UI
-      model has two fixed classes.</div>
+    <div class="card note"><b>Typed prompts.</b> "Type what to find" runs YOLOE-26n with your words as prompts: Apple's
+      MobileCLIP2-B text encoder (fp16 weights, 127 MB, Apple research-only licence) turns each phrase into an embedding in
+      this tab, once per Find. The stock models use YOLOE's built-in vocabulary instead (4,585 classes, or a 153-class
+      everyday subset); the UI model has two fixed classes.</div>
     <div class="card note"><b>Models.</b> The UI fine-tune was trained in 10 minutes on a laptop on 250 HealthAdminBench
       screens labelled by SAM 3.1; on 21 held-out RedButtonBench pages it found all 38 buttons and all 16 dangerous
       controls (1280-wide input; the 640×640 version also finds all of them, with more merged boxes on small buttons).
@@ -179,6 +186,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 <script>
 'use strict';
 const MODELS = {
+  prompt: { name: 'YOLOE-26n with text prompts', kind: 'prompt', iw: 640, ih: 640, bytes: 17928483, conf: 0.15,
+            files: ['models/yoloe26n-prompt-640.onnx'], names: null },
   ui: { name: 'YOLOE-26n UI fine-tune, 1280×736', kind: 'ui', bytes: 10071941, conf: 0.25, iw: 1280, ih: 736,
         files: ['models/yoloe26n-ui-1280x736.onnx'], names: 'models/yoloe26n-ui-640.names.json' },
   ui640: { name: 'YOLOE-26n UI fine-tune, 640×640', kind: 'ui', bytes: 9853363, conf: 0.25, iw: 640, ih: 640,
@@ -200,10 +209,14 @@ const snap = document.createElement('canvas'), sctx = snap.getContext('2d');   /
 const mctx = maskCanvas.getContext('2d');
 const input = new Float32Array(3 * 1280 * 1280);
 const feed = () => new ort.Tensor('float32', input.subarray(0, 3 * IW * IH), [1, 3, IH, IW]);
+const feeds = () => MODELS[modelKey].kind === 'prompt' ? { images: feed(), tpe: new ort.Tensor('float32', tpe, [1, K, D]) } : { images: feed() };
 const video = document.createElement('video'); video.muted = true; video.playsInline = true;
 let session = null, modelKey = 'ui', names = [], backend = '-', stream = null, running = false, busy = false, still = null;
 let frameMs = [], infMs = [], doneAt = [];
 let allowed = null;   // Set of class indices for the stock model, or null for all
+const K = 8, D = 512;  // prompt slots and embedding size of the prompt model
+const tpe = new Float32Array(K * D);
+let prompts = [], textSess = null, tokenizer = null;
 
 function status(msg, err) { const s = $('status'); s.textContent = msg; s.className = err ? 'err' : ''; }
 function fmt(v, d = 1) { return v == null || !isFinite(v) ? '–' : v.toFixed(d); }
@@ -224,7 +237,7 @@ async function loadModel(key) {
   }));
   const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
   for (const p of parts) { buf.set(p, off); off += p.length; }
-  names = await (await fetch(m.names)).json();
+  names = m.names ? await (await fetch(m.names)).json() : prompts.slice();
   const pref = $('backend').value;
   const order = pref === 'auto' ? (navigator.gpu ? ['webgpu', 'wasm'] : ['wasm']) : [pref];
   let lastErr = null;
@@ -236,11 +249,12 @@ async function loadModel(key) {
     } catch (e) { lastErr = e; session = null; }
   }
   if (!session) throw lastErr || new Error('no backend available');
-  for (let i = 0; i < 2; i++) await session.run({ images: feed() });   // warm-up
+  for (let i = 0; i < 2; i++) await session.run(feeds());   // warm-up
   frameMs = []; infMs = []; doneAt = [];
   $('kvBackend').textContent = backend === 'webgpu' ? 'WebGPU' : `WASM, ${ort.env.wasm.numThreads} thread${ort.env.wasm.numThreads > 1 ? 's' : ''}`;
   $('kvModel').textContent = `${m.name}, ${(m.bytes / 1e6).toFixed(1)} MB`;
   $('stockOpts').hidden = m.kind !== 'pf';
+  $('promptOpts').hidden = m.kind !== 'prompt';
   $('conf').value = m.conf; $('confVal').textContent = m.conf.toFixed(2);
   updateFilter();
   status(`Ready: ${m.name} on ${backend === 'webgpu' ? 'WebGPU' : 'WASM'}.`);
@@ -264,7 +278,15 @@ function iou(a, b) {
 
 function decode(out, lb, conf) {
   const kind = MODELS[modelKey].kind, cand = [];
-  if (kind === 'ui') {
+  if (kind === 'prompt') {
+    const o = out.output0.data, n = Math.max(1, prompts.length);
+    for (let i = 0; i < N; i++) {
+      let s = 0, c = 0;
+      for (let k = 0; k < n; k++) { const v = o[(4 + k) * N + i]; if (v > s) { s = v; c = k; } }
+      if (s < conf) continue;
+      cand.push({ i, s, c, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
+    }
+  } else if (kind === 'ui') {
     const o = out.output0.data;
     for (let i = 0; i < N; i++) {
       const s0 = o[4 * N + i], s1 = o[5 * N + i], s = Math.max(s0, s1);
@@ -294,15 +316,17 @@ function decode(out, lb, conf) {
   for (const d of cand.slice(0, 300)) {
     d.x1 = (d.cx - d.w / 2 - lb.dx) / lb.r; d.y1 = (d.cy - d.h / 2 - lb.dy) / lb.r;
     d.x2 = (d.cx + d.w / 2 - lb.dx) / lb.r; d.y2 = (d.cy + d.h / 2 - lb.dy) / lb.r;
-    if (keep.every(k => (kind === 'pf' && k.c !== d.c) || iou(k, d) < 0.5)) keep.push(d);
+    if (keep.every(k => (kind !== 'ui' && k.c !== d.c) || iou(k, d) < 0.5)) keep.push(d);
     if (keep.length >= 100) break;
   }
   return keep;
 }
 
 function drawMasks(out, dets, lb, sx, sy) {
-  const coef = out.mask_coeffs.data, proto = out.output1 ? out.output1.data : null;
+  const proto = out.output1 ? out.output1.data : null;
   if (!proto) return;
+  const promptKind = MODELS[modelKey].kind === 'prompt';
+  const coef = promptKind ? out.output0.data : out.mask_coeffs.data, cbase = promptKind ? (4 + K) * N : 0;
   const img = mctx.createImageData(PROTO, PROTO), px = img.data, P = PROTO * PROTO, k4 = IW / PROTO;
   for (const d of dets.slice(0, 20)) {
     const x0 = Math.max(0, Math.floor((d.cx - d.w / 2) / k4)), x1 = Math.min(PROTO, Math.ceil((d.cx + d.w / 2) / k4));
@@ -310,7 +334,7 @@ function drawMasks(out, dets, lb, sx, sy) {
     const col = colorFor(d.c); mctx.fillStyle = col; const rgb = hslToRgb((d.c * 137.508) % 360, .85, .55);
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const p = y * PROTO + x; let v = 0;
-      for (let k = 0; k < 32; k++) v += coef[k * N + d.i] * proto[k * P + p];
+      for (let k = 0; k < 32; k++) v += coef[cbase + k * N + d.i] * proto[k * P + p];
       if (v > 0) { const q = p * 4; px[q] = rgb[0]; px[q + 1] = rgb[1]; px[q + 2] = rgb[2]; px[q + 3] = 110; }
     }
   }
@@ -330,7 +354,7 @@ function drawDets(dets, sx, sy) {
   vctx.lineWidth = lw; vctx.font = `600 ${Math.round(12 * lw / 1.6 + 6)}px Inter, sans-serif`; vctx.textBaseline = 'bottom';
   for (const d of dets) {
     const x = d.x1 * sx, y = d.y1 * sy, w = (d.x2 - d.x1) * sx, h = (d.y2 - d.y1) * sy;
-    const col = MODELS[modelKey].kind === 'ui' ? (d.c === 1 ? '#F87171' : '#38BDF8') : colorFor(d.c);
+    const col = MODELS[modelKey].kind === 'ui' ? (d.c === 1 ? '#F87171' : '#38BDF8') : colorFor(d.c);   // prompts and stock classes: one hue each
     vctx.strokeStyle = col; vctx.strokeRect(x, y, w, h);
     const label = `${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, tw = vctx.measureText(label).width + 8, th = Math.round(12 * lw / 1.6 + 10);
     vctx.fillStyle = col; vctx.fillRect(x - lw / 2, Math.max(0, y - th), tw, th);
@@ -345,11 +369,11 @@ async function runOn(src, sw, sh) {
   sctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);          // freeze this frame; the view is painted only once boxes are ready
   const lb = letterbox(snap, W, H);
   const ti = performance.now();
-  const kind = MODELS[modelKey].kind, wantMasks = kind === 'pf' && $('masks').checked;
-  const fetches = kind === 'ui' ? ['output0'] : ['boxes', 'scores', 'classes'];
+  const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' && $('masks').checked) || (kind === 'prompt' && $('masksP').checked);
+  const fetches = kind === 'ui' || kind === 'prompt' ? ['output0'] : ['boxes', 'scores', 'classes'];
   if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
-  if (wantMasks) fetches.push('mask_coeffs', 'output1');
-  const out = await session.run({ images: feed() }, fetches);   // read back only what is drawn
+  if (wantMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
+  const out = await session.run(feeds(), fetches);   // read back only what is drawn
   const tInf = performance.now() - ti;
   const conf = parseFloat($('conf').value), dets = decode(out, lb, conf), sx = 1, sy = 1;
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
@@ -387,7 +411,7 @@ async function startStream(kind) {
       ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
       : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
   } catch (e) { status(`${kind === 'cam' ? 'Camera' : 'Screen share'} not available: ${e.message || e.name}`, true); return; }
-  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; await switchModel(); }
+  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; await switchModel(); }   // webcam: everyday classes (person included)
   if (kind === 'screen' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
   video.srcObject = stream; await video.play();
   stream.getVideoTracks()[0].addEventListener('ended', stopStream);
@@ -406,12 +430,16 @@ function stopStream() {
 async function runStill(bitmap, label) {
   stopStream(); still = bitmap;
   const dets = await runOn(bitmap, bitmap.width, bitmap.height); showStats();
-  status(`${label}: ${dets.length} detection${dets.length === 1 ? '' : 's'} at confidence ≥ ${$('conf').value}.`);
+  status(`${label}: ${dets.length} detection${dets.length === 1 ? '' : 's'} at confidence ≥ ${$('conf').value}.` +
+    (!dets.length && MODELS[modelKey].kind === 'prompt' ? ' Nothing found: try lowering the confidence slider or rewording the prompt.' : ''));
 }
 
 async function switchModel() {
   const key = $('model').value;
-  try { await loadModel(key); if (still && !running) await runStill(still, 'Image'); }
+  try {
+    if (MODELS[key].kind === 'prompt' && !prompts.length) await encodePrompts();   // first use: default prompts before the first frame
+    await loadModel(key); if (still && !running) await runStill(still, 'Image');
+  }
   catch (e) { status(`Could not load the model: ${e.message || e}`, true); }
 }
 
@@ -452,10 +480,100 @@ stage.addEventListener('drop', async e => { const f = e.dataTransfer.files[0]; i
 if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) $('btnScreen').disabled = true;
 if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('btnCam').disabled = true;
 
+
+// ---- CLIP BPE tokenizer (same rules as OpenAI CLIP's SimpleTokenizer; checked against Python's clip.tokenize)
+class ClipTokenizer {
+  constructor(mergesText) {
+    const merges = mergesText.split('\n').map(l => l.split(' '));
+    const bs = [], cs = [];
+    for (let i = 33; i <= 126; i++) bs.push(i); for (let i = 161; i <= 172; i++) bs.push(i); for (let i = 174; i <= 255; i++) bs.push(i);
+    cs.push(...bs); let n = 0;
+    for (let b = 0; b < 256; b++) if (!bs.includes(b)) { bs.push(b); cs.push(256 + n); n++; }
+    this.byteEnc = new Array(256); bs.forEach((b, i) => { this.byteEnc[b] = String.fromCharCode(cs[i]); });
+    const base = cs.map(c => String.fromCharCode(c));
+    const vocab = [...base, ...base.map(v => v + '</w>'), ...merges.map(m => m.join('')), '<|startoftext|>', '<|endoftext|>'];
+    this.enc = new Map(vocab.map((v, i) => [v, i]));
+    this.ranks = new Map(merges.map((m, i) => [m[0] + '\u0000' + m[1], i]));
+    this.cache = new Map();
+    this.pat = /<\|startoftext\|>|<\|endoftext\|>|'s|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+/giu;
+  }
+  bpe(token) {
+    if (this.cache.has(token)) return this.cache.get(token);
+    let word = [...token.slice(0, -1), token.slice(-1) + '</w>'];
+    if (word.length === 1) { this.cache.set(token, word); return word; }
+    for (;;) {
+      let best = null, bestRank = Infinity;
+      for (let i = 0; i < word.length - 1; i++) {
+        const r = this.ranks.get(word[i] + '\u0000' + word[i + 1]);
+        if (r !== undefined && r < bestRank) { bestRank = r; best = [word[i], word[i + 1]]; }
+      }
+      if (!best) break;
+      const out = [];
+      for (let i = 0; i < word.length;) {
+        if (i < word.length - 1 && word[i] === best[0] && word[i + 1] === best[1]) { out.push(best[0] + best[1]); i += 2; }
+        else { out.push(word[i]); i += 1; }
+      }
+      word = out;
+      if (word.length === 1) break;
+    }
+    this.cache.set(token, word); return word;
+  }
+  tokenize(text, ctx = 77) {
+    text = text.replace(/\s+/g, ' ').trim().toLowerCase();
+    const ids = [this.enc.get('<|startoftext|>')], te = new TextEncoder();
+    for (const m of text.matchAll(this.pat)) {
+      const tok = Array.from(te.encode(m[0]), b => this.byteEnc[b]).join('');
+      for (const t of this.bpe(tok)) ids.push(this.enc.get(t));
+    }
+    ids.push(this.enc.get('<|endoftext|>'));
+    if (ids.length > ctx) { ids.length = ctx; ids[ctx - 1] = this.enc.get('<|endoftext|>'); }
+    const out = new Int32Array(ctx); out.set(ids); return out;   // the exported encoder takes int32 token ids
+  }
+}
+
+async function ensureTextEncoder() {
+  if (textSess) return;
+  status('Downloading the text encoder (127 MB, once)…');
+  const files = ['models/mobileclip2_b_text_w16.onnx.partaa', 'models/mobileclip2_b_text_w16.onnx.partab', 'models/mobileclip2_b_text_w16.onnx.partac'];
+  const [merges, ...parts] = await Promise.all([fetch('models/clip-bpe-merges.txt').then(r => r.text()),
+    ...files.map(async f => { const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); })]);
+  tokenizer = new ClipTokenizer(merges);
+  const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
+  for (const p of parts) { buf.set(p, off); off += p.length; }
+  status('Preparing the text encoder…');
+  textSess = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'] });
+}
+
+async function encodePrompts() {
+  const list = $('prompts').value.split(',').map(x => x.trim()).filter(Boolean).slice(0, K);
+  if (!list.length) throw new Error('type at least one thing to find');
+  await ensureTextEncoder();
+  status(`Encoding ${list.length} prompt${list.length > 1 ? 's' : ''}…`);
+  const toks = new Int32Array(list.length * 77);
+  list.forEach((p, i) => toks.set(tokenizer.tokenize(p), i * 77));
+  const out = await textSess.run({ tokens: new ort.Tensor('int32', toks, [list.length, 77]) });
+  const e = out.embedding.data;
+  for (let k = 0; k < K; k++) { const j = k < list.length ? k : 0; tpe.set(e.subarray(j * D, j * D + D), k * D); }
+  prompts = list;
+}
+
+async function setPrompts() {
+  try {
+    const t0 = performance.now();
+    await encodePrompts();
+    if (MODELS[modelKey].kind === 'prompt') names = prompts.slice();
+    status(`Finding: ${prompts.join(', ')} (prompts encoded in ${Math.round(performance.now() - t0)} ms).`);
+    if (still && !running && session && MODELS[modelKey].kind === 'prompt') await runStill(still, 'Image');
+  } catch (e) { status(`Text prompts failed: ${e.message || e}`, true); }
+}
+$('btnFind').addEventListener('click', setPrompts);
+$('prompts').addEventListener('keydown', e => { if (e.key === 'Enter') setPrompts(); });
+
 buildChips();
 (async () => {
   if (typeof ort === 'undefined') { status('The ONNX runtime did not load (check the connection to cdn.jsdelivr.net).', true); return; }
   try {
+    $('model').value = 'ui';   // browsers restore form values on reload; keep the menu in step with the loaded model
     await loadModel('ui');
     const r = await fetch('sample/redbutton-A1.png');
     if (r.ok) await runStill(await createImageBitmap(await r.blob()), 'Sample: RedButtonBench page A1 (Save next to a red Delete)');
