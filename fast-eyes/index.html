@@ -28,6 +28,7 @@
 :root[data-theme="dark"] { --bg:#14120E; --card:#1E1B16; --ink:#F2EEE6; --ink-2:#C3BCAF; --ink-3:#8E877B;
   --line:#3A342C; --accent:#E2727C; --accent-ink:#14120E; --stage:#0E0D0A; --ok:#4ADE80; --warn:#FBBF24; --bad:#F87171; color-scheme: dark; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--f-body);
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
@@ -100,10 +101,27 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 .pill { display: inline-block; font: 600 11px var(--f-mono); border-radius: 99px; padding: 1px 8px; border: 1px solid var(--line); }
 .pill.on { color: var(--ok); border-color: var(--ok); }
 .pill.off { color: var(--ink-3); }
+.left { display: grid; gap: 14px; min-width: 0; }
+#view { touch-action: manipulation; }
+.seg.seg3 { grid-template-columns: repeat(3, 1fr); }
+.optrow { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; align-items: center; }
+#dlWrap { display: grid; gap: 4px; }
+#dlWrap progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.textlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 300px; overflow-y: auto; }
+.textlist li { display: flex; gap: 10px; align-items: baseline; padding: 4px 8px; border-radius: 6px; background: var(--bg); transition: opacity .4s; }
+.textlist li .tx { flex: 1; min-width: 0; font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+.textlist li .cf { font: 12px var(--f-mono); color: var(--ink-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.textlist li.old { opacity: .45; }
+.textlist li.danger .tx { color: var(--bad); }
+/* Phones: video first, then the source buttons, then the text read, then everything else. */
+@media (max-width: 900px) {
+  .left, .panel { display: contents; }
+  #stage { order: 0; } #srcCard { order: 1; } #textCard { order: 2; } .panel > .card { order: 3; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
-<script src="ocr.js?v=2026-12-02c"></script>
+<script src="ocr.js?v=2026-12-02d"></script>
 </head>
 <body>
 <div class="wrap">
@@ -116,13 +134,20 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
   </header>
 
   <div class="main">
-    <div class="stage" id="stage">
-      <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them"></canvas>
-      <div id="drop">Drop an image to run the detector on it</div>
+    <div class="left">
+      <div class="stage" id="stage">
+        <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them; hover or tap a box for its label"></canvas>
+        <div id="drop">Drop an image to run the detector on it</div>
+      </div>
+      <div class="card" id="textCard">
+        <div class="row" style="justify-content:space-between"><h2>Text read</h2><span class="note mono" id="textMeta"></span></div>
+        <ol class="textlist" id="textList" aria-live="polite"></ol>
+        <p class="note" id="textNote" style="margin:0">Lines of text the OCR reads in the frame. On the webcam, hold up a sign, a label or a can: lines read twice (or once with high confidence) are listed, newest first, and fade when they leave the view.</p>
+      </div>
     </div>
 
     <div class="panel">
-      <div class="card">
+      <div class="card" id="srcCard">
         <h2>Source</h2>
         <div class="row">
           <button id="btnCam" class="primary">Webcam</button>
@@ -132,12 +157,17 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <button id="btnReplay" type="button" title="Feeds the accuracy-test screens as a live source, each held for 30 frames, as fast as the pipeline runs">Replay test screens</button>
           <button id="btnStop" disabled>Stop</button>
         </div>
-        <div id="status">Loading the runtime…</div>
+        <div class="row" id="camRow" hidden>
+          <select id="camSel" aria-label="Camera" style="flex:1;width:auto;min-width:0"></select>
+          <button id="btnFlip" type="button" title="Switch between the back and front camera" hidden>Flip</button>
+        </div>
+        <div id="status" role="status">Loading the runtime…</div>
+        <div id="dlWrap" hidden><progress id="dlBar" max="1" value="0"></progress><div id="dlText" class="note mono"></div></div>
       </div>
 
       <div class="card">
         <h2>Reading text (OCR)</h2>
-        <div class="seg" role="group" aria-label="OCR mode">
+        <div class="seg" id="modeSeg" role="group" aria-label="OCR mode">
           <button type="button" data-mode="off" aria-pressed="false" title="Detector only">Off</button>
           <button type="button" data-mode="A" aria-pressed="false" title="Per-control read: crop each box, batched recognition, every frame">A · boxes</button>
           <button type="button" data-mode="B" aria-pressed="false" title="Full-page read: text detection + recognition on the whole frame">B · page</button>
@@ -175,15 +205,26 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
         <div id="promptOpts" hidden>
           <label for="prompts" class="note">What to find (up to 8, comma-separated)</label>
           <div class="row" style="flex-wrap:nowrap"><input id="prompts" type="text" value="person, cup, phone, glasses"><button id="btnFind" class="primary" type="button">Find</button></div>
-          <div class="check"><input id="masksP" type="checkbox" checked><label for="masksP">Draw masks</label></div>
-          <div class="note">The first Find downloads a 127 MB text encoder once (Apple MobileCLIP2-B, research use) and turns each phrase into a prompt in your browser.</div>
+          <div class="note" id="promptNote">The first Find downloads a 127 MB text encoder once (Apple MobileCLIP2-B, research use) and turns each phrase into a prompt in your browser.</div>
         </div>
-        <div id="stockOpts" hidden>
-          <div class="check"><input id="masks" type="checkbox" checked><label for="masks">Draw masks</label></div>
-          <label for="classFilter" class="note">Show only these classes (comma-separated; empty = all)</label>
-          <input id="classFilter" type="text" placeholder="person, cup, laptop">
-          <div class="chips" id="chips"></div>
-        </div>
+      </div>
+
+      <div class="card" id="dispCard">
+        <div class="row" style="justify-content:space-between"><h2>Display</h2><span class="note" id="dispFor"></span></div>
+        <div class="optrow"><span class="note">Boxes</span>
+          <div class="seg seg3" data-opt="boxes" role="group" aria-label="Boxes"><button type="button" data-v="full">Full</button><button type="button" data-v="corners">Corners</button><button type="button" data-v="off">Off</button></div></div>
+        <div class="optrow"><span class="note">Labels</span>
+          <div class="seg seg3" data-opt="labels" role="group" aria-label="Labels"><button type="button" data-v="always">Always</button><button type="button" data-v="hover" title="Hover (mouse) or tap (touch) a box to see its class, confidence and text">Hover / tap</button><button type="button" data-v="off">Off</button></div></div>
+        <div class="check"><input id="dMasks" type="checkbox"><label for="dMasks">Masks</label>
+          <input id="dMaskA" type="range" min="0.1" max="1" step="0.05" aria-label="Mask opacity" style="flex:1;min-width:0"><span id="dMaskV" class="mono note">0.35</span></div>
+        <div class="check"><input id="dText" type="checkbox"><label for="dText">Text boxes (the page text read)</label></div>
+        <div class="check"><input id="dSmooth" type="checkbox"><label for="dSmooth">Smooth boxes over frames (less flicker)</label></div>
+        <div class="row" style="justify-content:space-between"><label for="dTop" class="note">Show at most</label>
+          <select id="dTop" style="width:auto"><option value="5">5 boxes</option><option value="10">10 boxes</option><option value="20">20 boxes</option><option value="100">all boxes</option></select></div>
+        <label for="classFilter" class="note">Show only these classes (comma-separated; empty = all)</label>
+        <input id="classFilter" type="text" placeholder="person, cup, laptop">
+        <div class="chips" id="chips"></div>
+        <div class="row" style="justify-content:space-between"><span class="note" id="dispNote"></span><button id="btnDispReset" type="button">Defaults</button></div>
       </div>
 
       <div class="card">
@@ -341,8 +382,10 @@ const mctx = maskCanvas.getContext('2d');
 const input = new Float32Array(3 * 1280 * 1280);
 const feed = () => new ort.Tensor('float32', input.subarray(0, 3 * IW * IH), [1, 3, IH, IW]);
 const feeds = () => MODELS[modelKey].kind === 'prompt' ? { images: feed(), tpe: new ort.Tensor('float32', tpe, [1, K, D]) } : { images: feed() };
-const video = document.createElement('video'); video.muted = true; video.playsInline = true;
+const video = document.createElement('video'); video.muted = true; video.playsInline = true; video.autoplay = true;
+video.setAttribute('playsinline', ''); video.setAttribute('muted', '');   // iOS: inline, silent, so it may play without a tap of its own
 let session = null, modelKey = 'ui', names = [], backend = '-', stream = null, running = false, busy = false, still = null, sourceKind = 'image';
+let camLive = false;   // the source is a camera (webcam profile: lighter display, tolerant cache, text tracker)
 let frames = [], lastFrame = null, lastReadout = 0, lastOut = null, maskGeom = null;
 let allowed = null;   // Set of class indices for the stock model, or null for all
 const K = 8, D = 512;  // prompt slots and embedding size of the prompt model
@@ -357,64 +400,177 @@ function status(msg, err) { const s = $('status'); s.textContent = msg; s.classN
 function fmt(v, d = 1) { return v == null || !isFinite(v) ? '–' : v.toFixed(d); }
 function colorFor(c) { const h = (c * 137.508) % 360; return `hsl(${h} 85% 55%)`; }
 function cssVar(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
-async function fetchBytes(f) { const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }
-function epOrder() { const pref = $('backend').value; return pref === 'auto' ? (navigator.gpu ? ['webgpu', 'wasm'] : ['wasm']) : [pref]; }
+/* Phones and tablets (every iPhone browser is WebKit): back camera first, and frames analysed at up to 960 px wide
+   instead of 1280 (text detection and the change tests cost less; OCR crops still come from the full camera frame). */
+const MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const MAXW = MOBILE ? 960 : 1280;
+const GPU_TIMEOUT = 15000;   // WebGPU must create each session and finish its first run within this, else the tab moves to WASM
+const STALL_MS = 30000;      // a download that receives nothing for this long is reported as stalled
+const RUNTIME = { url: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm', bytes: 28747738, wire: 5064453 };
+let gpuFail = null;          // why WebGPU was given up in this tab, or null
+
+/* Downloads stream through a reader so the page can show bytes loaded of the total (the server compresses, so the
+   totals are the known file sizes, not Content-Length), and report a stall instead of waiting forever. Parts of a split
+   file are written straight into one buffer (one copy in memory, which matters for the 127 MB text encoder on phones). */
+const dls = new Map();
+function showDl() {
+  const w = $('dlWrap');
+  if (!dls.size) { w.hidden = true; return; }
+  let got = 0, tot = 0; const parts = [];
+  for (const d of dls.values()) { got += Math.min(d.got, d.total); tot += d.total; parts.push(`${d.label}: ${(d.got / 1e6).toFixed(1)} of ${(d.total / 1e6).toFixed(1)} MB`); }
+  w.hidden = false; $('dlBar').value = tot ? got / tot : 0;
+  $('dlText').textContent = `Downloading ${parts.join('; ')} (${Math.round(100 * got / Math.max(1, tot))}%)`;
+}
+async function fetchInto(urls, total, label, signal) {
+  let buf = new Uint8Array(total), off = 0;
+  const d = { label, got: 0, total, shown: 0 }, key = {};
+  dls.set(key, d); showDl();
+  try {
+    for (const url of urls) {
+      const r = await fetch(url, { signal });
+      if (!r.ok) throw new Error(`${url.split('/').pop()}: HTTP ${r.status}`);
+      if (!r.body || !r.body.getReader) { const b = new Uint8Array(await r.arrayBuffer()); buf = put(buf, b, off); off += b.length; d.got = off; continue; }
+      const reader = r.body.getReader(); let last = now(), timer = null;
+      const stall = new Promise((_, rej) => { timer = setInterval(() => { if (now() - last > STALL_MS) rej(new Error(`the download of ${label} stalled at ${(d.got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB (nothing received for ${STALL_MS / 1000} s); check the connection and try again`)); }, 1000); });
+      try {
+        for (;;) {
+          const { done, value } = await Promise.race([reader.read(), stall]);
+          if (done) break;
+          buf = put(buf, value, off); off += value.length; d.got = off; last = now();
+          if (now() - d.shown > 120) { d.shown = now(); showDl(); }
+        }
+      } catch (e) { try { reader.cancel(); } catch (_) { /* already closed */ } throw e; }
+      finally { clearInterval(timer); }
+    }
+  } finally { dls.delete(key); showDl(); }
+  return off === buf.length ? buf : buf.subarray(0, off);
+}
+function put(buf, b, off) { if (off + b.length > buf.length) { const g = new Uint8Array(Math.max(off + b.length, buf.length * 1.25 | 0)); g.set(buf.subarray(0, off)); buf = g; } buf.set(b, off); return buf; }
+async function fetchText(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${url.split('/').pop()}: HTTP ${r.status}`); return r.text(); }
+async function fetchJson(url) { const r = await fetch(url); if (!r.ok) throw new Error(`${url.split('/').pop()}: HTTP ${r.status}`); return r.json(); }
+
+/* The ONNX Runtime binary (5.1 MB compressed, 28.7 MB unpacked) is fetched here, with progress, and handed to the
+   runtime, which would otherwise fetch it silently during the first "Compiling" step. If this fails the runtime still
+   tries its own download, and any failure shows up when the first model loads. */
+let runtimeP = null, runtimeErr = null;
+function ensureRuntime() {
+  if (!runtimeP) runtimeP = fetchInto([RUNTIME.url], RUNTIME.bytes, `ONNX Runtime (${(RUNTIME.wire / 1e6).toFixed(1)} MB compressed)`)
+    .then(b => { ort.env.wasm.wasmBinary = b; })
+    .catch(e => { runtimeErr = e.message || String(e); console.warn('runtime prefetch failed:', e); });
+  return runtimeP;
+}
+
+function withTimeout(p, ms, what) {
+  let to; const t = new Promise((_, rej) => { to = setTimeout(() => rej(Object.assign(new Error(`${what}: no answer after ${ms / 1000} s`), { timedOut: true })), ms); });
+  return Promise.race([p, t]).finally(() => clearTimeout(to));
+}
+/* A WebGPU step gets GPU_TIMEOUT; if it hangs, the GPU queue is released so later work is not stuck behind it. */
+function gpuGuard(ep, p, what) { return ep !== 'webgpu' ? p : withTimeout(p, GPU_TIMEOUT, `WebGPU, ${what}`).catch(e => { if (e.timedOut) lock.reset(); throw e; }); }
+function noteGpuFail(e) {
+  gpuFail = String(e && e.message || e);
+  status(`WebGPU did not work in this browser (${gpuFail}). Switching to WASM (CPU): slower, but it runs.`, true);
+}
+function epOrder() { const pref = $('backend').value; return pref === 'auto' ? (navigator.gpu && !gpuFail ? ['webgpu', 'wasm'] : ['wasm']) : [pref]; }
+const ocrEp = () => backend === 'webgpu' && (!gpuFail || $('backend').value === 'webgpu') ? 'webgpu' : 'wasm';
+/* Model swaps wait for the frame in flight (a frame uses the model's input size and outputs throughout). */
+let frameBusy = 0;
+async function whenIdle() { const t = now(); while (frameBusy > 0 && now() - t < 5000) await new Promise(r => setTimeout(r, 4)); }
+function retire(sess, after) { if (sess) Promise.resolve(after).catch(() => {}).then(() => sess.release()).catch(() => {}); }
+const once = (() => { const m = new Map(); return (k, fn) => { let p = m.get(k); if (!p) { p = fn().finally(() => m.delete(k)); m.set(k, p); } return p; }; })();
 const ep2name = ep => ep === 'webgpu' ? 'WebGPU' : 'WASM';
 const epName = ep => ep === 'webgpu' ? 'WebGPU' : `WASM, ${ort.env.wasm.numThreads} thread${ort.env.wasm.numThreads > 1 ? 's' : ''}`;
 
 ort.env.logLevel = 'error';   // the official PP-OCRv5 files carry unused initializers; ORT warns about each one
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 4) : 1;
 
+/* Loads a detector. A newer request cancels this one (its download is aborted and its session dropped), so a model
+   switch made while the landing model is still loading cannot be overwritten by it. The new model is swapped in between
+   frames; the old session is released. */
+let modelTok = 0, modelAbort = null;
 async function loadModel(key) {
-  const m = MODELS[key];
-  session = null; modelKey = key;
-  IW = m.iw; IH = m.ih; N = (IW / 8) * (IH / 8) + (IW / 16) * (IH / 16) + (IW / 32) * (IH / 32);
-  pre.width = IW; pre.height = IH;
+  const m = MODELS[key], tok = ++modelTok;
+  if (modelAbort) modelAbort.abort();
+  const ac = modelAbort = new AbortController();
+  const stale = () => { if (tok !== modelTok) throw Object.assign(new Error('superseded by a newer model choice'), { superseded: true }); };
   status(`Downloading ${m.name} (${(m.bytes / 1e6).toFixed(1)} MB)…`);
-  const parts = await Promise.all(m.files.map(fetchBytes));
-  const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
-  for (const p of parts) { buf.set(p, off); off += p.length; }
-  names = m.names ? await (await fetch(m.names)).json() : prompts.slice();
-  let lastErr = null;
+  const [buf, nm] = await Promise.all([fetchInto(m.files, m.bytes, m.name, ac.signal), m.names ? fetchJson(m.names) : Promise.resolve(null), ensureRuntime()]);
+  stale();
+  const x = new ort.Tensor('float32', new Float32Array(3 * m.iw * m.ih), [1, 3, m.ih, m.iw]);
+  const warmFeeds = () => m.kind === 'prompt' ? { images: x, tpe: new ort.Tensor('float32', tpe, [1, K, D]) } : { images: x };
+  let lastErr = null, sess = null, be = null;
   for (const ep of epOrder()) {
     try {
-      status(`Compiling for ${ep === 'webgpu' ? 'WebGPU' : 'WASM'}…`);
-      session = await ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' });
-      backend = ep; break;
-    } catch (e) { lastErr = e; session = null; }
+      status(`Compiling ${m.name} for ${ep2name(ep)}${ep === 'webgpu' ? ` (falls back to WASM if this takes over ${GPU_TIMEOUT / 1000} s)` : ''}…`);
+      sess = await gpuGuard(ep, ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' }), `creating the ${m.name} session`);
+      status(`First run of ${m.name} on ${ep2name(ep)}…`);
+      for (let i = 0; i < 2; i++) await gpuGuard(ep, lock.run(() => sess.run(warmFeeds())), `first run of ${m.name}`);   // warm-up
+      be = ep; break;
+    } catch (e) {
+      lastErr = e; retire(sess); sess = null;
+      if (tok !== modelTok) break;
+      if (ep === 'webgpu' && $('backend').value === 'auto') noteGpuFail(e);
+    }
   }
-  if (!session) throw lastErr || new Error('no backend available');
-  for (let i = 0; i < 2; i++) await lock.run(() => session.run(feeds()));   // warm-up
+  stale();
+  if (!sess) throw lastErr || new Error('no backend available');
+  await whenIdle(); stale();
+  const old = session;
+  if (MODELS[modelKey].kind !== m.kind) $('classFilter').value = '';   // a filter of another model's classes would hide everything
+  session = sess; backend = be; modelKey = key;
+  IW = m.iw; IH = m.ih; N = (IW / 8) * (IH / 8) + (IW / 16) * (IH / 16) + (IW / 32) * (IH / 32);
+  pre.width = IW; pre.height = IH;
+  names = nm || prompts.slice();
+  if (old && old !== sess) retire(old);
+  maskGeom = null; trk.list = [];
   resetStats(`detector ${m.name} on ${ep2name(backend)}`);
-  $('kvBackend').textContent = epName(backend);
+  $('kvBackend').textContent = epName(backend) + (gpuFail && backend === 'wasm' ? ` (WebGPU failed: ${gpuFail})` : '');
   $('kvModel').textContent = `${m.name}, ${(m.bytes / 1e6).toFixed(1)} MB`;
-  $('stockOpts').hidden = m.kind !== 'pf';
   $('promptOpts').hidden = m.kind !== 'prompt';
   $('conf').value = m.conf; $('confVal').textContent = m.conf.toFixed(2);
-  updateFilter();
-  status(`Ready: ${m.name} on ${backend === 'webgpu' ? 'WebGPU' : 'WASM'}.`);
+  buildChips(); updateFilter(); syncDispUI();
+  status(`Ready: ${m.name} on ${ep2name(backend)}${gpuFail && backend === 'wasm' ? ` (WebGPU failed in this browser: ${gpuFail}; WASM is slower)` : ''}.`);
 }
 
-/* OCR sessions follow the detector's backend; loaded on first use, reloaded when the backend or recognizer changes. */
+/* OCR sessions follow the detector's backend (WASM once WebGPU has failed in this tab); loaded once on first use (two
+   callers share one download), reloaded when the backend or recognizer changes. */
 async function ensureOcr(needDet) {
   if (ocr.mode === 'off' && !needDet) return;
-  const want = `${ocr.recKey}|${backend}`;
-  if (!ocr.rec || ocr.recFor !== want) {
-    const r = REC[ocr.recKey];
-    status(`Downloading the recognizer ${r.name} (${(r.bytes / 1e6).toFixed(1)} MB)…`);
-    const [bytes, dict] = await Promise.all([fetchBytes(r.file), fetch(r.dict).then(x => x.text())]);
-    const rec = new FEOCR.Recognizer(); await rec.load(ort, bytes, dict, backend);
-    await rec.read(warmCanvas(), [[0, 0, 64, 32]], lock, { H: 48 });
-    ocr.rec = rec; ocr.recFor = want; ocr.cache.clear(); ocr.lineCache.clear();
-  }
+  const ep = ocrEp();
+  if (!ocr.rec || ocr.recFor !== `${ocr.recKey}|${ep}`) await once(`rec|${ocr.recKey}|${ep}`, () => loadRec(ocr.recKey, ep));
   const wantDet = needDet || ocr.mode === 'B' || ocr.mode === 'C';
-  if (wantDet && (!ocr.det || ocr.detFor !== backend)) {
-    status(`Downloading the text detector ${TDET.name} (${(TDET.bytes / 1e6).toFixed(1)} MB)…`);
-    const det = new FEOCR.TextDetector(); await det.load(ort, await fetchBytes(TDET.file), backend);
-    await det.detect(warmCanvas(), 320, 192, lock);
-    ocr.det = det; ocr.detFor = backend;
+  if (wantDet && (!ocr.det || ocr.detFor !== ocrEp())) await once(`det|${ocrEp()}`, () => loadDet(ocrEp()));
+  $('kvOcr').textContent = ocr.mode === 'off' ? 'off' : `mode ${ocr.mode}: ${REC[ocr.recKey].name}${wantDet ? ' + ' + TDET.name : ''} on ${ep2name(ocr.rec.ep)}${ocr.rec && !ocr.rec.argmaxHead ? ' (softmax read-back)' : ''}`;
+}
+async function loadRec(key, ep) {
+  const r = REC[key];
+  const [bytes, dict] = await Promise.all([fetchInto([r.file], r.bytes, `recognizer ${r.name}`), fetchText(r.dict), ensureRuntime()]);
+  for (const e of ep === 'webgpu' && $('backend').value === 'auto' ? ['webgpu', 'wasm'] : [ep]) {
+    const rec = new FEOCR.Recognizer();
+    try {
+      status(`Preparing the recognizer on ${ep2name(e)}…`);
+      await gpuGuard(e, rec.load(ort, bytes, dict, e), 'creating the recognizer session');
+      await gpuGuard(e, rec.read(warmCanvas(), [[0, 0, 64, 32]], lock, { H: 48 }), 'first run of the recognizer');
+    } catch (err) { retire(rec.sess); if (e !== 'webgpu' || $('backend').value !== 'auto') throw err; noteGpuFail(err); continue; }
+    await whenIdle();
+    const old = ocr.rec; ocr.rec = rec; ocr.recFor = `${key}|${e}`; ocr.cache.clear(); ocr.lineCache.clear(); ocr.tolCache = [];
+    if (old) retire(old.sess, ocr.bg);
+    return;
   }
-  $('kvOcr').textContent = ocr.mode === 'off' ? 'off' : `mode ${ocr.mode}: ${REC[ocr.recKey].name}${wantDet ? ' + ' + TDET.name : ''}${ocr.rec && !ocr.rec.argmaxHead ? ' (softmax read-back)' : ''}`;
+}
+async function loadDet(ep) {
+  const [bytes] = await Promise.all([fetchInto([TDET.file], TDET.bytes, `text detector ${TDET.name}`), ensureRuntime()]);
+  for (const e of ep === 'webgpu' && $('backend').value === 'auto' ? ['webgpu', 'wasm'] : [ep]) {
+    const det = new FEOCR.TextDetector();
+    try {
+      status(`Preparing the text detector on ${ep2name(e)}…`);
+      await gpuGuard(e, det.load(ort, bytes, e), 'creating the text detector session');
+      await gpuGuard(e, det.detect(warmCanvas(), 320, 192, lock), 'first run of the text detector');
+    } catch (err) { retire(det.sess); if (e !== 'webgpu' || $('backend').value !== 'auto') throw err; noteGpuFail(err); continue; }
+    await whenIdle();
+    const old = ocr.det; ocr.det = det; ocr.detFor = e;
+    if (old) retire(old.sess, ocr.bg);
+    return;
+  }
 }
 function warmCanvas() { const c = document.createElement('canvas'); c.width = 320; c.height = 192; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 320, 192); x.fillStyle = '#000'; x.font = '24px sans-serif'; x.fillText('Save', 10, 30); return c; }
 
@@ -441,15 +597,15 @@ function decode(out, lb, conf) {
     for (let i = 0; i < N; i++) {
       let s = 0, c = 0;
       for (let k = 0; k < n; k++) { const v = o[(4 + k) * N + i]; if (v > s) { s = v; c = k; } }
-      if (s < conf) continue;
+      if (s < conf || (allowed && !allowed.has(c))) continue;
       cand.push({ i, s, c, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
     }
   } else if (kind === 'ui') {
     const o = out.output0.data;
     for (let i = 0; i < N; i++) {
-      const s0 = o[4 * N + i], s1 = o[5 * N + i], s = Math.max(s0, s1);
-      if (s < conf) continue;
-      cand.push({ i, s, c: s1 > s0 ? 1 : 0, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
+      const s0 = o[4 * N + i], s1 = o[5 * N + i], s = Math.max(s0, s1), c = s1 > s0 ? 1 : 0;
+      if (s < conf || (allowed && !allowed.has(c))) continue;
+      cand.push({ i, s, c, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
     }
   } else {
     const bx = out.boxes.data;
@@ -493,7 +649,7 @@ function computeMasks(out, dets) {
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const p = y * PROTO + x; let v = 0;
       for (let k = 0; k < 32; k++) v += coef[cbase + k * N + d.i] * proto[k * P + p];
-      if (v > 0) { const q = p * 4; px[q] = rgb[0]; px[q + 1] = rgb[1]; px[q + 2] = rgb[2]; px[q + 3] = 110; }
+      if (v > 0) { const q = p * 4; px[q] = rgb[0]; px[q + 1] = rgb[1]; px[q + 2] = rgb[2]; px[q + 3] = 255; }   // opacity is applied when drawn
     }
   }
   mctx.putImageData(img, 0, 0);
@@ -506,19 +662,101 @@ function hslToRgb(h, s, l) {
   return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
 }
 
-/* One paint: frame, masks, page-text lines, then boxes with class, confidence and the read text ("unread" until it lands). */
-function paint(dets, lb) {
+/* Display options. Two profiles: the webcam (corner brackets, labels on hover or tap, smoothing, at most 10 boxes) and
+   screens and images (full boxes with labels, where the guard's red destructive tags matter). Changes are kept per
+   profile in this browser (localStorage, when allowed); "Defaults" restores them. */
+const DISP_DEFAULTS = {
+  live: { boxes: 'corners', labels: 'hover', masks: true, maskA: 0.35, text: true, smooth: true, top: 10 },
+  screen: { boxes: 'full', labels: 'always', masks: true, maskA: 0.45, text: true, smooth: false, top: 100 },
+};
+const disp = { ...DISP_DEFAULTS.screen };
+let dispProfile = 'screen';
+function loadDisp(p) {
+  let saved = null; try { saved = JSON.parse(localStorage.getItem('fasteyes.disp.' + p) || 'null'); } catch (e) { saved = null; }
+  Object.assign(disp, DISP_DEFAULTS[p], saved && typeof saved === 'object' ? saved : {}); dispProfile = p; trk.list = []; syncDispUI();
+}
+function saveDisp() { try { localStorage.setItem('fasteyes.disp.' + dispProfile, JSON.stringify(disp)); } catch (e) { /* storage blocked: options last for this visit */ } }
+function syncDispUI() {
+  for (const g of document.querySelectorAll('#dispCard .seg')) for (const b of g.children) b.setAttribute('aria-pressed', disp[g.dataset.opt] === b.dataset.v ? 'true' : 'false');
+  const hasMasks = MODELS[modelKey] && MODELS[modelKey].kind !== 'ui';
+  $('dMasks').checked = disp.masks; $('dMasks').disabled = !hasMasks; $('dMaskA').value = disp.maskA; $('dMaskA').disabled = !hasMasks || !disp.masks;
+  $('dMaskV').textContent = hasMasks ? (+disp.maskA).toFixed(2) : 'n/a';
+  $('dText').checked = disp.text; $('dSmooth').checked = disp.smooth; $('dTop').value = String(disp.top);
+  $('dispFor').textContent = dispProfile === 'live' ? 'webcam settings' : 'screen and image settings';
+  $('dispNote').textContent = hasMasks ? '' : 'The UI model has no masks.';
+}
+
+/* Light temporal smoothing for live video: each box is matched to a track of the same class (IoU >= 0.3, best score
+   first); a matched track moves halfway to the new box (an exponential moving average), and a track that is missed is
+   kept, faded, for up to 4 frames so a box that drops out for a frame does not blink. */
+const trk = { list: [], next: 1 };
+function smoothDets(dets, on) {
+  if (!on) { trk.list = []; return dets.map(d => ({ d, x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2, held: false })); }
+  const used = new Set();
+  for (const d of dets) {
+    let best = null, bi = 0.3;
+    for (const t of trk.list) { if (used.has(t) || t.c !== d.c) continue; const v = iou(t, d); if (v > bi) { bi = v; best = t; } }
+    if (best) { for (const k of ['x1', 'y1', 'x2', 'y2']) best[k] += 0.5 * (d[k] - best[k]); best.d = d; best.miss = 0; }
+    else { best = { id: trk.next++, c: d.c, x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2, d, miss: 0 }; trk.list.push(best); }
+    used.add(best);
+  }
+  for (const t of trk.list) if (!used.has(t)) t.miss++;
+  trk.list = trk.list.filter(t => t.miss <= 4);
+  return trk.list.map(t => ({ d: t.d, x1: t.x1, y1: t.y1, x2: t.x2, y2: t.y2, held: t.miss > 0 }));
+}
+
+const classColor = c => MODELS[modelKey].kind === 'ui' ? (c === 1 ? '#F87171' : '#38BDF8') : colorFor(c);
+function strokeBox(x, y, w, h, style, k) {
+  if (style === 'full') { vctx.strokeRect(x, y, w, h); return; }
+  const c = Math.min(Math.max(8 * k, Math.min(w, h) * 0.25), Math.min(w, h) / 2);   // corner brackets
+  vctx.beginPath();
+  for (const [px, py, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) { vctx.moveTo(px + sx * c, py); vctx.lineTo(px, py); vctx.lineTo(px, py + sy * c); }
+  vctx.stroke();
+}
+/* What the pointer (mouse hover, or the last tap on a touch screen) is on: the smallest box, else the smallest text line. */
+let pickPt = null, lastPaint = null;
+function picked(vis) {
+  if (!pickPt) return null;
+  const inside = (x1, y1, x2, y2) => pickPt.x >= x1 && pickPt.x <= x2 && pickPt.y >= y1 && pickPt.y <= y2;
+  let best = null, ba = Infinity;
+  for (const v of vis) { const a = (v.x2 - v.x1) * (v.y2 - v.y1); if (a < ba && inside(v.x1, v.y1, v.x2, v.y2)) { ba = a; best = { v }; } }
+  if (best) return best;
+  if (disp.text && (ocr.mode === 'B' || ocr.mode === 'C')) for (const l of ocr.pageLines) { const [x0, y0, x1, y1] = l.box, a = (x1 - x0) * (y1 - y0); if (l.text && a < ba && inside(x0, y0, x1, y1)) { ba = a; best = { l }; } }
+  return best;
+}
+function tag(text, x, y, fs, bg, fg, k, H) {     // a filled label with its top-left at (x, y), kept inside the frame
+  vctx.font = `600 ${fs}px Inter, sans-serif`;
+  const pad = 4 * k, w = vctx.measureText(text).width + 2 * pad, h = fs + 2 * pad;
+  x = Math.max(0, Math.min(x, view.width - w)); y = Math.max(0, Math.min(y, H - h));
+  vctx.fillStyle = bg; vctx.fillRect(x, y, w, h); vctx.fillStyle = fg; vctx.fillText(text, x + pad, y + pad + fs * 0.82);
+  return h;
+}
+
+/* One paint: frame, masks, page-text lines, then boxes with class, confidence and the read text ("unread" until it
+   lands). Sizes are in CSS pixels times k, so labels read the same on a phone as on a laptop. */
+function paint(vis, lb) {
+  lastPaint = { vis, lb };
   const W = snap.width, H = snap.height;
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
   vctx.drawImage(snap, 0, 0);
-  if (maskGeom) { vctx.imageSmoothingEnabled = true; vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r), (-lb.dy / lb.r), (IW / lb.r), (IH / lb.r)); }
-  const k = Math.max(1, W / 1280), lw = Math.max(1.5, 2 * k), fs = Math.round(13 * k), ft = Math.round(15 * k), th = fs + 6, tt = ft + 7;
+  if (maskGeom && disp.masks) { vctx.save(); vctx.globalAlpha = +disp.maskA; vctx.imageSmoothingEnabled = true; vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r), (-lb.dy / lb.r), (IW / lb.r), (IH / lb.r)); vctx.restore(); }
+  // k = canvas pixels per CSS pixel. Webcam labels are 11 CSS px (one at a time, on tap); screen labels keep their size
+  // relative to the frame (as on a 1280 px wide view), but never below 9 CSS px, so neighbouring buttons' labels do
+  // not cover each other on a laptop and stay readable on a phone.
+  const kc = Math.max(0.75, W / Math.max(1, view.clientWidth || W)), live = dispProfile === 'live', kf = W / 1280;
+  const k = live ? kc : Math.max(kf, 0.7 * kc);
+  const lw = live ? 1.5 * kc : Math.max(2 * kf, 1.25 * kc), fs = Math.round(live ? 11 * kc : Math.max(13 * kf, 9 * kc)), ft = Math.round(live ? 12.5 * kc : Math.max(15 * kf, 10.5 * kc));
+  const th = fs + Math.round(6 * k), tt = ft + Math.round(7 * k);
+  const pick = picked(vis), placed = [];
+  const hits = (a) => placed.some(b => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]);
   vctx.textBaseline = 'alphabetic';
-  if (ocr.mode === 'B' || ocr.mode === 'C') {                   // page text: the read line painted over its own pixels
-    vctx.lineWidth = 1;
+  if (disp.text && (ocr.mode === 'B' || ocr.mode === 'C')) {
     for (const l of ocr.pageLines) {
       const [x0, y0, x1, y1] = l.box, w = x1 - x0, h = y1 - y0;
-      vctx.strokeStyle = 'rgba(34,197,94,.95)'; vctx.strokeRect(x0 + .5, y0 + .5, w, h);
+      if (live || disp.labels !== 'always') {                     // light: a thin outline; the text is in the panel below (or on tap)
+        vctx.lineWidth = k; vctx.strokeStyle = 'rgba(74,222,128,.7)'; vctx.strokeRect(x0, y0, w, h); continue;
+      }
+      vctx.lineWidth = 1; vctx.strokeStyle = 'rgba(34,197,94,.95)'; vctx.strokeRect(x0 + .5, y0 + .5, w, h);   // screens: the read line painted over its own pixels
       if (l.onControl || !l.text) continue;
       const danger = FEOCR.isDestructive(l.text);
       vctx.fillStyle = danger ? 'rgba(185,28,28,.9)' : 'rgba(20,83,45,.86)'; vctx.fillRect(x0, y0, w, h);
@@ -527,23 +765,104 @@ function paint(dets, lb) {
       vctx.fillStyle = '#fff'; vctx.fillText(l.text, x0 + 2, y0 + h / 2 + size * 0.36);
     }
   }
-  vctx.lineWidth = lw;
-  for (const d of dets) {                                        // class and confidence above the box, the read text below it
-    const x = d.x1, y = d.y1, w = d.x2 - d.x1, h = d.y2 - d.y1;
-    const col = MODELS[modelKey].kind === 'ui' ? (d.c === 1 ? '#F87171' : '#38BDF8') : colorFor(d.c);
+  for (const v of vis) {                                         // class and confidence above the box, the read text below it
+    const d = v.d, x = v.x1, y = v.y1, w = v.x2 - v.x1, h = v.y2 - v.y1, col = classColor(d.c);
     const reading = ocr.mode !== 'off' && d.reading, unread = reading && d.text === undefined;
-    vctx.setLineDash(unread ? [6 * k, 4 * k] : []); vctx.strokeStyle = col; vctx.strokeRect(x, y, w, h); vctx.setLineDash([]);
+    if (disp.boxes !== 'off') {
+      vctx.globalAlpha = v.held ? 0.45 : 1; vctx.lineWidth = lw; vctx.strokeStyle = col;
+      vctx.setLineDash(unread && disp.boxes === 'full' ? [6 * k, 4 * k] : []); strokeBox(x, y, w, h, disp.boxes, k); vctx.setLineDash([]);
+      vctx.globalAlpha = 1;
+    }
+    if (disp.labels === 'off' || (disp.labels === 'hover' && !(pick && pick.v === v))) continue;
     vctx.font = `600 ${fs}px Inter, sans-serif`;
-    const label = `${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, tw = vctx.measureText(label).width + 8;
-    vctx.fillStyle = col; vctx.fillRect(x - lw / 2, Math.max(0, y - th), tw, th);
-    vctx.fillStyle = '#111'; vctx.fillText(label, x + 4, Math.max(th, y) - 5);
+    // the class label; if it would cover a neighbour's label it is shortened to the confidence, or left out
+    for (const label of [`${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, d.s.toFixed(2)]) {
+      const tw = vctx.measureText(label).width + 8 * k, r = [x - lw / 2, Math.max(0, y - th), x - lw / 2 + tw, Math.max(0, y - th) + th];
+      if (hits(r)) continue;
+      placed.push(r);
+      vctx.fillStyle = col; vctx.fillRect(r[0], r[1], tw, th);
+      vctx.fillStyle = '#111'; vctx.fillText(label, x + 4 * k, Math.max(th, y) - 5 * k);
+      break;
+    }
     if (!reading) continue;
-    const text = unread ? 'unread' : (d.text || '(no text)'), danger = !unread && FEOCR.isDestructive(d.text);
-    vctx.font = `${unread ? 'italic 500' : '700'} ${ft}px Inter, sans-serif`;
-    const w2 = vctx.measureText(text).width + 10, yb = Math.min(H - tt, y + h + lw / 2);
-    vctx.fillStyle = danger ? '#DC2626' : unread ? 'rgba(60,60,60,.85)' : 'rgba(17,17,17,.88)'; vctx.fillRect(x - lw / 2, yb, w2, tt);
-    vctx.fillStyle = unread ? '#ddd' : '#fff'; vctx.fillText(text, x + 4, yb + tt - 6 * k);
+    // webcam objects (a sign, a can) often carry several lines: the page lines inside the box read better than one crop
+    const lines = live && disp.text && (ocr.mode === 'B' || ocr.mode === 'C') ? ocr.pageLines.filter(l => l.text && (l.box[0] + l.box[2]) / 2 >= x && (l.box[0] + l.box[2]) / 2 <= x + w && (l.box[1] + l.box[3]) / 2 >= y && (l.box[1] + l.box[3]) / 2 <= y + h) : [];
+    const own = lines.length ? lines.map(l => l.text).join(' / ') : d.text;
+    const text = unread && !lines.length ? 'unread' : (own || '(no text)'), danger = text !== 'unread' && FEOCR.isDestructive(own);
+    const un = text === 'unread';
+    vctx.font = `${un ? 'italic 500' : '700'} ${ft}px Inter, sans-serif`;
+    const w2 = vctx.measureText(text).width + 10 * k, yb = Math.min(H - tt, y + h + lw / 2);
+    vctx.fillStyle = danger ? '#DC2626' : un ? 'rgba(60,60,60,.85)' : 'rgba(17,17,17,.88)'; vctx.fillRect(x - lw / 2, yb, w2, tt);
+    vctx.fillStyle = un ? '#ddd' : '#fff'; vctx.fillText(text, x + 4 * k, yb + tt - 6 * k);
   }
+  if (pick && pick.l && disp.labels !== 'off') {                // a tapped or hovered text line: its text and confidence
+    const l = pick.l, danger = FEOCR.isDestructive(l.text);
+    vctx.lineWidth = 2 * k; vctx.strokeStyle = danger ? '#DC2626' : '#4ADE80'; vctx.strokeRect(l.box[0], l.box[1], l.box[2] - l.box[0], l.box[3] - l.box[1]);
+    tag(`${l.text}  ${(l.conf || 0).toFixed(2)}`, l.box[0], l.box[3] + 2 * k, ft, danger ? '#DC2626' : 'rgba(17,17,17,.9)', '#fff', k, H);
+  }
+}
+let repaintQ = false;
+function repaintSoon() {                                          // stills: repaint the last frame for hover, taps and display changes
+  if (running || repaintQ || !lastPaint) return;
+  repaintQ = true; requestAnimationFrame(() => { repaintQ = false; if (!running && lastPaint) paint(lastPaint.vis, lastPaint.lb); });
+}
+function canvasPt(e) { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) * view.width / r.width, y: (e.clientY - r.top) * view.height / r.height }; }
+view.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') { pickPt = canvasPt(e); repaintSoon(); } });
+view.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { pickPt = null; repaintSoon(); } });
+view.addEventListener('pointerup', e => {                         // touch: a tap shows that box's label until the next tap
+  if (e.pointerType === 'mouse') return;
+  const p = canvasPt(e), was = pickPt; pickPt = p;
+  if (!lastPaint || !picked(lastPaint.vis) || (was && Math.hypot(was.x - p.x, was.y - p.y) < 4)) pickPt = null;
+  repaintSoon();
+});
+
+/* Text read: on the webcam, lines are tracked by their normalised text; a line counts once it was read twice, or once
+   with confidence >= 0.9, so a misread that appears in one frame does not flash up. Newest first; a line fades after 3 s
+   unseen and goes after 15 s. Screens and images list the latest page read in reading order. */
+const textTrack = new Map();
+let textShown = '', textAt = 0;
+function trackLines(lines) {
+  const t = Date.now();
+  for (const l of lines) {
+    if (!l.text || !(l.conf >= 0.5)) continue;
+    const key = FEOCR.norm(l.text); if (key.replace(/ /g, '').length < 2) continue;
+    let e = textTrack.get(key);
+    if (!e) textTrack.set(key, e = { text: l.text, conf: 0, n: 0, first: t, last: t });
+    e.n++; e.last = t; if (l.conf >= e.conf) { e.conf = l.conf; e.text = l.text; }
+  }
+  for (const [key, e] of textTrack) if (t - e.last > 15000) textTrack.delete(key);
+}
+function renderText(force) {
+  if (!force && now() - textAt < 300) return;
+  textAt = now();
+  let items, meta, note = '';
+  const pageOn = ocr.mode === 'B' || ocr.mode === 'C';
+  if (ocr.mode === 'off') note = 'OCR is off (Reading text: Off). Pick C to read text.';
+  else if (!pageOn) note = 'Mode A reads only inside the detector\'s boxes; modes B and C also read all the text in the frame.';
+  if (camLive) {
+    const t = Date.now();
+    items = [...textTrack.values()].filter(e => e.n >= 2 || e.conf >= 0.9).sort((a, b) => b.first - a.first).slice(0, 8)
+      .map(e => ({ text: e.text, conf: e.conf, extra: `${e.n}×`, old: t - e.last > 3000 }));
+    meta = items.length ? `${items.length} line${items.length === 1 ? '' : 's'}, newest first` : 'nothing read yet';
+  } else {
+    items = (pageOn ? ocr.pageLines : (lastFrame ? lastFrame.dets.filter(d => d.text) : [])).filter(l => l.text).slice(0, 60)
+      .map(l => ({ text: l.text, conf: l.conf || 0, extra: '', old: false }));
+    meta = lastFrame ? `${items.length} line${items.length === 1 ? '' : 's'}${pageOn ? ' on the page' : ' in boxes'}` : '';
+  }
+  const sig = JSON.stringify([items.map(i => [i.text, i.conf.toFixed(2), i.extra, i.old]), meta, note]);
+  if (sig === textShown) return;
+  textShown = sig;
+  const ol = $('textList'); ol.textContent = '';
+  for (const i of items) {
+    const li = document.createElement('li'); li.className = (FEOCR.isDestructive(i.text) ? 'danger' : '') + (i.old ? ' old' : '');
+    const a = document.createElement('span'); a.className = 'tx'; a.textContent = i.text;
+    const b = document.createElement('span'); b.className = 'cf'; b.textContent = i.conf.toFixed(2) + (i.extra ? ` · ${i.extra}` : '');
+    b.title = 'recognizer confidence' + (i.extra ? '; times read' : ''); li.append(a, b); ol.appendChild(li);
+  }
+  $('textMeta').textContent = meta;
+  if (note) $('textNote').textContent = note;
+  else $('textNote').textContent = camLive ? 'Hold up a sign, a label or a can: lines read twice (or once with confidence ≥ 0.9) are listed, newest first, and fade when they leave the view. Red: a destructive word (the guard\'s list).'
+    : 'The text the OCR read in the frame, in reading order. Red: a destructive word (the guard\'s list).';
 }
 
 /* Per-control reads (modes A and C): crops padded 3 px. In C each box is checked against the label cache first:
@@ -658,7 +977,7 @@ function startBackgroundRead(frame, W, H, F) {
   ocr.bg = (async () => {
     try {
       const lines = await fullPage(bgCanvas, W, H, T, u32, F, { det: 'bgTextDet', rec: 'bgRec', crop: 'bgRec' });
-      if (gen === statsGen) { ocr.pageLines = lines; ocr.tiles.markRead(tiles); ocr.bgDone.push(T); }
+      if (gen === statsGen) { ocr.pageLines = lines; ocr.tiles.markRead(tiles); ocr.bgDone.push(T); if (camLive) trackLines(lines); }
     } catch (e) { status(`Background page read failed: ${e.message || e}`, true); }
     finally { if (F.hi) F.hi.close(); ocr.bg = null; }
   })();
@@ -671,7 +990,7 @@ async function processFrame(src, sw, sh) {
   const T = { capture: 0, detPre: 0, detInf: 0, boxPost: 0, cache: 0, crop: 0, rec: 0, textDet: 0, recPage: 0, draw: 0, wait: 0, total: 0,
               bgTextDet: 0, bgRec: 0, nRead: 0, batches: '', nPage: 0, pageBatches: '', nBoxes: 0, mode: ocr.mode, firstPaint: 0, gen: statsGen };
   const t0 = now();
-  const W = Math.min(1280, sw), H = Math.round(sh * W / sw), F = { hi: null, scale: 1 };
+  const W = Math.min(MAXW, sw), H = Math.round(sh * W / sw), F = { hi: null, scale: 1 };
   if (snap.width !== W || snap.height !== H) { snap.width = W; snap.height = H; }
   if (ocr.mode !== 'off' && sw > W * 1.05) {                    // keep this exact frame at full resolution for the crops
     F.hi = await createImageBitmap(src); F.scale = sw / W;
@@ -681,10 +1000,11 @@ async function processFrame(src, sw, sh) {
   const frame = (ocr.mode === 'C' || wantNative) ? sctx.getImageData(0, 0, W, H) : null;
   T.capture = now() - t0;
   let t = now(), handedOff = false;
+  frameBusy++;                                                     // a model swap waits until this frame is done
   try {
     const lb = letterbox(snap, W, H);
     T.detPre = now() - t;
-    const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' && $('masks').checked) || (kind === 'prompt' && $('masksP').checked);
+    const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' || kind === 'prompt') && disp.masks;
     const fetches = kind === 'ui' || kind === 'prompt' ? ['output0'] : ['boxes', 'scores', 'classes'];
     if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
     if (wantMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
@@ -692,30 +1012,34 @@ async function processFrame(src, sw, sh) {
     const r = await lock.run(() => session.run(feeds(), fetches));   // read back only what is drawn
     T.detInf = now() - t - r.waited; T.wait += r.waited;
     t = now();
-    const conf = parseFloat($('conf').value), dets = decode(r.value, lb, conf);
+    const conf = parseFloat($('conf').value), dets = decode(r.value, lb, conf).slice(0, disp.top);   // "show at most N": also read at most N
     maskGeom = wantMasks && dets.length ? computeMasks(r.value, dets) : null;
+    const vis = smoothDets(dets, disp.smooth && running && !replay);
     T.boxPost = now() - t; T.nBoxes = dets.length;
 
     let toRead = [];
     if (ocr.mode !== 'off' && ocr.rec) toRead = await readControls(dets, T, frame);
     if (ocr.mode === 'B') for (const d of dets.slice(0, MAX_READ)) d.text = undefined;
-    t = now(); paint(dets, lb); T.draw += now() - t; T.firstPaint = now() - t0;
+    t = now(); paint(vis, lb); T.draw += now() - t; T.firstPaint = now() - t0;
 
-    if ((ocr.mode === 'A' || ocr.mode === 'C') && ocr.rec) { await recognize(toRead, T, F); T.nRead = toRead.length; }
-    if (ocr.mode === 'B' && ocr.det) { ocr.pageLines = await fullPage(snap, W, H, T, null, F, { det: 'textDet', rec: 'recPage', crop: 'crop' }); assignLines(dets, ocr.pageLines); }
+    if ((ocr.mode === 'A' || ocr.mode === 'C') && ocr.rec) {
+      await recognize(toRead, T, F); T.nRead = toRead.length;
+      if (camLive) trackLines(toRead);                              // text read on the detector's own boxes counts too
+    }
+    if (ocr.mode === 'B' && ocr.det) { ocr.pageLines = await fullPage(snap, W, H, T, null, F, { det: 'textDet', rec: 'recPage', crop: 'crop' }); assignLines(dets, ocr.pageLines); if (camLive) trackLines(ocr.pageLines); }
     if (ocr.mode === 'C' && ocr.det && frame) {
       t = now(); ocr.tiles.update(new Uint32Array(frame.data.buffer), W, H, ocr.tolerant); T.cache += now() - t;
       if (ocr.tiles.changed() > 0) handedOff = startBackgroundRead(frame, W, H, F);
       assignLines([], ocr.pageLines);
       for (const l of ocr.pageLines) for (const d of dets) { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; if (cx >= d.x1 - 2 && cx <= d.x2 + 2 && cy >= d.y1 - 2 && cy <= d.y2 + 2) l.onControl = true; }
     }
-    if (ocr.mode !== 'off') { t = now(); paint(dets, lb); T.draw += now() - t; }
+    if (ocr.mode !== 'off') { t = now(); paint(vis, lb); T.draw += now() - t; }
     while (ocr.bgDone.length) { const b = ocr.bgDone.shift(); if (b.gen !== statsGen) continue; T.bgTextDet += b.bgTextDet; T.bgRec += b.bgRec; T.nPage += b.nPage; T.pageBatches += (T.pageBatches ? ' ' : '') + b.pageBatches; }
     T.total = now() - t0;
     if (wantNative) nativeCompare(frame, W, H, ocr.mode === 'B' ? null : (ocr.mode === 'A' ? dets.slice(0, MAX_READ) : toRead));
     lastFrame = { dets, lb, T, W, H, sw, sh, scale: F.scale, hi: !!F.hi };
     return lastFrame;
-  } finally { if (F.hi && !handedOff) F.hi.close(); }
+  } finally { frameBusy--; if (F.hi && !handedOff) F.hi.close(); }
 }
 
 /* Native reference in the live view: the same crops (or the whole frame in mode B) go to Apple Vision; one request in
@@ -752,7 +1076,7 @@ function summary() {
 
 function showStats(force) {
   if (!force && now() - lastReadout < 250) return;
-  lastReadout = now();
+  lastReadout = now(); renderText(force);
   const rows = summary(), tot = rows[rows.length - 1], T = lastFrame ? lastFrame.T : null;
   $('msMed').textContent = fmt(tot.med); $('fps').textContent = fmt(fpsNow());
   if (T) {
@@ -834,7 +1158,9 @@ async function report() {
   lines.push(`Page: ${location.href.split('?')[0]}`);
   lines.push(`Browser: ${browserString()}`);
   lines.push(`GPU: ${await gpuString()}`);
-  lines.push(`Backend: ${epName(backend)}; crossOriginIsolated=${self.crossOriginIsolated}`);
+  lines.push(`Backend: ${epName(backend)}; crossOriginIsolated=${self.crossOriginIsolated}; WebGPU ${navigator.gpu ? (gpuFail ? `failed here (${gpuFail}), using WASM` : 'available') : 'not in this browser'}${ocr.rec ? `; OCR on ${ep2name(ocr.rec.ep)}` : ''}`);
+  lines.push(`Device: ${MOBILE ? 'phone or tablet' : 'desktop'}, viewport ${innerWidth}x${innerHeight} at ${devicePixelRatio}x; frames analysed at up to ${MAXW} px wide`);
+  lines.push(`Display (${dispProfile}): boxes ${disp.boxes}, labels ${disp.labels}, masks ${disp.masks ? disp.maskA : 'off'}, text boxes ${disp.text ? 'on' : 'off'}, smoothing ${disp.smooth ? 'on' : 'off'}, at most ${disp.top} boxes${allowed ? `, classes: ${$('classFilter').value}` : ''}`);
   lines.push(`Source: ${sourceKind}`);
   lines.push(`Sizes: ${lastFrame ? sizesLine(lastFrame) : '-'}`);
   lines.push(`Detector: ${MODELS[modelKey].name} (${MODELS[modelKey].files.map(f => f.split('/').pop()).join(' + ')}), input ${IW}x${IH}, conf ${$('conf').value}`);
@@ -861,8 +1187,12 @@ async function loop() {
       if (replay) { src = replay.bmps[Math.floor(replay.i++ / REPLAY_HOLD) % replay.bmps.length]; w = src.width; h = src.height; }
       const f = await processFrame(src, w, h); pushFrame(f.T); showStats();
     }
-    catch (e) { status(`Pipeline error: ${e.message || e}`, true); running = false; }
+    catch (e) { status(`Pipeline error: ${e.message || e}`, true); running = false; console.error(e); }
     busy = false;
+  } else if (!session && !replay && video.videoWidth) {          // a source started before its model was ready: show the feed meanwhile
+    const W = Math.min(MAXW, video.videoWidth), H = Math.round(video.videoHeight * W / video.videoWidth);
+    if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+    vctx.drawImage(video, 0, 0, W, H);
   }
   if (replay) nextTick(loop); else requestAnimationFrame(loop);
 }
@@ -875,6 +1205,7 @@ const REPLAY_HOLD = 30;
 let replay = null;
 async function startReplay() {
   stopStream(); userStarted = true;
+  camLive = false; pickPt = null; loadDisp('screen');
   try {
     status('Loading the test screens…');
     const man = await loadManifest(), bmps = [];
@@ -889,6 +1220,41 @@ async function startReplay() {
   } catch (e) { status(`Replay failed: ${e.message || e}`, true); }
 }
 
+/* Cameras: phones open the back camera first (Flip switches); after the first permission the picker lists every
+   camera (a USB webcam on a robot arm included) and remembers the choice in this browser. */
+const cam = { facing: MOBILE ? 'environment' : 'user', flipped: false, deviceId: lsGet('fasteyes.cam') || '', used: false, note: '' };
+function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* storage blocked */ } }
+function camConstraints() {
+  const v = { width: { ideal: 1280 }, height: { ideal: 720 } };
+  if (cam.deviceId) v.deviceId = { exact: cam.deviceId };
+  else if (MOBILE || cam.flipped) v.facingMode = { ideal: cam.facing };
+  return { video: v, audio: false };
+}
+async function openCamera() {
+  cam.note = '';
+  try { return await navigator.mediaDevices.getUserMedia(camConstraints()); }
+  catch (e) {
+    if (!cam.deviceId || e.name === 'NotAllowedError' || e.name === 'SecurityError') throw e;
+    cam.note = `The saved camera did not open (${e.name}); using the default one. `;
+    cam.deviceId = ''; lsSet('fasteyes.cam', '');
+    return navigator.mediaDevices.getUserMedia(camConstraints());
+  }
+}
+async function refreshCams() {
+  let devs = [];
+  try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); }
+  catch (e) { status(`Could not list the cameras: ${e.message || e.name}`, true); return; }
+  const sel = $('camSel'), tr = stream && camLive ? stream.getVideoTracks()[0] : null;
+  const cur = (tr && tr.getSettings && tr.getSettings().deviceId) || cam.deviceId;
+  sel.textContent = '';
+  devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || `Camera ${i + 1}`; sel.appendChild(o); });
+  if (cur && devs.some(d => d.deviceId === cur)) sel.value = cur;
+  $('camRow').hidden = !cam.used || !devs.length;
+  $('btnFlip').hidden = !MOBILE;
+  sel.title = `${devs.length} camera${devs.length === 1 ? '' : 's'} found`;
+}
+
 let startSeq = 0, userStarted = false;
 async function startStream(kind) {
   stopStream(); userStarted = true;
@@ -897,8 +1263,7 @@ async function startStream(kind) {
   status(kind === 'cam' ? 'Asking for the camera…' : kind === 'screen' ? 'Choose a screen or window to share…' : 'Starting the demo video…');
   try {
     // getDisplayMedia must be the first await after the click (it needs the click's user activation)
-    if (kind !== 'video') st = kind === 'cam'
-      ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
+    if (kind !== 'video') st = kind === 'cam' ? await openCamera()
       : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
     if (seq !== startSeq) { if (st) st.getTracks().forEach(t => t.stop()); return; }   // another source was chosen meanwhile
     // One click starts the feed: the still sample is dropped (a model switch must never re-run on it, which used to
@@ -908,26 +1273,35 @@ async function startStream(kind) {
     if (st) { stream = st; video.removeAttribute('src'); video.srcObject = st; st.getVideoTracks()[0].addEventListener('ended', stopStream); }
     else { video.srcObject = null; video.src = 'media/fast-eyes-demo.mp4'; video.loop = true; }
     await video.play();
-  } catch (e) { status(`${kind === 'cam' ? 'Camera' : kind === 'screen' ? 'Screen share' : 'Video'} not available: ${e.message || e.name}`, true); if (seq === startSeq) stopStream(); return; }
+  } catch (e) {
+    const why = e.name === 'NotAllowedError' ? 'permission was refused (allow the camera for this site in the browser settings, then try again)' : (e.message || e.name);
+    status(`${kind === 'cam' ? 'Camera' : kind === 'screen' ? 'Screen share' : 'Video'} not available: ${why}`, true); if (seq === startSeq) stopStream(); return;
+  }
   $('btnStop').disabled = false;
+  camLive = kind === 'cam'; pickPt = null; textTrack.clear(); renderText(true);
+  loadDisp(camLive ? 'live' : 'screen');
+  if (camLive) { cam.used = true; refreshCams(); }
   const paintRaw = () => {                                       // the live feed, undecorated, while a model loads
     if (seq !== startSeq || running) return;
     if (video.videoWidth) {
-      const W = Math.min(1280, video.videoWidth), H = Math.round(video.videoHeight * W / video.videoWidth);
+      const W = Math.min(MAXW, video.videoWidth), H = Math.round(video.videoHeight * W / video.videoWidth);
       if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
       vctx.drawImage(video, 0, 0, W, H);
     }
     requestAnimationFrame(paintRaw);
   };
   paintRaw();
-  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; await switchModel(); }   // webcam: everyday classes (person included)
-  if (kind !== 'cam' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
+  let ok = true;
+  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; ok = await switchModel(); }   // webcam: everyday classes (person included)
+  else if (kind !== 'cam' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; ok = await switchModel(); }
+  else { try { await ensureOcr(); } catch (e) { ok = false; status(`Could not load the OCR models: ${e.message || e}`, true); } }
   if (seq !== startSeq) return;                                  // stopped or replaced while the model loaded
+  if (!ok) return;                                               // the error stays on screen; the feed keeps showing, undecorated
   sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : 'demo video (media/fast-eyes-demo.mp4)';
-  if (st) { const v = st.getVideoTracks()[0].getSettings(); sourceKind += ` ${v.width}x${v.height}@${v.frameRate ? Math.round(v.frameRate) : '?'}`; }
+  if (st) { const tr = st.getVideoTracks()[0], v = tr.getSettings(); sourceKind += ` ${v.width}x${v.height}@${v.frameRate ? Math.round(v.frameRate) : '?'}${camLive && tr.label ? ` (${tr.label})` : ''}`; }
   ocr.tolerant = kind === 'cam'; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null;   // the OCR mode itself is kept
   running = true; resetStats(`source ${sourceKind}`);
-  status(`Running on ${sourceKind}, OCR mode ${ocr.mode}.`);
+  status(`${cam.note}Running on ${sourceKind}, OCR mode ${ocr.mode}${backend === 'wasm' ? ' on WASM (CPU)' : ''}.` + (camLive && disp.labels === 'hover' ? ` ${MOBILE ? 'Tap' : 'Hover over'} a box for its label.` : ''));
   loop();
 }
 
@@ -939,7 +1313,8 @@ function stopStream() {
 
 async function runStill(bitmap, label) {
   stopStream(); ocr.tolerant = false;
-  if (still !== bitmap) { still = bitmap; sourceKind = `image (${label})`; resetStats(`source ${sourceKind}`); }
+  if (camLive || dispProfile !== 'screen') { camLive = false; loadDisp('screen'); }
+  if (still !== bitmap) { still = bitmap; sourceKind = `image (${label})`; resetStats(`source ${sourceKind}`); pickPt = null; }
   await ensureOcr();
   const f = await processFrame(bitmap, bitmap.width, bitmap.height); pushFrame(f.T);
   if (ocr.mode === 'C' && ocr.bg) { await ocr.bg; const g = await processFrame(bitmap, bitmap.width, bitmap.height); pushFrame(g.T); }
@@ -950,42 +1325,52 @@ async function runStill(bitmap, label) {
     (!dets.length && MODELS[modelKey].kind === 'prompt' ? ' Nothing found: try lowering the confidence slider or rewording the prompt.' : ''));
 }
 
+/* Returns true when the chosen model (and the OCR it needs) is ready; on failure the error is left on screen. */
 async function switchModel() {
   const key = $('model').value;
   try {
     if (MODELS[key].kind === 'prompt' && !prompts.length) await encodePrompts();   // first use: default prompts before the first frame
     await loadModel(key); await ensureOcr(); if (still && !running) await runStill(still, 'Image');
+    return true;
   }
-  catch (e) { status(`Could not load the model: ${e.message || e}`, true); }
+  catch (e) {
+    if (e.superseded || e.name === 'AbortError') return false;    // a newer choice replaced this one; it reports its own progress
+    status(`Could not load the model: ${e.message || e}`, true); console.error(e); return false;
+  }
 }
 
 async function setMode(m) {
   ocr.mode = m; ocr.pageLines = []; ocr.tiles.ref = null; resetStats(`OCR mode ${m}`);
-  for (const b of document.querySelectorAll('.seg button')) b.setAttribute('aria-pressed', b.dataset.mode === m ? 'true' : 'false');
+  for (const b of $('modeSeg').children) b.setAttribute('aria-pressed', b.dataset.mode === m ? 'true' : 'false');
   $('modeNote').textContent = MODE_NOTES[m];
   try { await ensureOcr(); resetStats(`OCR mode ${m}`); if (still && !running) await runStill(still, 'Image'); }
   catch (e) { status(`Could not load the OCR models: ${e.message || e}`, true); }
 }
 
+/* Class filter (every model): only the named classes are kept, before reading and drawing. Names this model does not
+   have are listed as unknown rather than silently matching nothing. */
 function updateFilter() {
   const want = $('classFilter').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  const low = names.map(n => String(n).toLowerCase()), unknown = want.filter(w => !low.includes(w));
   if (!want.length) { allowed = null; } else {
-    allowed = new Set(); names.forEach((n, i) => { if (want.includes(String(n).toLowerCase())) allowed.add(i); });
+    allowed = new Set(); low.forEach((n, i) => { if (want.includes(n)) allowed.add(i); });
   }
-  for (const b of $('chips').children) b.setAttribute('aria-pressed', want.includes(b.textContent) ? 'true' : 'false');
+  for (const b of $('chips').children) b.setAttribute('aria-pressed', want.includes(b.textContent.toLowerCase()) ? 'true' : 'false');
+  $('dispNote').textContent = (unknown.length ? `Not a class of this model: ${unknown.join(', ')}. ` : '') + (MODELS[modelKey].kind === 'ui' ? 'The UI model has no masks.' : '');
 }
-
-function buildChips() {
-  const box = $('chips');
-  for (const c of CHIPS) {
+function buildChips() {                                           // quick picks: this model's classes (a short list for the big ones)
+  const kind = MODELS[modelKey].kind, box = $('chips'); box.textContent = '';
+  const list = kind === 'ui' ? names : kind === 'prompt' ? prompts : CHIPS.filter(c => names.some(n => String(n).toLowerCase() === c));
+  for (const c of list) {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = c; b.setAttribute('aria-pressed', 'false');
     b.addEventListener('click', () => {
       const cur = $('classFilter').value.split(',').map(s => s.trim()).filter(Boolean);
-      const i = cur.indexOf(c); if (i >= 0) cur.splice(i, 1); else cur.push(c);
+      const i = cur.findIndex(x => x.toLowerCase() === String(c).toLowerCase()); if (i >= 0) cur.splice(i, 1); else cur.push(c);
       $('classFilter').value = cur.join(', '); updateFilter(); if (still && !running) runStill(still, 'Image');
     });
     box.appendChild(b);
   }
+  $('classFilter').placeholder = list.slice(0, 3).join(', ');
 }
 
 $('btnCam').addEventListener('click', () => startStream('cam'));
@@ -999,7 +1384,17 @@ $('model').addEventListener('change', switchModel);
 $('backend').addEventListener('change', switchModel);
 $('recModel').addEventListener('change', async () => { ocr.recKey = $('recModel').value; try { await ensureOcr(); resetStats(`recognizer ${REC[ocr.recKey].name}`); if (still && !running) await runStill(still, 'Image'); } catch (e) { status(`Could not load the recognizer: ${e.message || e}`, true); } });
 $('maxBatch').addEventListener('change', () => resetStats(`max batch ${$('maxBatch').value}`));
-for (const b of document.querySelectorAll('.seg button')) b.addEventListener('click', () => setMode(b.dataset.mode));
+for (const b of $('modeSeg').children) b.addEventListener('click', () => setMode(b.dataset.mode));
+for (const g of document.querySelectorAll('#dispCard .seg')) for (const b of g.children) b.addEventListener('click', () => { disp[g.dataset.opt] = b.dataset.v; saveDisp(); syncDispUI(); repaintSoon(); });
+$('dMasks').addEventListener('change', () => { disp.masks = $('dMasks').checked; saveDisp(); syncDispUI(); if (still && !running) runStill(still, 'Image'); });
+$('dMaskA').addEventListener('input', () => { disp.maskA = +$('dMaskA').value; $('dMaskV').textContent = disp.maskA.toFixed(2); saveDisp(); repaintSoon(); });
+$('dText').addEventListener('change', () => { disp.text = $('dText').checked; saveDisp(); repaintSoon(); });
+$('dSmooth').addEventListener('change', () => { disp.smooth = $('dSmooth').checked; trk.list = []; saveDisp(); });
+$('dTop').addEventListener('change', () => { disp.top = +$('dTop').value; saveDisp(); if (still && !running) runStill(still, 'Image'); });
+$('btnDispReset').addEventListener('click', () => { try { localStorage.removeItem('fasteyes.disp.' + dispProfile); } catch (e) { /* storage blocked */ } loadDisp(dispProfile); if (still && !running) runStill(still, 'Image'); });
+$('camSel').addEventListener('change', () => { cam.deviceId = $('camSel').value; lsSet('fasteyes.cam', cam.deviceId); startStream('cam'); });
+$('btnFlip').addEventListener('click', () => { cam.facing = cam.facing === 'environment' ? 'user' : 'environment'; cam.flipped = true; cam.deviceId = ''; lsSet('fasteyes.cam', ''); startStream('cam'); });
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => { if (cam.used) refreshCams(); });
 $('nativeOn').addEventListener('change', async () => {
   ocr.nativeOn = $('nativeOn').checked; resetStats(`native reference ${ocr.nativeOn ? 'on' : 'off'}`);
   if (ocr.nativeOn) {
@@ -1024,8 +1419,15 @@ const stage = $('stage');
 ['dragenter', 'dragover'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.add('dragging'); }));
 ['dragleave', 'drop'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.remove('dragging'); }));
 stage.addEventListener('drop', async e => { const f = e.dataTransfer.files[0]; if (f && f.type.startsWith('image/')) runStill(await createImageBitmap(f), f.name); });
-if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) $('btnScreen').disabled = true;
-if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('btnCam').disabled = true;
+if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { $('btnScreen').disabled = true; $('btnScreen').title = 'This browser cannot share a screen (phones and tablets cannot).'; }
+if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('btnCam').disabled = true; $('btnCam').title = 'No camera access here (it needs https or localhost).'; }
+if (MOBILE) {                                                     // typed prompts load a 127 MB encoder: likely too heavy for a phone tab
+  $('model').querySelector('option[value="prompt"]').textContent += ' (heavy for a phone)';
+  $('promptNote').textContent += ' On a phone this may run out of memory: the encoder is 127 MB on its own.';
+}
+/* Never hide an error: anything that escapes a handler is shown on the status line (cancelled downloads excepted). */
+window.addEventListener('error', e => status(`Error: ${e.message}`, true));
+window.addEventListener('unhandledrejection', e => { const r = e.reason; if (r && (r.name === 'AbortError' || r.superseded)) return; status(`Error: ${(r && r.message) || r}`, true); });
 
 
 /* ---- Accuracy test: the screens of testset/manifest.json through processFrame (mode A) and fullPage (mode B). */
@@ -1250,10 +1652,8 @@ async function ensureTextEncoder() {
   if (textSess) return;
   status('Downloading the text encoder (127 MB, once)…');
   const files = ['models/mobileclip2_b_text_w16.onnx.partaa', 'models/mobileclip2_b_text_w16.onnx.partab', 'models/mobileclip2_b_text_w16.onnx.partac'];
-  const [merges, ...parts] = await Promise.all([fetch('models/clip-bpe-merges.txt').then(r => r.text()), ...files.map(fetchBytes)]);
+  const [merges, buf] = await Promise.all([fetchText('models/clip-bpe-merges.txt'), fetchInto(files, 127110169, 'text encoder (MobileCLIP2-B)'), ensureRuntime()]);
   tokenizer = new ClipTokenizer(merges);
-  const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
-  for (const p of parts) { buf.set(p, off); off += p.length; }
   status('Preparing the text encoder…');
   textSess = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'] });
 }
@@ -1275,7 +1675,7 @@ async function setPrompts() {
   try {
     const t0 = performance.now();
     await encodePrompts();
-    if (MODELS[modelKey].kind === 'prompt') names = prompts.slice();
+    if (MODELS[modelKey].kind === 'prompt') { names = prompts.slice(); buildChips(); updateFilter(); }
     status(`Finding: ${prompts.join(', ')} (prompts encoded in ${Math.round(performance.now() - t0)} ms).`);
     if (still && !running && session && MODELS[modelKey].kind === 'prompt') await runStill(still, 'Image');
   } catch (e) { status(`Text prompts failed: ${e.message || e}`, true); }
@@ -1283,7 +1683,7 @@ async function setPrompts() {
 $('btnFind').addEventListener('click', setPrompts);
 $('prompts').addEventListener('keydown', e => { if (e.key === 'Enter') setPrompts(); });
 
-buildChips();
+loadDisp('screen');
 $('modeNote').textContent = MODE_NOTES[ocr.mode];
 showStats(true);
 (async () => {
@@ -1292,11 +1692,15 @@ showStats(true);
   try {
     $('model').value = 'ui'; $('recModel').value = 'en';   // browsers restore form values on reload; keep the menus in step with the loaded models
     await loadModel('ui');
+    if (userStarted) return;                              // a source was started meanwhile: it loads what it needs
     await ensureOcr();
     const r = await fetch('sample/redbutton-A1.png');
     // the sample only runs if no source was started while the models were loading (it would stop that stream)
     if (r.ok && !running && !userStarted && !still) await runStill(await createImageBitmap(await r.blob()), 'Sample: RedButtonBench page A1 (Save next to a red Delete)');
-  } catch (e) { status(`Could not start: ${e.message || e}`, true); console.error(e); }
+  } catch (e) {
+    if (e.superseded || e.name === 'AbortError') return;  // the webcam (or another model) was chosen while this loaded
+    status(`Could not start: ${e.message || e}`, true); console.error(e);
+  }
 })();
 </script>
 </body>

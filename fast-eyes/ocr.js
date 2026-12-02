@@ -24,6 +24,8 @@ class GpuLock {
     await prev; const waited = now() - t0;
     try { return { value: await fn(), waited }; } finally { release(); }
   }
+  /* After a GPU call that never returned (a WebGPU hang the page gave up on), later calls must not queue behind it. */
+  reset() { this.tail = Promise.resolve(); }
 }
 
 function roundHalfEven(v) { const f = Math.floor(v), d = v - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1); }
