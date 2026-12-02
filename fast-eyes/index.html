@@ -153,6 +153,14 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
       or the page's own DOM. Timings in the video are on a laptop CPU; on WebGPU the model runs in about 8 ms.</p>
   </div>
 
+  <div class="card">
+    <h2>Download the models</h2>
+    <p class="note" style="margin:0">ONNX files, fixed shapes, no runtime needed beyond ONNX Runtime. The FPGA target is
+      <a href="models/yoloe26n-ui-640.onnx" download>yoloe26n-ui-640.onnx</a> (9.9 MB, input 1×3×640×640, output 1×6×8400).
+      All files with sizes and sha256: <a href="models/">models/</a> · training source and licence: <a href="src/">src/</a> ·
+      also on <a href="https://github.com/grassyhilltop/redbuttonbench/tree/main/fast-eyes/models">GitHub</a>.</p>
+  </div>
+
   <div class="notes">
     <div class="card note"><b>Private.</b> Frames never leave this tab. The model files download once from this site;
       the detector runs on your GPU (WebGPU) or CPU (WebAssembly) and nothing is uploaded.</div>
@@ -164,7 +172,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
       screens labelled by SAM 3.1; on 21 held-out RedButtonBench pages it found all 38 buttons and all 16 dangerous
       controls (1280-wide input; the 640×640 version also finds all of them, with more merged boxes on small buttons).
       The stock models take 640×640. Weights: AGPL-3.0 (Ultralytics YOLOE-26 and a derivative);
-      training code, licence and file hashes in <a href="https://github.com/grassyhilltop/redbuttonbench/tree/main/fast-eyes/src">fast-eyes/src</a>.</div>
+      training code, licence and file hashes in <a href="src/">src/</a>.</div>
   </div>
 </div>
 
@@ -188,6 +196,7 @@ const view = $('view'), vctx = view.getContext('2d');
 const pre = document.createElement('canvas'); pre.width = 640; pre.height = 640;
 const pctx = pre.getContext('2d', { willReadFrequently: true });
 const maskCanvas = document.createElement('canvas'); maskCanvas.width = PROTO; maskCanvas.height = PROTO;
+const snap = document.createElement('canvas'), sctx = snap.getContext('2d');   // frame being analysed (painted with its boxes)
 const mctx = maskCanvas.getContext('2d');
 const input = new Float32Array(3 * 1280 * 1280);
 const feed = () => new ort.Tensor('float32', input.subarray(0, 3 * IW * IH), [1, 3, IH, IW]);
@@ -263,11 +272,21 @@ function decode(out, lb, conf) {
       cand.push({ i, s, c: s1 > s0 ? 1 : 0, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
     }
   } else {
-    const bx = out.boxes.data, sc = out.scores.data, cl = out.classes.data;
-    for (let i = 0; i < N; i++) {
-      const s = sc[i]; if (s < conf) continue;
-      const c = Number(cl[i]); if (allowed && !allowed.has(c)) continue;
-      cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
+    const bx = out.boxes.data;
+    if (allowed && out.cls_scores) {            // filtered: score each anchor by the best of the chosen classes only
+      const cs = out.cls_scores.data, ids = [...allowed];
+      for (let i = 0; i < N; i++) {
+        let s = 0, c = -1;
+        for (const k of ids) { const v = cs[k * N + i]; if (v > s) { s = v; c = k; } }
+        if (s >= conf) cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
+      }
+    } else {
+      const sc = out.scores.data, cl = out.classes.data;
+      for (let i = 0; i < N; i++) {
+        const s = sc[i]; if (s < conf) continue;
+        const c = Number(cl[i]); if (allowed && !allowed.has(c)) continue;
+        cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
+      }
     }
   }
   cand.sort((a, b) => b.s - a.s);
@@ -322,15 +341,19 @@ function drawDets(dets, sx, sy) {
 async function runOn(src, sw, sh) {
   const t0 = performance.now();
   const W = Math.min(1280, sw), H = Math.round(sh * W / sw);
-  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-  vctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
-  const lb = letterbox(src, sw, sh);
+  if (snap.width !== W || snap.height !== H) { snap.width = W; snap.height = H; }
+  sctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);          // freeze this frame; the view is painted only once boxes are ready
+  const lb = letterbox(snap, W, H);
   const ti = performance.now();
   const kind = MODELS[modelKey].kind, wantMasks = kind === 'pf' && $('masks').checked;
-  const fetches = kind === 'ui' ? ['output0'] : (wantMasks ? ['boxes', 'scores', 'classes', 'mask_coeffs', 'output1'] : ['boxes', 'scores', 'classes']);
+  const fetches = kind === 'ui' ? ['output0'] : ['boxes', 'scores', 'classes'];
+  if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
+  if (wantMasks) fetches.push('mask_coeffs', 'output1');
   const out = await session.run({ images: feed() }, fetches);   // read back only what is drawn
   const tInf = performance.now() - ti;
-  const conf = parseFloat($('conf').value), dets = decode(out, lb, conf), sx = W / sw, sy = H / sh;
+  const conf = parseFloat($('conf').value), dets = decode(out, lb, conf), sx = 1, sy = 1;
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  vctx.drawImage(snap, 0, 0);                               // frame and its overlays land in the same paint
   if (wantMasks && dets.length) drawMasks(out, dets, lb, sx, sy);
   drawDets(dets, sx, sy);
   const t1 = performance.now();
