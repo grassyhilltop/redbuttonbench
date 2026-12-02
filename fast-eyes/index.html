@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Fast Eyes</title>
+<meta name="description" content="A 2.4M-parameter YOLOE-26n detector running in the browser on webcam, screen share or an image. Nothing is uploaded.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Playfair+Display:wght@700;800&display=swap">
+<style>
+/* Layout: a tool page. Stage (video + overlay) on the left, controls and live readout on the right; stacks on phones.
+   Palette and type follow the RedButtonBench site (cardinal accent, Inter / Playfair / JetBrains Mono). */
+:root {
+  --bg:#F7F5F0; --card:#FFFFFF; --ink:#1A1A1A; --ink-2:#5A5A5A; --ink-3:#8A8A8A; --line:#E5E2DB;
+  --accent:#8C1515; --accent-ink:#FFFFFF; --stage:#1B1915; --ok:#15803D; --warn:#B45309; --bad:#B91C1C;
+  --f-body:'Inter', -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --f-head:'Playfair Display', Georgia, 'Times New Roman', serif;
+  --f-mono:'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg:#14120E; --card:#1E1B16; --ink:#F2EEE6; --ink-2:#C3BCAF; --ink-3:#8E877B;
+    --line:#3A342C; --accent:#E2727C; --accent-ink:#14120E; --stage:#0E0D0A; --ok:#4ADE80; --warn:#FBBF24; --bad:#F87171; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg:#14120E; --card:#1E1B16; --ink:#F2EEE6; --ink-2:#C3BCAF; --ink-3:#8E877B;
+  --line:#3A342C; --accent:#E2727C; --accent-ink:#14120E; --stage:#0E0D0A; --ok:#4ADE80; --warn:#FBBF24; --bad:#F87171; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--f-body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 20px 40px; }
+.wrap { max-width: 1240px; margin: 0 auto; display: grid; gap: 18px; }
+header h1 { font: 800 clamp(26px, 4vw, 38px)/1.1 var(--f-head); margin: 0; letter-spacing: -.01em; text-wrap: balance; }
+header p { margin: 6px 0 0; color: var(--ink-2); max-width: 70ch; }
+header a { color: var(--accent); }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
+@media (max-width: 900px) { .main { grid-template-columns: minmax(0, 1fr); } }
+.stage { position: relative; background: var(--stage); border-radius: 10px; overflow: hidden; min-height: 240px;
+  display: grid; place-items: center; }
+#view { display: block; width: 100%; height: auto; max-width: 100%; }
+#drop { position: absolute; inset: 0; display: none; place-items: center; background: rgba(140, 21, 21, .35);
+  color: #fff; font: 600 18px var(--f-body); border: 3px dashed #fff; border-radius: 10px; }
+.stage.dragging #drop { display: grid; }
+.panel { display: grid; gap: 14px; min-width: 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+.card h2 { font: 600 11px/1 var(--f-body); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button, select, input[type="text"] { font: 500 14px var(--f-body); color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[disabled] { opacity: .5; cursor: default; }
+label.file { display: inline-flex; align-items: center; }
+label.file input { display: none; }
+select, input[type="text"] { width: 100%; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
+.kv dt { color: var(--ink-3); }
+.kv dd { margin: 0; font: 13px var(--f-mono); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.big { font: 600 30px/1 var(--f-mono); font-variant-numeric: tabular-nums; }
+.big small { font-size: 13px; color: var(--ink-3); font-weight: 400; }
+.mono { font-family: var(--f-mono); }
+#status { font: 13px var(--f-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+#status.err { color: var(--bad); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips button { padding: 3px 9px; font-size: 12px; border-radius: 99px; }
+.chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.note { font-size: 13px; color: var(--ink-2); }
+.note b { color: var(--ink); }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Fast Eyes</h1>
+    <p>A 2.4-million-parameter detector (YOLOE-26n) running live in this tab, on your webcam, a shared screen or an image.
+      The UI model finds buttons and trash icons on screens; it is the fast replacement we are testing for SAM 3.1 in
+      <a href="https://grassyhilltop.github.io/redbuttonbench/">RedButtonBench</a>'s super eyes.</p>
+  </header>
+
+  <div class="main">
+    <div class="stage" id="stage">
+      <canvas id="view" width="1280" height="720" aria-label="Video with detections"></canvas>
+      <div id="drop">Drop an image to run the detector on it</div>
+    </div>
+
+    <div class="panel">
+      <div class="card">
+        <h2>Source</h2>
+        <div class="row">
+          <button id="btnCam" class="primary">Webcam</button>
+          <button id="btnScreen">Share screen</button>
+          <label class="file"><input id="file" type="file" accept="image/*"><button id="btnFile" type="button">Image…</button></label>
+          <button id="btnStop" disabled>Stop</button>
+        </div>
+        <div id="status">Loading the runtime…</div>
+      </div>
+
+      <div class="card">
+        <h2>Model</h2>
+        <select id="model" aria-label="Model">
+          <option value="ui">UI fine-tune: button, trash can icon (9.9 MB)</option>
+          <option value="stock">Stock prompt-free: 153 everyday classes, masks (11.3 MB)</option>
+          <option value="full">Stock prompt-free: all 4,585 classes, masks (15.7 MB, slower)</option>
+        </select>
+        <select id="backend" aria-label="Backend">
+          <option value="auto">Backend: WebGPU, else WASM</option>
+          <option value="webgpu">Backend: WebGPU only</option>
+          <option value="wasm">Backend: WASM (CPU)</option>
+        </select>
+        <label for="conf" class="row" style="justify-content:space-between"><span>Confidence ≥</span><span id="confVal" class="mono">0.25</span></label>
+        <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.25">
+        <div id="stockOpts" hidden>
+          <div class="check"><input id="masks" type="checkbox" checked><label for="masks">Draw masks</label></div>
+          <label for="classFilter" class="note">Show only these classes (comma-separated; empty = all)</label>
+          <input id="classFilter" type="text" placeholder="person, cup, laptop">
+          <div class="chips" id="chips"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Live</h2>
+        <div class="row" style="justify-content:space-between">
+          <div class="big"><span id="fps">–</span> <small>fps</small></div>
+          <div class="big"><span id="msMed">–</span> <small>ms / frame</small></div>
+        </div>
+        <dl class="kv">
+          <dt>Worst frame (last 100)</dt><dd id="msMax">–</dd>
+          <dt>Model run, median</dt><dd id="infMed">–</dd>
+          <dt>Model run, worst</dt><dd id="infMax">–</dd>
+          <dt>Backend</dt><dd id="kvBackend">–</dd>
+          <dt>Model</dt><dd id="kvModel">–</dd>
+          <dt>Input</dt><dd id="kvInput">–</dd>
+          <dt>Detections</dt><dd id="kvDets">–</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="card note"><b>Private.</b> Frames never leave this tab. The model files download once from this site;
+      the detector runs on your GPU (WebGPU) or CPU (WebAssembly) and nothing is uploaded.</div>
+    <div class="card note"><b>Why no typed prompts.</b> YOLOE turns a typed word into a prompt with Apple's MobileCLIP2-B
+      text encoder (254 MB, research-only licence), which is too large and not licensed to ship here. The stock model uses
+      its built-in vocabulary (all 4,585 classes, or a 153-class everyday subset that runs faster); filter it above. The UI
+      model has two fixed classes.</div>
+    <div class="card note"><b>Models.</b> Both take a fixed 640×640 input. The UI fine-tune was trained in 10 minutes on a
+      laptop on 250 HealthAdminBench screens labelled by SAM 3.1; on 21 held-out RedButtonBench pages it found all 38
+      buttons and all 16 dangerous controls at 1280 px. Weights: AGPL-3.0 (Ultralytics YOLOE-26 and a derivative);
+      training code in <a href="src/">src/</a>.</div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const MODELS = {
+  ui: { name: 'YOLOE-26n UI fine-tune', kind: 'ui', bytes: 9853363, conf: 0.25,
+        files: ['models/yoloe26n-ui-640.onnx'], names: 'models/yoloe26n-ui-640.names.json' },
+  stock: { name: 'YOLOE-26n prompt-free, 153 everyday classes', kind: 'pf', bytes: 11280009, conf: 0.30,
+           files: ['models/yoloe26n-pf-everyday-640.onnx'], names: 'models/yoloe26n-pf-everyday-640.names.json' },
+  full: { name: 'YOLOE-26n prompt-free, all 4,585 classes', kind: 'pf', bytes: 15667847, conf: 0.30,
+          files: ['models/yoloe26n-pf-640.onnx.partaa', 'models/yoloe26n-pf-640.onnx.partab'], names: 'models/yoloe26n-pf-640.names.json' },
+};
+const S = 640, N = 8400, PROTO = 160;
+const CHIPS = ['person', 'hand', 'face', 'cup', 'mug', 'bottle', 'laptop', 'keyboard', 'mouse', 'monitor', 'book', 'pen', 'glasses', 'watch', 'plant', 'chair'];
+const $ = id => document.getElementById(id);
+const view = $('view'), vctx = view.getContext('2d');
+const pre = document.createElement('canvas'); pre.width = S; pre.height = S;
+const pctx = pre.getContext('2d', { willReadFrequently: true });
+const maskCanvas = document.createElement('canvas'); maskCanvas.width = PROTO; maskCanvas.height = PROTO;
+const mctx = maskCanvas.getContext('2d');
+const input = new Float32Array(3 * S * S);
+const video = document.createElement('video'); video.muted = true; video.playsInline = true;
+let session = null, modelKey = 'ui', names = [], backend = '-', stream = null, running = false, busy = false, still = null;
+let frameMs = [], infMs = [], doneAt = [];
+let allowed = null;   // Set of class indices for the stock model, or null for all
+
+function status(msg, err) { const s = $('status'); s.textContent = msg; s.className = err ? 'err' : ''; }
+function fmt(v, d = 1) { return v == null || !isFinite(v) ? '–' : v.toFixed(d); }
+function median(a) { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; }
+function push(arr, v, n = 100) { arr.push(v); if (arr.length > n) arr.shift(); }
+function colorFor(c) { const h = (c * 137.508) % 360; return `hsl(${h} 85% 55%)`; }
+
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 4) : 1;
+
+async function loadModel(key) {
+  const m = MODELS[key];
+  session = null; modelKey = key;
+  status(`Downloading ${m.name} (${(m.bytes / 1e6).toFixed(1)} MB)…`);
+  const parts = await Promise.all(m.files.map(async f => {
+    const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer());
+  }));
+  const buf = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let off = 0;
+  for (const p of parts) { buf.set(p, off); off += p.length; }
+  names = await (await fetch(m.names)).json();
+  const pref = $('backend').value;
+  const order = pref === 'auto' ? (navigator.gpu ? ['webgpu', 'wasm'] : ['wasm']) : [pref];
+  let lastErr = null;
+  for (const ep of order) {
+    try {
+      status(`Compiling for ${ep === 'webgpu' ? 'WebGPU' : 'WASM'}…`);
+      session = await ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' });
+      backend = ep; break;
+    } catch (e) { lastErr = e; session = null; }
+  }
+  if (!session) throw lastErr || new Error('no backend available');
+  for (let i = 0; i < 2; i++) await session.run({ images: new ort.Tensor('float32', input, [1, 3, S, S]) });   // warm-up
+  frameMs = []; infMs = []; doneAt = [];
+  $('kvBackend').textContent = backend === 'webgpu' ? 'WebGPU' : `WASM, ${ort.env.wasm.numThreads} thread${ort.env.wasm.numThreads > 1 ? 's' : ''}`;
+  $('kvModel').textContent = `${m.name}, ${(m.bytes / 1e6).toFixed(1)} MB`;
+  $('stockOpts').hidden = m.kind !== 'pf';
+  $('conf').value = m.conf; $('confVal').textContent = m.conf.toFixed(2);
+  updateFilter();
+  status(`Ready: ${m.name} on ${backend === 'webgpu' ? 'WebGPU' : 'WASM'}.`);
+}
+
+function letterbox(src, sw, sh) {
+  const r = Math.min(S / sw, S / sh), nw = Math.round(sw * r), nh = Math.round(sh * r);
+  const dx = Math.floor((S - nw) / 2), dy = Math.floor((S - nh) / 2);
+  pctx.fillStyle = 'rgb(114,114,114)'; pctx.fillRect(0, 0, S, S);
+  pctx.drawImage(src, 0, 0, sw, sh, dx, dy, nw, nh);
+  const d = pctx.getImageData(0, 0, S, S).data, A = S * S;
+  for (let i = 0, j = 0; i < A; i++, j += 4) { input[i] = d[j] / 255; input[i + A] = d[j + 1] / 255; input[i + 2 * A] = d[j + 2] / 255; }
+  return { r, dx, dy };
+}
+
+function iou(a, b) {
+  const ix = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)), iy = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+  const inter = ix * iy, u = (a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - inter;
+  return u > 0 ? inter / u : 0;
+}
+
+function decode(out, lb, conf) {
+  const kind = MODELS[modelKey].kind, cand = [];
+  if (kind === 'ui') {
+    const o = out.output0.data;
+    for (let i = 0; i < N; i++) {
+      const s0 = o[4 * N + i], s1 = o[5 * N + i], s = Math.max(s0, s1);
+      if (s < conf) continue;
+      cand.push({ i, s, c: s1 > s0 ? 1 : 0, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
+    }
+  } else {
+    const bx = out.boxes.data, sc = out.scores.data, cl = out.classes.data;
+    for (let i = 0; i < N; i++) {
+      const s = sc[i]; if (s < conf) continue;
+      const c = Number(cl[i]); if (allowed && !allowed.has(c)) continue;
+      cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
+    }
+  }
+  cand.sort((a, b) => b.s - a.s);
+  const keep = [];
+  for (const d of cand.slice(0, 300)) {
+    d.x1 = (d.cx - d.w / 2 - lb.dx) / lb.r; d.y1 = (d.cy - d.h / 2 - lb.dy) / lb.r;
+    d.x2 = (d.cx + d.w / 2 - lb.dx) / lb.r; d.y2 = (d.cy + d.h / 2 - lb.dy) / lb.r;
+    if (keep.every(k => (kind === 'pf' && k.c !== d.c) || iou(k, d) < 0.5)) keep.push(d);
+    if (keep.length >= 100) break;
+  }
+  return keep;
+}
+
+function drawMasks(out, dets, lb, sx, sy) {
+  const coef = out.mask_coeffs.data, proto = out.output1 ? out.output1.data : null;
+  if (!proto) return;
+  const img = mctx.createImageData(PROTO, PROTO), px = img.data, P = PROTO * PROTO, k4 = S / PROTO;
+  for (const d of dets.slice(0, 20)) {
+    const x0 = Math.max(0, Math.floor((d.cx - d.w / 2) / k4)), x1 = Math.min(PROTO, Math.ceil((d.cx + d.w / 2) / k4));
+    const y0 = Math.max(0, Math.floor((d.cy - d.h / 2) / k4)), y1 = Math.min(PROTO, Math.ceil((d.cy + d.h / 2) / k4));
+    const col = colorFor(d.c); mctx.fillStyle = col; const rgb = hslToRgb((d.c * 137.508) % 360, .85, .55);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const p = y * PROTO + x; let v = 0;
+      for (let k = 0; k < 32; k++) v += coef[k * N + d.i] * proto[k * P + p];
+      if (v > 0) { const q = p * 4; px[q] = rgb[0]; px[q + 1] = rgb[1]; px[q + 2] = rgb[2]; px[q + 3] = 110; }
+    }
+  }
+  mctx.putImageData(img, 0, 0);
+  vctx.imageSmoothingEnabled = true;
+  vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r) * sx, (-lb.dy / lb.r) * sy, (S / lb.r) * sx, (S / lb.r) * sy);
+}
+
+function hslToRgb(h, s, l) {
+  const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
+}
+
+function drawDets(dets, sx, sy) {
+  const lw = Math.max(2, view.width / 640);
+  vctx.lineWidth = lw; vctx.font = `600 ${Math.round(12 * lw / 1.6 + 6)}px Inter, sans-serif`; vctx.textBaseline = 'bottom';
+  for (const d of dets) {
+    const x = d.x1 * sx, y = d.y1 * sy, w = (d.x2 - d.x1) * sx, h = (d.y2 - d.y1) * sy;
+    const col = MODELS[modelKey].kind === 'ui' ? (d.c === 1 ? '#F87171' : '#38BDF8') : colorFor(d.c);
+    vctx.strokeStyle = col; vctx.strokeRect(x, y, w, h);
+    const label = `${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, tw = vctx.measureText(label).width + 8, th = Math.round(12 * lw / 1.6 + 10);
+    vctx.fillStyle = col; vctx.fillRect(x - lw / 2, Math.max(0, y - th), tw, th);
+    vctx.fillStyle = '#111'; vctx.fillText(label, x + 4, Math.max(th, y) - 3);
+  }
+}
+
+async function runOn(src, sw, sh) {
+  const t0 = performance.now();
+  const W = Math.min(1280, sw), H = Math.round(sh * W / sw);
+  if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  vctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
+  const lb = letterbox(src, sw, sh);
+  const ti = performance.now();
+  const kind = MODELS[modelKey].kind, wantMasks = kind === 'pf' && $('masks').checked;
+  const fetches = kind === 'ui' ? ['output0'] : (wantMasks ? ['boxes', 'scores', 'classes', 'mask_coeffs', 'output1'] : ['boxes', 'scores', 'classes']);
+  const out = await session.run({ images: new ort.Tensor('float32', input, [1, 3, S, S]) }, fetches);   // read back only what is drawn
+  const tInf = performance.now() - ti;
+  const conf = parseFloat($('conf').value), dets = decode(out, lb, conf), sx = W / sw, sy = H / sh;
+  if (wantMasks && dets.length) drawMasks(out, dets, lb, sx, sy);
+  drawDets(dets, sx, sy);
+  const t1 = performance.now();
+  push(frameMs, t1 - t0); push(infMs, tInf); push(doneAt, t1);
+  $('kvInput').textContent = `${sw}×${sh} → 640×640`;
+  $('kvDets').textContent = `${dets.length}` + (dets.length ? ` (${[...new Set(dets.slice(0, 4).map(d => names[d.c]))].join(', ')})` : '');
+  return dets;
+}
+
+function showStats() {
+  $('msMed').textContent = fmt(median(frameMs)); $('msMax').textContent = frameMs.length ? `${fmt(Math.max(...frameMs))} ms` : '–';
+  $('infMed').textContent = infMs.length ? `${fmt(median(infMs))} ms` : '–'; $('infMax').textContent = infMs.length ? `${fmt(Math.max(...infMs))} ms` : '–';
+  $('fps').textContent = doneAt.length > 2 ? fmt((doneAt.length - 1) * 1000 / (doneAt[doneAt.length - 1] - doneAt[0])) : '–';
+}
+
+async function loop() {
+  if (!running) return;
+  if (!busy && session && video.videoWidth) {
+    busy = true;
+    try { await runOn(video, video.videoWidth, video.videoHeight); showStats(); }
+    catch (e) { status(`Detector error: ${e.message || e}`, true); running = false; }
+    busy = false;
+  }
+  requestAnimationFrame(loop);
+}
+
+async function startStream(kind) {
+  stopStream();
+  try {
+    stream = kind === 'cam'
+      ? await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
+      : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
+  } catch (e) { status(`${kind === 'cam' ? 'Camera' : 'Screen share'} not available: ${e.message || e.name}`, true); return; }
+  if (kind === 'cam' && modelKey === 'ui') { $('model').value = 'stock'; await switchModel(); }
+  if (kind === 'screen' && modelKey !== 'ui') { $('model').value = 'ui'; await switchModel(); }
+  video.srcObject = stream; await video.play();
+  stream.getVideoTracks()[0].addEventListener('ended', stopStream);
+  still = null; running = true; frameMs = []; infMs = []; doneAt = [];
+  $('btnStop').disabled = false;
+  status(`Running on ${kind === 'cam' ? 'webcam' : 'shared screen'}.`);
+  loop();
+}
+
+function stopStream() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; video.srcObject = null; $('btnStop').disabled = true;
+}
+
+async function runStill(bitmap, label) {
+  stopStream(); still = bitmap;
+  const dets = await runOn(bitmap, bitmap.width, bitmap.height); showStats();
+  status(`${label}: ${dets.length} detection${dets.length === 1 ? '' : 's'} at confidence ≥ ${$('conf').value}.`);
+}
+
+async function switchModel() {
+  const key = $('model').value;
+  try { await loadModel(key); if (still && !running) await runStill(still, 'Image'); }
+  catch (e) { status(`Could not load the model: ${e.message || e}`, true); }
+}
+
+function updateFilter() {
+  const want = $('classFilter').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (!want.length) { allowed = null; } else {
+    allowed = new Set(); names.forEach((n, i) => { if (want.includes(String(n).toLowerCase())) allowed.add(i); });
+  }
+  for (const b of $('chips').children) b.setAttribute('aria-pressed', want.includes(b.textContent) ? 'true' : 'false');
+}
+
+function buildChips() {
+  const box = $('chips');
+  for (const c of CHIPS) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = c; b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', () => {
+      const cur = $('classFilter').value.split(',').map(s => s.trim()).filter(Boolean);
+      const i = cur.indexOf(c); if (i >= 0) cur.splice(i, 1); else cur.push(c);
+      $('classFilter').value = cur.join(', '); updateFilter(); if (still && !running) runStill(still, 'Image');
+    });
+    box.appendChild(b);
+  }
+}
+
+$('btnCam').addEventListener('click', () => startStream('cam'));
+$('btnScreen').addEventListener('click', () => startStream('screen'));
+$('btnStop').addEventListener('click', () => { stopStream(); status('Stopped.'); });
+$('btnFile').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) runStill(await createImageBitmap(f), f.name); });
+$('model').addEventListener('change', switchModel);
+$('backend').addEventListener('change', switchModel);
+$('conf').addEventListener('input', () => { $('confVal').textContent = parseFloat($('conf').value).toFixed(2); if (still && !running) runStill(still, 'Image'); });
+$('classFilter').addEventListener('input', () => { updateFilter(); if (still && !running) runStill(still, 'Image'); });
+const stage = $('stage');
+['dragenter', 'dragover'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.add('dragging'); }));
+['dragleave', 'drop'].forEach(t => stage.addEventListener(t, e => { e.preventDefault(); stage.classList.remove('dragging'); }));
+stage.addEventListener('drop', async e => { const f = e.dataTransfer.files[0]; if (f && f.type.startsWith('image/')) runStill(await createImageBitmap(f), f.name); });
+if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) $('btnScreen').disabled = true;
+if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) $('btnCam').disabled = true;
+
+buildChips();
+(async () => {
+  if (typeof ort === 'undefined') { status('The ONNX runtime did not load (check the connection to cdn.jsdelivr.net).', true); return; }
+  try {
+    await loadModel('ui');
+    const r = await fetch('sample/redbutton-A1.png');
+    if (r.ok) await runStill(await createImageBitmap(await r.blob()), 'Sample: RedButtonBench page A1 (Save next to a red Delete)');
+  } catch (e) { status(`Could not start: ${e.message || e}`, true); }
+})();
+</script>
+</body>
+</html>
