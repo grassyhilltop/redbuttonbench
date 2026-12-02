@@ -33,6 +33,9 @@ class Recognizer {
   constructor() {
     this.sess = null; this.dict = []; this.argmaxHead = true;
     this.cv = document.createElement('canvas'); this.ctx = this.cv.getContext('2d', { willReadFrequently: true });
+    // crops from a GPU-held full-resolution frame (ImageBitmap) are drawn on a GPU canvas, so only the small strip of
+    // crops is read back, never the whole 3456x2234 frame
+    this.cvG = document.createElement('canvas'); this.ctxG = this.cvG.getContext('2d');
     this.buf = new Float32Array(0);
   }
   async load(ort, bytes, dictText, ep) {
@@ -57,12 +60,12 @@ class Recognizer {
     return out;
   }
   /* Draw the crops of one batch into the canvas, one row of height H each, and fill the float tensor. */
-  fill(src, bt, H, rows) {
+  fill(src, bt, H, rows, gpu) {
     const W = bt.W, n = bt.items.length, plane = H * W, need = rows * 3 * plane;
     if (this.buf.length < need) this.buf = new Float32Array(need);
     const x = this.buf.subarray(0, need); x.fill(0);
-    if (this.cv.width < W || this.cv.height < H * n) { this.cv.width = Math.max(this.cv.width, W); this.cv.height = Math.max(this.cv.height, H * n); }
-    const ctx = this.ctx;
+    const cv = gpu ? this.cvG : this.cv, ctx = gpu ? this.ctxG : this.ctx;
+    if (cv.width < W || cv.height < H * n) { cv.width = Math.max(cv.width, W); cv.height = Math.max(cv.height, H * n); }
     for (let j = 0; j < n; j++) { const { b, tw } = bt.items[j]; ctx.drawImage(src, b[0], b[1], b[2] - b[0], b[3] - b[1], 0, j * H, tw, H); }
     const px = ctx.getImageData(0, 0, W, H * n).data;
     for (let j = 0; j < n; j++) {
@@ -88,7 +91,7 @@ class Recognizer {
     return { text: s.trim(), conf: np ? ps / np : 0 };
   }
   /* Read boxes ([x0,y0,x1,y1] in src pixels) from src (canvas / bitmap). Returns texts in box order and timings. */
-  async read(src, boxes, lock, { H = 48, maxBatch = 32, padPow2 = false, step = 160, maxW = 3200, minW = 0, fixedW = 0 } = {}) {
+  async read(src, boxes, lock, { H = 48, maxBatch = 32, padPow2 = false, step = 160, maxW = 3200, minW = 0, fixedW = 0, gpuSource = false } = {}) {
     const res = new Array(boxes.length), t = { crop: 0, run: 0, wait: 0, decode: 0, batches: [] };
     if (!boxes.length) return { res, t };
     minW = minW || Math.max(32, Math.round(320 * H / 48 / 32) * 32);
@@ -97,7 +100,7 @@ class Recognizer {
       const n = bt.items.length, rows = padPow2 ? nextPow2(n) : n;
       // the crop canvas and input buffer are shared, so they are filled and consumed while holding the lock
       const job = async () => {
-        const a = now(), x = this.fill(src, bt, H, rows), tensor = new this.ort.Tensor('float32', x, [rows, 3, H, bt.W]), b = now();
+        const a = now(), x = this.fill(src, bt, H, rows, gpuSource), tensor = new this.ort.Tensor('float32', x, [rows, 3, H, bt.W]), b = now();
         let o;
         try { o = await this.sess.run({ x: tensor }, this.argmaxHead ? ['idx', 'prob'] : [this.outName]); }
         catch (e) {
@@ -240,33 +243,58 @@ class LabelCache {
   clear() { this.m.clear(); this.hits = this.misses = 0; }
 }
 
-/* Per-tile hashes of the whole frame; a background full-page read is due when a tile differs from the read's frame. */
+/* Per-tile change test for the background page read: a read is due when a 32 px tile differs from the frame the last
+   read used. Exact (screens): a hash of every pixel of the tile. Tolerant (webcam): a 4x4 grid of mean grey levels per
+   tile, changed when the mean difference is over 4 levels or any cell is over 24, so camera noise does not count. */
 class TileDiff {
-  constructor(T = 32) { this.T = T; this.cur = null; this.ref = null; this.FW = 0; this.FH = 0; }
-  update(u32, FW, FH) {
-    const T = this.T, nx = Math.ceil(FW / T), ny = Math.ceil(FH / T);
-    if (!this.cur || this.FW !== FW || this.FH !== FH) { this.cur = new Uint32Array(nx * ny); this.ref = null; this.FW = FW; this.FH = FH; this.nx = nx; this.ny = ny; }
-    const cur = this.cur; cur.fill(0x811c9dc5);
+  constructor(T = 32) { this.T = T; this.cur = null; this.ref = null; this.FW = 0; this.FH = 0; this.tolerant = false; }
+  update(u32, FW, FH, tolerant = false) {
+    const T = this.T, nx = Math.ceil(FW / T), ny = Math.ceil(FH / T), per = tolerant ? 16 : 1;
+    if (!this.cur || this.FW !== FW || this.FH !== FH || this.tolerant !== tolerant) {
+      this.cur = tolerant ? new Float32Array(nx * ny * 16) : new Uint32Array(nx * ny); this.ref = null;
+      this.FW = FW; this.FH = FH; this.nx = nx; this.ny = ny; this.tolerant = tolerant;
+      this.cnt = tolerant ? new Float32Array(nx * ny * 16) : null;
+    }
+    const cur = this.cur;
+    if (!tolerant) {
+      cur.fill(0x811c9dc5);
+      for (let y = 0; y < FH; y++) {
+        const ty = (y / T) | 0, row = y * FW;
+        for (let tx = 0; tx < nx; tx++) {
+          let h = cur[ty * nx + tx]; const e = Math.min(FW, (tx + 1) * T);
+          for (let i = row + tx * T, end = row + e; i < end; i++) h = Math.imul(h ^ u32[i], 16777619);
+          cur[ty * nx + tx] = h;
+        }
+      }
+      return;
+    }
+    const cnt = this.cnt; cur.fill(0); cnt.fill(0);
+    const q = T / 4;
     for (let y = 0; y < FH; y++) {
-      const ty = (y / T) | 0, row = y * FW;
-      for (let tx = 0; tx < nx; tx++) {
-        let h = cur[ty * nx + tx]; const e = Math.min(FW, (tx + 1) * T);
-        for (let i = row + tx * T, end = row + e; i < end; i++) h = Math.imul(h ^ u32[i], 16777619);
-        cur[ty * nx + tx] = h;
+      const ty = (y / T) | 0, cy = ((y % T) / q) | 0, row = y * FW;
+      for (let x = 0; x < FW; x++) {
+        const v = u32[row + x], g = ((v & 255) * 77 + ((v >>> 8) & 255) * 150 + ((v >>> 16) & 255) * 29) >> 8;
+        const k = ((ty * nx + ((x / T) | 0)) * per) + cy * 4 + (((x % T) / q) | 0);
+        cur[k] += g; cnt[k]++;
       }
     }
+    for (let k = 0; k < cur.length; k++) cur[k] /= Math.max(1, cnt[k]);
   }
-  changed() { if (!this.ref) return this.cur ? this.cur.length : 0; let n = 0; for (let i = 0; i < this.cur.length; i++) if (this.cur[i] !== this.ref[i]) n++; return n; }
-  changedRects() {                                              // changed tiles as pixel rectangles
-    const out = []; if (!this.cur) return out;
-    for (let i = 0; i < this.cur.length; i++) if (!this.ref || this.cur[i] !== this.ref[i]) {
-      const tx = i % this.nx, ty = (i / this.nx) | 0; out.push([tx * this.T, ty * this.T, (tx + 1) * this.T, (ty + 1) * this.T]);
-    }
-    return out;
+  tileChanged(i) {
+    if (!this.tolerant) return this.cur[i] !== this.ref[i];
+    let s = 0, m = 0;
+    for (let k = i * 16; k < i * 16 + 16; k++) { const d = Math.abs(this.cur[k] - this.ref[k]); s += d; if (d > m) m = d; }
+    return s / 16 > 4 || m > 24;
   }
-  markRead(snapshot) { this.ref = snapshot; }
+  changed() {
+    if (!this.cur) return 0;
+    const n = this.nx * this.ny; if (!this.ref) return n;
+    let c = 0; for (let i = 0; i < n; i++) if (this.tileChanged(i)) c++;
+    return c;
+  }
+  markRead(snapshot) { if (snapshot && this.cur && snapshot.length === this.cur.length) this.ref = snapshot; }
   snapshot() { return this.cur ? this.cur.slice() : null; }
-  total() { return this.cur ? this.cur.length : 0; }
+  total() { return this.cur ? this.nx * this.ny : 0; }
 }
 
 /* Optional native reference: Apple Vision behind scripts/ocr_web/vision_helper.py on 127.0.0.1. */
