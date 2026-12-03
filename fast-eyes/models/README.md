@@ -246,6 +246,29 @@ by `scripts/vlm/onnx_same_graph.py` before any trained file is written; on a gra
 **Accuracy numbers for the trained files will follow** (rb21 buttons and dangerous controls, precision, validation P/R),
 with the trained files under the same names minus `-UNTRAINED`.
 
+### Trained no-attention graphs (3 Dec 2026, 17:10 ET): the same graphs, trained weights
+
+Retrained from the fine-tune with the 2d recipe: imgsz 1280, batch 8, AdamW, early stop with patience 10 on the
+validation pages. C stopped after 21 epochs, D after 33. Delivered by `scripts/vlm/deliver_noattn.py`, which checked
+each file against its UNTRAINED file with `scripts/vlm/onnx_same_graph.py`: **same graph** (205 and 206 weight tensors
+differ in value, nothing else).
+
+| file | buttons /38 | dangerous /16 | precision | val button P / R | val trash-can P / R | sha256 |
+|---|---|---|---|---|---|---|
+| current `yoloe26n-ui-e2e-640.onnx` (with attention, SiLU) | 38 | 16 | 0.905 | 0.78 / 0.88 | 1.00 / 1.00 | `f3ada2b5…` |
+| `yoloe26n-ui-e2e-640-noattn-silu.onnx` | 38 | 16 | 0.884 | 0.75 / 0.85 | 1.00 / 1.00 | `733ab0a9b21a4799069176c20e91ab415a292755b207820971aee49c5d48d323` |
+| `yoloe26n-ui-e2e-640-noattn-relu6.onnx` | 38 | 16 | 0.950 | 0.97 / 0.79 | **1.00 / 0.05** | `bed026b017303dd9b5e75975984b71d00fe68ddefbb47cb5b4d4f9c41483575b` |
+
+- **Both trained graphs keep every button and every dangerous control on the 21 test pages.** The match is
+  class-agnostic, as before.
+- **The ReLU6 graph almost loses the trash-can class on validation** (recall 0.05). On the test pages its two trash
+  icons come out as class "button" (scores 0.30 and 0.44), so they are still found, but with low scores. Anyone relying
+  on the class label (rather than "any control") should know this. A longer ReLU6 run, or a class-balanced one, may fix
+  it, with the same graph.
+- **Removing attention costs a little:** button precision 0.884 against 0.905, validation recall 0.85 against 0.88.
+- **Training records:** `results/vlm_eyes/variants_2d/run-noattn-20261203-165423/{C,D}.json` (start proof, recipe,
+  scores, multiply-adds); the delivery checks are in `*.delivery.json` next to each file.
+
 ## Tips for an agent doing the port
 
 1. Load the ONNX in onnxruntime first and reproduce `redbutton-A1-output0.npy` from the reference PNG before touching
