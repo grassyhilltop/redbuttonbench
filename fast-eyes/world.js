@@ -320,7 +320,7 @@ function lockTag(W, H) {
 function assumeCalibration(W, H) {
   S.K = intrinsics(W, H, null);
   S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: S.K.hfov, fSrc: S.K.src, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
-  S.sizeK = null;
+  S.sizeK = null; S.objK = null; S.objCue = null;
   setPlaneFrame([0, -1, 0]);           // level camera until the depth shows a plane
   S.calib.plane = 'level (assumed)';
   resetView();
@@ -381,9 +381,18 @@ function fitDepth(W, H, ppl) {
   const n = S.calib.nrm;
   let k = NaN, how = '', hRel = NaN;
   if (S.plane.n && pts.length > 30) hRel = median(pts.map(p => -dot(n, p)).filter(x => x > 0));
+  // second choice: the typical sizes of the things in view (a cup, a book, a teddy...)
+  if (S.objCue && S.calib.mode !== 'tag') {
+    const kNow = S.objCue.k * median(S.objCue.ratios); S.objN = S.objCue.ratios.length; S.objCue = null;
+    if (kNow > 0 && isFinite(kNow)) S.objK = S.objK ? Math.exp(0.7 * Math.log(S.objK) + 0.3 * Math.log(kNow)) : kNow;
+  }
   if (S.sizeK) {                     // the floor then comes from a person's feet (in lift), else the assumed height
     k = S.sizeK; how = 'person';
     if (S.plane.n) { S.plane.n = null; S.plane.normals = []; setPlaneFrame([0, -1, 0]); if (S.calib.hEst) S.calib.o = mul(S.calib.nrm, -S.calib.hEst); S.calib.plane = 'level (assumed)'; resetView(); }
+  }
+  else if (S.objK) {                 // the plane found in the depth then gets its height from this scale
+    k = S.objK; how = 'objects';
+    if (hRel > 0) { const h = hRel * k, c = S.calib; c.hEst = c.hEst ? 0.8 * c.hEst + 0.2 * h : h; if (c.hEst > 0.05 && c.hEst < 4) { c.o = mul(n, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true; } }
   }
   else if (hRel > 0) { k = S.opt.camH / hRel; how = 'plane'; }
   if (!isFinite(k)) {                // scene median depth assumed
@@ -483,25 +492,38 @@ const PERSONISH = new Set(['person', 'man', 'woman', 'boy', 'girl', 'child', 'ba
 const WORN = new Set(['shirt', 't-shirt', 'jersey', 'sweater', 'jacket', 'coat', 'hoodie', 'vest', 'dress', 'skirt', 'pants', 'jeans', 'shorts',
   'trousers', 'shoe', 'shoes', 'sneaker', 'boot', 'sock', 'hat', 'cap', 'helmet', 'hair', 'beard', 'face', 'head', 'hand', 'arm', 'leg', 'glasses',
   'sunglasses', 'eyeglasses', 'glove', 'tie', 'scarf', 'belt', 'watch', 'necklace', 'earring', 'uniform', 'clothing', 'clothes', 'outfit']);
+// Typical size (largest side, metres) of things whose size varies little, for the scale without a tag or a person:
+// the median of (typical size / seen size) over the things in view rescales the depth. Rough household values, assumed.
+const SIZE_PRIOR = { cup: 0.10, mug: 0.10, wine: 0.20, bottle: 0.25, can: 0.12, bowl: 0.16, plate: 0.26, spoon: 0.17, fork: 0.19,
+  knife: 0.22, laptop: 0.33, keyboard: 0.44, mouse: 0.11, monitor: 0.60, television: 1.0, tablet: 0.25, phone: 0.15, smartphone: 0.15,
+  camera: 0.12, book: 0.23, notebook: 0.25, pen: 0.14, pencil: 0.18, scissors: 0.20, stapler: 0.15, envelope: 0.24, folder: 0.31,
+  clock: 0.30, chair: 0.90, couch: 1.9, bed: 2.0, pillow: 0.55, door: 2.0, vase: 0.25, backpack: 0.45, handbag: 0.30, key: 0.06,
+  remote: 0.18, cat: 0.45, apple: 0.08, banana: 0.19, orange: 0.08, lemon: 0.07, donut: 0.10, teddy: 0.30, toy: 0.25, ball: 0.22,
+  guitar: 1.0, umbrella: 0.9, toothbrush: 0.19, microwave: 0.50, toaster: 0.28 };
+const MAX_THING_M = 12;            // farther than this (a guessed scale runs away on the background): not placed
 const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 60;
 const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
 
 function liftObjects(det, W, H) {
   if (!S.calib || !S.calib.Rw || !S.fit) return;
-  const K = S.K, tS = now() / 1000, obs = [];
+  const K = S.K, tS = now() / 1000, obs = [], ratios = [];
   for (const d of det.dets) {
     const name = String(det.names[d.c] ?? d.c);
     if (PERSONISH.has(name.toLowerCase())) continue;
     const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
     if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) continue;
-    const pts = [];                                    // world points of the mask, sampled on an 8 x 8 grid in its box
+    const pts = [], zc = [];                           // world points of the mask, sampled on an 8 x 8 grid in its box
     for (let gy = 1; gy < 9; gy++) for (let gx = 1; gx < 9; gx++) {
       const u = d.x1 + (d.x2 - d.x1) * gx / 9, v = d.y1 + (d.y2 - d.y1) * gy / 9;
       if (!det.maskHit(d, u, v)) continue;
       const z = zFromDisp(dispAt(u, v, W, H, 1)); if (!isFinite(z)) continue;
-      pts.push(toWorld([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]));
+      pts.push(toWorld([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z])); zc.push(z);
     }
     if (pts.length < 4) continue;
+    const zm = median(zc);
+    if (zm > MAX_THING_M) continue;
+    const prior = SIZE_PRIOR[name.toLowerCase()];
+    if (prior) ratios.push(prior / (zm * Math.max(d.x2 - d.x1, d.y2 - d.y1) / K.f));   // typical / seen size (largest side)
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), zs = pts.map(p => p[2]);
     const lo = [quant(xs, 0.1), quant(ys, 0.1), quant(zs, 0.1)], hi = [quant(xs, 0.9), quant(ys, 0.9), quant(zs, 0.9)];
     if (lo[2] < 0.06) lo[2] = 0;                        // touches the plane: stands on it
@@ -509,6 +531,7 @@ function liftObjects(det, W, H) {
     const size = [foot, foot, Math.max(0.03, hi[2] - lo[2])];
     obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2] + size[2] / 2], size, score: d.s, n: pts.length });
   }
+  if (ratios.length && S.fit.b === 0) S.objCue = { k: 1 / S.fit.a, ratios };   // read by the next depth fit (no tag)
   obs.sort((a, b) => b.score - a.score);
   const used = new Set();
   for (const o of obs) {
@@ -852,11 +875,12 @@ export function calibText() {
   const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
     : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'person' ? `depth scale from body size (eyes ${EYE_M * 1000} mm, shoulders ${SHOULDER_M * 100} cm apart: adult averages, assumed)`
+    : fit.how === 'objects' ? `depth scale from the typical sizes of ${S.objN || 'the'} thing(s) in view (a cup 10 cm, a book 23 cm, a teddy 30 cm…: assumed)`
     : fit.how === 'plane' ? `depth scale from the assumed height above that plane` : `depth scale from an assumed scene depth of ${ASSUMED_SCENE_Z} m (no plane found, nobody in view yet)`;
   if (c.mode === 'tag') return `Tag 36h11 #${c.id}, side ${(c.side * 100).toFixed(1)} cm, seen in ${c.n} frames: focal ${c.f.toFixed(0)} px (HFOV ${c.hfov.toFixed(1)}°) ${c.fMeasured ? 'from the tag' : `assumed (the tag is too square-on to measure it; tilt ${c.tilt.toFixed(0)}°)`}; camera ${c.camHeight.toFixed(2)} m above the tag plane, ${c.dist.toFixed(2)} m from the tag; corner reprojection ≤ ${c.rpe.toFixed(1)} px. ${sc}.`;
   const fov = c.fSrc === 'assumed' ? `HFOV ${c.hfov}° (assumed: Apple publishes no field of view for its cameras; a tag calibration is remembered for this camera)` : `HFOV ${c.hfov}° (${c.fSrc})`;
   const noDepth = S.flat ? ' No depth map yet: people are drawn flat at the distance their size gives.' : '';
-  const ht = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m above the floor (the floor put 8 cm below a person's ankles)` : `camera ${S.opt.camH.toFixed(2)} m above the floor (assumed; set when nobody's feet are in view)`;
+  const ht = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m above the floor (the floor put 8 cm below a person's ankles)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m above the plane found in the depth (at that scale)` : `camera ${S.opt.camH.toFixed(2)} m above the floor (assumed; set when nobody's feet are in view)`;
   return `No tag seen: ${fov}; ${ht}; plane ${c.plane}. ${sc}.${noDepth} A printed tag on the table makes all of this measured.`;
 }
 function hud() {
@@ -878,9 +902,9 @@ function calibShort() {
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
   const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
-    : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+    : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
-  const h = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
+  const h = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
   return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : 'remembered'} · plane ${S.plane.n ? 'from depth' : 'level, ASSUMED'} · ${fs}`;
 }
 export function setVisible(v) { if (v) { dirty = true; } }
