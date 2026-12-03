@@ -196,6 +196,56 @@ packed two per byte), then decoded on the host exactly as above. Scored the same
   same two outputs, same host decode. An integer FPGA pipeline will not match onnxruntime's QDQ arithmetic bit for
   bit; check it on the decoded detections with a tolerance.
 
+## No-attention graphs for place and route (3 Dec 2026, 15:47 ET): UNTRAINED weights, final graph
+
+Two graphs with the attention removed, for place and route now. **The weights are not trained for these graphs yet.**
+Retraining is running. **The trained files will have the identical graph; only weight values change.** This is checked
+by `scripts/vlm/onnx_same_graph.py` before any trained file is written; on a graph change we say so at once.
+
+| file | what | sha256 | bytes |
+|---|---|---|---|
+| `yoloe26n-ui-e2e-640-noattn-silu-UNTRAINED.onnx` | attention blocks replaced, SiLU kept (variant C) | `ec2306c8d6ddd2f802cba1c7766f7152f530c81ac58f75a8305695b7950f8948` | 9,913,492 |
+| `yoloe26n-ui-e2e-640-noattn-relu6-UNTRAINED.onnx` | the same, and every SiLU -> ReLU6, i.e. Clip(0, 6) (variant D) | `e0c1b80876de9c8b46a94d0b449f02c62a4aafac50d3c238cd70e85d47d4cea1` | 9,888,463 |
+
+**Interface, the same as `yoloe26n-ui-e2e-640.onnx`:**
+- Input `images` float32 [1, 3, 640, 640]: RGB, pixel / 255, letterboxed with grey 114.
+- Outputs `boxes` float32 [1, 4, 8400] (x1, y1, x2, y2 in 640-input pixels) and `scores` float32 [1, 2, 8400]
+  (sigmoid; button, trash can icon).
+- ONNX opset 17, static shapes. Same host decode (`decode_e2e.py`), no NMS.
+
+**What changed against the current graph (`yoloe26n-ui-e2e-640.onnx`, 364 nodes):**
+- **model.10:** the C2PSA attention block (2-head self-attention over the 20x20 map, plus FFN) is replaced by
+  C3k2(256, 256, n=1, c3k=True, e=0.5): 1x1 conv, split, a C3k of 3x3 conv bottlenecks on one half, 1x1 conv.
+- **model.22:** C3k2 with a PSA block (384 -> 256) is replaced by the same C3k2 skeleton without attention.
+- **Same width:** the same input and output channels as before (256 out), hidden width 128, stride 1.
+- **No MatMul, Softmax or Transpose remain.** Every op is Conv, an activation, Split, Concat, Add, MaxPool, Resize,
+  Reshape, Slice, Sub, plus the score Sigmoid and decode Mul at the end.
+- **Op counts:**
+  - SiLU file: 365 nodes (Conv 104; SiLU as Sigmoid + Mul, 98 each; Split 9, Add 18, Concat 24, MaxPool 3, Resize 2,
+    Reshape 6, Slice 2, Sub 1).
+  - ReLU6 file: 268 nodes (Conv 104; Clip 97; the same structural ops; 1 Sigmoid and 1 Mul in the head).
+- **Multiply-adds per frame at 640:** 2.632 G, all in Conv. The current graph is 2.688 G (2.626 G Conv + 0.061 G
+  MatMul), so this is 2.1% less. Per block, model.10 is 0.138 G and model.22 0.151 G.
+- **Parameters:** 2.55 M in the training model; model.10 grows from 249,728 to 346,112, and model.22 shrinks from
+  463,104 to 378,880.
+- **Every Conv has its own named weight and bias** (`model.<i>....conv.weight / .bias`, after BatchNorm folding). That
+  keeps the initializer list identical between untrained and trained files.
+
+**Which layers are untrained:**
+- **Initialisation:** from the fine-tuned model wherever names and shapes match. 635 of the 708 fine-tune tensors are
+  carried over; everything outside model.10 and model.22 is the fine-tune, bit for bit.
+- **model.10:** the cv1 conv and BN, and the cv2 BN, are carried (11 tensors). The cv2 conv changed shape (384 -> 256)
+  and is fresh. The whole inner C3k block (model.10.m.0.*) is fresh: 43 fresh tensors.
+- **model.22:** cv1 and cv2 (conv and BN) are carried (12 tensors). The inner C3k (model.22.m.0.*) is fresh: 42 fresh
+  tensors.
+- **ReLU6 file:** every weight is the SiLU-trained fine-tune or fresh, so the whole network is mismatched to its
+  activation until retrained. Untrained, it detects nothing (0/38).
+- **SiLU file:** untrained, it already finds 38/38 buttons and 16/16 dangerous controls on rb21 (precision 0.974). It
+  is weaker on the 56 validation pages (button P/R 0.83/0.74, against 0.91/0.96 for the fine-tune).
+
+**Accuracy numbers for the trained files will follow** (rb21 buttons and dangerous controls, precision, validation P/R),
+with the trained files under the same names minus `-UNTRAINED`.
+
 ## Tips for an agent doing the port
 
 1. Load the ONNX in onnxruntime first and reproduce `redbutton-A1-output0.npy` from the reference PNG before touching
