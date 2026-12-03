@@ -741,6 +741,9 @@ function placeView() {
   if (js.length) {                   // the first person: mid-hip, else the middle of the joints in view (a person at a desk)
     const m = mul(js.reduce(add), 1 / js.length);
     tgt = tr.j[11] && tr.j[12] ? mul(add(tr.j[11], tr.j[12]), 0.5) : m; tz = Math.min(1.5, Math.max(0.3, m[2] - 0.1));
+  } else {                           // nobody in view: the middle of the things within 4 m (a tabletop scene)
+    const near = S.objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 4);
+    if (near.length) { tgt = [median(near.map(p => p[0])), median(near.map(p => p[1])), 0]; tz = Math.max(0.05, median(near.map(p => p[2]))); }
   }
   const flat = unit([fwd[0], fwd[1], 0]), side = [-flat[1], flat[0], 0];
   const back = Math.min(2.9, Math.max(1.3, 0.8 * Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]) + 0.9));   // closer for a close person

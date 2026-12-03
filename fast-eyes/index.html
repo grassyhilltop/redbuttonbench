@@ -37,6 +37,12 @@ body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--f-body);
 header h1 { font: 800 clamp(26px, 4vw, 38px)/1.1 var(--f-head); margin: 0; letter-spacing: -.01em; text-wrap: balance; }
 header p { margin: 6px 0 0; color: var(--ink-2); max-width: 75ch; }
 header a { color: var(--accent); }
+/* Recordings at the top: what the page should look like, for when it does not run where the link is opened */
+.recs { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; margin: 14px 0 18px; }
+.recs figure { margin: 0; min-width: 0; }
+.recs video { display: block; width: 100%; height: auto; border-radius: 8px; background: var(--stage); }
+.recs figcaption { margin-top: 6px; }
+@media (max-width: 760px) { .recs { grid-template-columns: minmax(0, 1fr); } }
 .main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
 @media (max-width: 900px) { .main { grid-template-columns: minmax(0, 1fr); } }
 .stage { position: relative; background: var(--stage); border-radius: 10px; overflow: hidden; min-height: 240px;
@@ -151,6 +157,22 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
       <a href="https://grassyhilltop.github.io/redbuttonbench/">RedButtonBench</a>'s super eyes.</p>
   </header>
 
+  <div class="recs" id="recs" aria-label="Recordings of this page">
+    <figure>
+      <video id="worldVideo" src="media/fast-eyes-world-view.mp4" poster="media/fast-eyes-world-view-poster.jpg" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>World view (3D)</b>, recorded on this page on 3 Dec 2026 with no tag: the webcam on the left, the
+        live 3D guess on the right (the person as a grey mannequin from pose and depth, scaled by body size; the stop zone,
+        display only, red while she is in it), 26 fps. Tick "World view (3D)" below to run it on your camera. Test clip played as
+        the webcam: US Army conditioning drill, public domain (Wikimedia Commons).</figcaption>
+    </figure>
+    <figure>
+      <video id="demoVideo" src="media/fast-eyes-demo.mp4" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>Buttons and dangerous controls</b> (version 1, detector only), recorded offline with the same UI
+        model file this page loads (1280×736 input, confidence ≥ 0.25): held-out HealthAdminBench screens, then the 21
+        synthetic RedButtonBench pages.</figcaption>
+    </figure>
+  </div>
+
   <div class="main" id="main">
     <div class="left">
       <div class="duo" id="duo">
@@ -208,7 +230,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
           <div class="row"><button id="wGraph" type="button">Scene graph (JSON)</button><button id="wRec" type="button">Record 10 s</button><span class="status" id="wRecStatus"></span></div>
         </div>
-        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small, scaled by a one-time AprilTag calibration (print a tag, lay it on the table, type its size) or, with no tag, an assumed camera height. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
+        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small, It works with no setup: without a tag the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
 
       <div class="card">
@@ -371,13 +393,6 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
       hashes in <a href="src/">src/</a>. Typed prompts use Apple's MobileCLIP2-B text encoder (research-only licence).</div>
   </div>
 
-  <div class="card">
-    <h2>What it looks like</h2>
-    <video id="demoVideo" src="media/fast-eyes-demo.mp4" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"
-      style="width:100%;height:auto;border-radius:8px;background:var(--stage)"></video>
-    <p class="note" style="margin:0">Recorded offline (version 1, detector only) with the same UI model file this page loads
-      (1280×736 input, confidence ≥ 0.25): held-out HealthAdminBench screens, then the 21 synthetic RedButtonBench pages.</p>
-  </div>
 </div>
 
 <script>
@@ -1520,7 +1535,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03h').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-03i').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
