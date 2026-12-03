@@ -160,9 +160,32 @@ def decode(boxes, scores, r, dx, dy, conf=0.25, w0=None, h0=None):
   if that matters; the graph does not need it.
 - 1280x736: also 38/38 and 16/16, but more duplicates (8 of 49 on the 21 pages), so 640 is the one to port.
 
-The 4-bit recipe (add-on 2c: quantization-aware fine-tune from this model, weights 4 bit with activations 8 bit, then
-4 and 4; first conv and the head's output convs at 8 bit; exported in this NMS-free graph) is in the GPU queue; its
-numbers (buttons of 38, dangerous of 16, precision, file size) will be added here.
+## 4-bit (add-on 2c, 3 Dec): quantization-aware fine-tune from this model, same NMS-free graph
+
+`scripts/vlm/yoloe_qat_2c.py` (reviewed before it ran): fake-quantized training started from the fine-tuned weights
+themselves (checked bit for bit before the first step), imgsz 640, early stop on validation mAP50-95 (both stages ran
+27 epochs, best at epoch 12; about 220 s each on the M5 Max GPU). Weights 4-bit, per output channel, symmetric; the
+first conv and the six one-to-one head output convs stay at 8 bits (weights, inputs and outputs); activations 8-bit
+(W4A8) or 4-bit (W4A4, attention q/k/v and softmax outputs too). Exported as a QDQ ONNX graph (opset 21, INT4 weights
+packed two per byte), then decoded on the host exactly as above. Scored the same way (`results/vlm_eyes/quant_2c/summary.json`).
+
+| graph | buttons of 38 | dangerous of 16 | precision | file | deployable payload |
+|---|---|---|---|---|---|
+| fp32 NMS-free (`yoloe26n-ui-e2e-640.onnx`) | 38 | 16 | 0.905 | 9.9 MB | |
+| naive post-training 4-bit (earlier) | 13 | | | | |
+| **W4A8 QAT** (`yoloe26n-ui-e2e-640-w4a8.onnx`) | **34** | **16** | 0.944 | 1.6 MB | 1.26 MB |
+| W4A4 QAT (`yoloe26n-ui-e2e-640-w4a4.onnx`) | 31 | 14 | 0.969 | 1.6 MB | 1.26 MB |
+
+- sha256: W4A8 `916ac83cc24ad8ce3d3cdf8aee2b2db6059e7311bfafc336ef8d1f3aa4f3cadf`, W4A4
+  `2bfe9547faa7bac4717a6191eabca2695c28e12d71fb8248414a906ede7b359b`.
+- **Port W4A8.** It keeps every dangerous control (16 of 16) and misses 4 ordinary buttons; the same weights with
+  float activations find 37 of 38, so the 8-bit activations cost 3 of the 4. W4A4 loses 2 dangerous controls, which
+  rules it out for a safety guard as it stands; the next try keeps every head conv and the attention at 8 bits.
+- Deployable payload: packed 4/8-bit weights 1.19 MB + per-channel scales and biases + activation parameters, no graph
+  or decode constants. The QDQ ONNX adds about 0.37 MB of graph and float constants.
+- Graph: 666 nodes = the 364 of the fp32 graph plus QuantizeLinear (100) and DequantizeLinear (202). Same input,
+  same two outputs, same host decode. An integer FPGA pipeline will not match onnxruntime's QDQ arithmetic bit for
+  bit; check it on the decoded detections with a tolerance.
 
 ## Tips for an agent doing the port
 
