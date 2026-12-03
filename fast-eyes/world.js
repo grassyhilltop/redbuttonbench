@@ -269,8 +269,12 @@ function findTag(src, W, H) {
   S.tag.tries++;
   let img; try { img = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H); } catch (e) { return; }
   const ms = S.detector.detect(img);
-  const m = ms.find(x => x.id === 0) || ms[0];
+  // only tag #0 (the one on the "Print a tag" page): the 36h11 family has 587 ids, and textures in a room can pass for
+  // one of them (a real room gave a #191 on a toy); a tag smaller than 16 px a side is too small to measure anything
+  const m = ms.find(x => x.id === 0);
   if (!m) return;
+  const c = m.corners, sides = [0, 1, 2, 3].map(i => Math.hypot(c[i].x - c[(i + 1) % 4].x, c[i].y - c[(i + 1) % 4].y));
+  if (Math.min(...sides) < 16) return;
   S.tag.last = m.corners.map(c => [c.x, c.y]); S.tag.lastAt = now(); S.tag.id = m.id;
   S.tag.obs.push(S.tag.last);
   if (S.tag.obs.length >= 12 || (S.tag.obs.length >= 5 && now() - S.tag.since > 2500)) lockTag(W, H);
@@ -290,6 +294,12 @@ function lockTag(W, H) {
   // reprojection error of the averaged corners, in pixels
   const proj = ([X, Y]) => { const q = add(add(mul(p.r1, X), mul(p.r2, Y)), p.t); return [K.f * q[0] / q[2] + K.cx, K.f * q[1] / q[2] + K.cy]; };
   const rpe = Math.max(...P.map((X, i) => Math.hypot(proj(X)[0] - U[i][0], proj(X)[1] - U[i][1])));
+  // a lock must hold together: corners reproject within 4 px, the camera is above the plane and the tag not seen edge-on;
+  // otherwise the sightings are dropped and the search goes on (the assumptions stand in meanwhile)
+  const camH = -dot(p.r3, p.t), dist = norm(p.t), grazing = Math.acos(Math.min(1, Math.abs(dot(p.r3, unit(p.t))))) * 180 / Math.PI;
+  const bad = !(rpe < 4) ? `corners do not fit a square (${rpe.toFixed(0)} px)` : !(camH > 0.05) ? 'camera not above the tag plane'
+    : !(dist > 0.1 && dist < 20) ? `tag ${dist.toFixed(2)} m away` : !(grazing < 82) ? `tag seen edge-on (${grazing.toFixed(0)}° from the line of sight)` : '';
+  if (bad) { S.tag.obs = []; S.tag.rejected = (S.tag.rejected || 0) + 1; S.tag.why = bad; return; }
   S.K = K;
   const Rw = [p.r1, p.r2, p.r3], o = p.t;
   S.calib = { mode: 'tag', f: K.f, fMeasured: fOk, hfov: 2 * Math.atan(W / 2 / K.f) * 180 / Math.PI, Rw, o, side: s, n: obs.length,
@@ -838,7 +848,7 @@ export function stats() {
 export function calibText() {
   const c = S.calib, fit = S.fit;
   if (!S.loaded) return 'Loading…';
-  if (!c) return `Looking for an AprilTag 36h11 (tag side ${(S.opt.tagSide * 100).toFixed(1)} cm)… ${S.tag.obs.length} sightings so far.`;
+  if (!c) return `Looking for AprilTag 36h11 #0 (tag side ${(S.opt.tagSide * 100).toFixed(1)} cm)… ${S.tag.obs.length} sightings so far.${S.tag.rejected ? ` ${S.tag.rejected} lock(s) rejected (last: ${S.tag.why}).` : ''}`;
   const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
     : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'person' ? `depth scale from body size (eyes ${EYE_M * 1000} mm, shoulders ${SHOULDER_M * 100} cm apart: adult averages, assumed)`
