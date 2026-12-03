@@ -179,7 +179,7 @@ packed two per byte), then decoded on the host exactly as above. Scored the same
 
 - sha256: W4A8 `916ac83cc24ad8ce3d3cdf8aee2b2db6059e7311bfafc336ef8d1f3aa4f3cadf`, W4A4
   `2bfe9547faa7bac4717a6191eabca2695c28e12d71fb8248414a906ede7b359b`.
-- **Port the head-8 W4A4 graph (update, 3 Dec 04:30 ET).** It keeps every dangerous control (16 of 16) and misses 2
+- **Port the head-8 W4A4 graph (update, 3 Dec 04:20 ET).** It keeps every dangerous control (16 of 16) and misses 2
   ordinary buttons, better than W4A8 (34 of 38). The backbone and neck run at 4-bit weights and 4-bit activations;
   every head conv (25 of the 102 conv weight tensors, 6% of the weights) and the two attention blocks' matmul inputs
   stay at 8 bits. Activations: 68 tensors at 4 bits, 32 at 8. Same QDQ format, same input, same two outputs, same host
