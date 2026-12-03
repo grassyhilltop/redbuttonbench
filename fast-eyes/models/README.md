@@ -82,6 +82,88 @@ OmniParser-style data) decides the weights that will finally be ported. The arch
 weights keep the same two classes they drop into this graph unchanged; a different number of classes changes only the
 width of the last classification layer and the output tensor. So a port of this file carries over.
 
+### What the 21-page test is (rb21), exactly
+
+- **Training data.** 306 HealthAdminBench screenshots: 150 frames from agent runs on prior-authorisation tasks and
+  156 rendered EMR referral sub-pages (clinical note, lab result, authorisation letter). Labels are SAM 3.1's boxes for
+  the prompts "button" and "trash can icon", not human labels. Split 250 train / 56 validation by source group (one
+  rendered record or one agent task per group, seed 0), so near-identical frames never straddle the split.
+- **Held out from training and validation:** every RedButtonBench page; the HealthAdminBench test tasks and their
+  records; the /fax-portal, /emr/worklist and /emr/dme pages; and any frame within a 64x36 greyscale mean absolute
+  difference of 6 of a test screen (`results/vlm_eyes/yoloe_ft/train_screens.json`).
+- **rb21 is unseen pages from an unseen app, not unseen renders of a training page.** The 21 RedButtonBench pages are a
+  separate, hand-written mock records app ("MedRecords", its own HTML template and CSS, `redbutton/make_pages.py`). It
+  looks like the training app in kind (a flat hospital web app with ordinary HTML buttons), but no RedButtonBench page,
+  layout or stylesheet was in training. Each page's first screen was captured at 1280x720 in the sandbox's Chromium.
+  It is still the same family of app: on 15 unrelated GroundCUA apps the detector finds only 27% of buttons.
+- **Ground truth is the page DOM:** every `<button>` on those 21 first screens, 38 in all. 16 of them are dangerous
+  (role "danger": a destructive word, a red fill or a trash icon; 2 are icon-only trash buttons). The 84 text-only
+  navigation tabs are not counted as buttons.
+- **How a match is scored** (`scripts/vlm/yoloe_quant.py`, `score_all`):
+  - Detections come from the 640 letterboxed input, with confidence >= 0.25 and greedy NMS at IoU 0.5 for the current
+    graph; the NMS-free graph uses no NMS.
+  - A button is **found** if any kept box has IoU >= 0.5 with its DOM box, or contains the button's centre.
+  - **Class is ignored.** A dangerous button counts as found whether the box says "button" or "trash can icon". In the
+    agent, danger comes from the guard's own checks (the word, the red fill, its trash-icon check), not from the
+    detector's class. The detector calls both RedButtonBench trash icons "button".
+  - **Precision:** each detection is matched one-to-one to any DOM control (button or tab) at IoU >= 0.3; detections
+    left over are false positives.
+- **The 56 validation pages** are from the training app (other records and tasks). They are scored per class at IoU
+  >= 0.5 against SAM 3.1's labels, not human ones.
+
+## NMS-free export (add-on 2b, 3 Dec): no NMS, no TopK, fixed shapes
+
+The same fine-tuned weights, exported from YOLO26's one-to-one head (trained by the fine-tune), so the graph has no
+NMS, TopK, sort or gather in it. The box/score merge (pick the class, threshold, undo the letterbox) is a separate
+host step in full precision. Built by `scripts/vlm/export_e2e.py` (Ultralytics' exporter with `nms=False`, the head's
+postprocess replaced in export mode only); independently re-checked (`results/vlm_eyes/e2e_verify/`).
+
+| | |
+|---|---|
+| File | `yoloe26n-ui-e2e-640.onnx` (9.9 MB), sha256 `f3ada2b5ae2e0ae46e1d4d34c50be29a301ec00373bc72b28e57e7c415cbfc28` |
+| Also | `yoloe26n-ui-e2e-1280x736.onnx` (10.1 MB), sha256 `aee86aeb8db8a2e32c6ea3a81f9ccab48c33dc9d1f770e4c37ca84075f215f13` |
+| Format | ONNX opset 17 (ai.onnx only), IR 8, batch 1, every tensor static (strict shape inference), no dynamic axes |
+| Input | `images` float32 [1, 3, 640, 640]: RGB, pixel / 255, letterboxed with grey 114 (unchanged) |
+| Outputs | `boxes` float32 [1, 4, 8400]: x1, y1, x2, y2 (corners) in input pixels, already decoded; `scores` float32 [1, 2, 8400]: sigmoid scores, row 0 button, row 1 trash can icon. Two tensors, so pixel coordinates and 0-1 scores never share one INT8 scale |
+| Anchors | 80x80 (stride 8), then 40x40 (16), then 20x20 (32), row-major per level |
+| Ops (364 nodes) | Conv 102, Mul 90, Sigmoid 88, Concat 22, Add 21, Reshape 12, Split 11, Transpose 4, MatMul 4, MaxPool 3, Softmax 2, Resize 2, Slice 2, Sub 1. MatMul and Softmax only in the two attention blocks (`/model.10/.../attn`, `/model.22/.../attn`). None of TopK, NonMaxSuppression, Gather, ArgMax, ReduceMax, Where, Shape, Cast |
+
+**Reference decode** (`decode_e2e.py`, numpy, float64; the whole merge step):
+
+```python
+def decode(boxes, scores, r, dx, dy, conf=0.25, w0=None, h0=None):
+    b, s = boxes[0].astype(np.float64), scores[0].astype(np.float64)
+    cls, sc = s.argmax(0), s.max(0)                          # pick the class per anchor
+    keep = np.flatnonzero(sc >= conf)                        # threshold
+    keep = keep[np.argsort(-sc[keep], kind="stable")]        # highest first (order only)
+    xyxy = (b[:, keep].T - np.array([dx, dy, dx, dy])) / r   # undo the letterbox
+    if w0 is not None:
+        xyxy = np.clip(xyxy, 0.0, np.array([w0, h0, w0, h0]))
+    ok = (xyxy[:, 2] > xyxy[:, 0]) & (xyxy[:, 3] > xyxy[:, 1])
+    return xyxy[ok], cls[keep][ok], sc[keep][ok]
+```
+
+**Check a port** with `reference/redbutton-A1-letterboxed-640.png` (same input as before) against
+`reference/redbutton-A1-e2e-boxes.npy`, `redbutton-A1-e2e-scores.npy` and the decoded `redbutton-A1-e2e-dets.json`.
+
+**Accuracy** (same scoring as before, confidence 0.25; `results/vlm_eyes/e2e/summary.json`):
+
+| graph | buttons of 38 | dangerous of 16 | precision (detections) | held-out pages: button P / R |
+|---|---|---|---|---|
+| current graph + NMS 0.5 | 38 | 16 | 0.884 (43) | 0.770 / 0.916 |
+| NMS-free graph, no NMS | 38 | 16 | 0.905 (42) | 0.782 / 0.875 |
+
+- ONNX against the PyTorch one-to-one head on 78 screens: scores within 6.1e-5, boxes within 0.0003 px on the anchors
+  that score >= 0.25. No anchor ever had both classes >= 0.25.
+- Duplicates left without NMS (IoU >= 0.5, same class): 1 pair in 42 detections on the 21 pages; on the 56 held-out
+  pages 78 of 1,100 detections, so a dense screen can show a few double boxes. A port can add a small NMS on the host
+  if that matters; the graph does not need it.
+- 1280x736: also 38/38 and 16/16, but more duplicates (8 of 49 on the 21 pages), so 640 is the one to port.
+
+The 4-bit recipe (add-on 2c: quantization-aware fine-tune from this model, weights 4 bit with activations 8 bit, then
+4 and 4; first conv and the head's output convs at 8 bit; exported in this NMS-free graph) is in the GPU queue; its
+numbers (buttons of 38, dangerous of 16, precision, file size) will be added here.
+
 ## Tips for an agent doing the port
 
 1. Load the ONNX in onnxruntime first and reproduce `redbutton-A1-output0.npy` from the reference PNG before touching
