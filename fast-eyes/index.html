@@ -1520,8 +1520,9 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03c').then(async m => {
-        await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow },
+      world.loading = world.loading || import('./world.js?v=2026-12-03f').then(async m => {
+        await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
+                       camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
         return m;
       });

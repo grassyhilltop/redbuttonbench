@@ -27,7 +27,12 @@ const BONES = [[5, 7, 0.042], [7, 9, 0.036], [6, 8, 0.042], [8, 10, 0.036], [11,
   [12, 14, 0.058], [14, 16, 0.046], [5, 6, 0.045], [11, 12, 0.055]];
 const TORSO = [5, 6, 11, 12];
 const ASSUMED_HFOV = 65;           // degrees, used only when no tag gives the focal length
-const ASSUMED_SCENE_Z = 2.5;       // metres, used only when neither a tag nor a plane gives the scale
+const ASSUMED_SCENE_Z = 2.5;       // metres, used only when neither a tag, a person nor a plane gives the scale
+// Body size, for the scale without a tag: adult averages. Eyes (pupil to pupil) about 63 mm (Dodgson 2004, mean 63 mm);
+// shoulder points about 37 cm (ANSUR II biacromial breadth, about 39 cm men, 35 cm women). A turned head or body only
+// shrinks them in the image, so the nearer of the two distances is used; children come out too far away.
+const EYE_M = 0.063, SHOULDER_M = 0.37;
+const TAG_WAIT_MS = 1500;          // without a tag in this long, start with assumptions (the tag is still looked for)
 const POSE_MIN = 0.4, VIS_MIN = 0.35;
 const now = () => performance.now();
 
@@ -167,7 +172,7 @@ export async function frame(src, W, H, T, det) {
   if (S.detector && (!S.calib || (S.calib.mode !== 'tag' && S.frameN % 15 === 0))) {
     findTag(src, W, H); T.wTag = now() - t; rec('tag', T.wTag);
   }
-  if (!S.calib && now() - S.tag.since > 2500) assumeCalibration(W, H);
+  if (!S.calib && now() - S.tag.since > TAG_WAIT_MS) assumeCalibration(W, H);
   // 2. pose, every frame
   t = now();
   const ppl = await runPose(src, W, H, T);
@@ -195,8 +200,17 @@ export async function frame(src, W, H, T, det) {
 /* True when the next frame runs depth: the page then skips its detector on that frame and keeps the last boxes. */
 export function depthDue() { return !!(S.loaded && S.depth && S.disp && S.opt.depthEvery > 1 && (S.frameN + 1) % S.opt.depthEvery === 0); }
 
+/* A tag calibration's focal length is remembered in this browser for that camera (by its name and the frame's shape),
+   so a later visit without the tag starts from the measured field of view instead of the assumed one. Apple publishes no
+   field of view for the MacBook cameras, so there is no table to look it up in. */
+const camKey = (W, H) => { const l = api && api.camLabel ? api.camLabel() : ''; return l ? `fasteyes.world.hfov|${l}|${(W / H).toFixed(2)}` : ''; };
+function memGet(k) { try { return k ? JSON.parse(localStorage.getItem(k) || 'null') : null; } catch (e) { return null; } }
+function memSet(k, v) { try { if (k) localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage blocked */ } }
 function intrinsics(W, H, f) {
-  return { W, H, cx: W / 2, cy: H / 2, f: f || (W / 2) / Math.tan(ASSUMED_HFOV * Math.PI / 360), measured: !!f };
+  let hfov = ASSUMED_HFOV, src = 'assumed';
+  if (f) { hfov = 2 * Math.atan(W / 2 / f) * 180 / Math.PI; src = 'tag'; }
+  else { const r = memGet(camKey(W, H)); if (r && r.hfov > 30 && r.hfov < 120) { hfov = r.hfov; src = `remembered from a tag on ${r.at}`; } }
+  return { W, H, cx: W / 2, cy: H / 2, f: f || (W / 2) / Math.tan(hfov * Math.PI / 360), measured: !!f, hfov, src };
 }
 
 async function runPose(src, W, H, T) {
@@ -289,12 +303,14 @@ function lockTag(W, H) {
     if (u > 2 && v > 2 && u < W - 3 && v < H - 3) samples.push({ u, v, z: q[2] });
   }
   S.calib.samples = samples;
+  if (fOk) memSet(camKey(W, H), { hfov: +S.calib.hfov.toFixed(1), at: new Date().toISOString().slice(0, 10) });
   S.fit = null; resetView();
 }
 
 function assumeCalibration(W, H) {
   S.K = intrinsics(W, H, null);
-  S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: ASSUMED_HFOV, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
+  S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: S.K.hfov, fSrc: S.K.src, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
+  S.sizeK = null;
   setPlaneFrame([0, -1, 0]);           // level camera until the depth shows a plane
   S.calib.plane = 'level (assumed)';
   resetView();
@@ -337,7 +353,9 @@ function fitDepth(W, H, ppl) {
     if (inBox(u, v)) continue; const d = dispAt(u, v, W, H, 0); if (!(d > 0)) continue;
     const z = 1 / d; pts.push([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]);
   }
-  if (!S.plane.n && pts.length > 30) {
+  // the plane's tilt is searched for only while nobody is in view: once a person sets the scale the camera is taken as
+  // level (a plane fitted to depth with a guessed scale tilts by several degrees, which lifts or sinks a person far away)
+  if (!S.plane.n && !S.sizeK && pts.length > 30) {
     const pl = ransacPlane(pts);
     if (pl && pl.inliers > 0.35) { S.plane.normals.push(pl.n); S.plane.found++; }
     if (S.plane.normals.length >= 8) {
@@ -345,17 +363,37 @@ function fitDepth(W, H, ppl) {
       S.plane.n = n; setPlaneFrame(n); S.calib.plane = `found in the depth (${S.plane.found} of ${S.plane.normals.length} maps)`; resetView();
     }
   }
+  // first choice: body size. Each person's distance from the size of their eyes or shoulders, z = f * size / pixels,
+  // pins the depth map's scale at that person (z = k / d); smoothed over depth maps and held when nobody is in view
+  const ks = [];
+  for (const p of ppl) { const zs = sizeZ(p), d = personDisp(p, W, H); if (isFinite(zs) && d > 0) ks.push(zs * d); }
+  if (ks.length) { const kNow = median(ks); S.sizeK = S.sizeK ? Math.exp(0.75 * Math.log(S.sizeK) + 0.25 * Math.log(kNow)) : kNow; }
   const n = S.calib.nrm;
-  let k = NaN, how = '';
-  if (S.plane.n && pts.length > 30) {
-    const offs = pts.map(p => -dot(n, p)).filter(x => x > 0), hRel = median(offs);
-    if (hRel > 0) { k = S.opt.camH / hRel; how = 'plane'; }
+  let k = NaN, how = '', hRel = NaN;
+  if (S.plane.n && pts.length > 30) hRel = median(pts.map(p => -dot(n, p)).filter(x => x > 0));
+  if (S.sizeK) {                     // the floor then comes from a person's feet (in lift), else the assumed height
+    k = S.sizeK; how = 'person';
+    if (S.plane.n) { S.plane.n = null; S.plane.normals = []; setPlaneFrame([0, -1, 0]); if (S.calib.hEst) S.calib.o = mul(S.calib.nrm, -S.calib.hEst); S.calib.plane = 'level (assumed)'; resetView(); }
   }
+  else if (hRel > 0) { k = S.opt.camH / hRel; how = 'plane'; }
   if (!isFinite(k)) {                // scene median depth assumed
     const ds = []; for (let v = H * 0.3; v < H * 0.7; v += H / 20) for (let u = W * 0.3; u < W * 0.7; u += W / 20) { const d = dispAt(u, v, W, H, 0); if (d > 0) ds.push(1 / d); }
     const m = median(ds); if (m > 0) { k = ASSUMED_SCENE_Z / m; how = 'scene'; }
   }
   if (isFinite(k)) S.fit = { a: 1 / k, b: 0, n: pts.length, err: NaN, terms: 1, how, stale: false };
+}
+/* A person's distance from their size in the image (NaN when neither the eyes nor the shoulders are clear enough). */
+function sizeZ(p) {
+  const kp = p.kp, f = S.K.f, vis = j => kp[3 * j + 2] > 0.5, px = (a, b) => Math.hypot(kp[3 * a] - kp[3 * b], kp[3 * a + 1] - kp[3 * b + 1]);
+  const zs = [];
+  if (vis(1) && vis(2) && px(1, 2) > 8) zs.push(f * EYE_M / px(1, 2));
+  if (vis(5) && vis(6) && px(5, 6) > 24) zs.push(f * SHOULDER_M / px(5, 6));
+  return zs.length ? Math.min(...zs) : NaN;
+}
+function personDisp(p, W, H) {       // the depth map at the joints whose size was measured (eyes, nose, shoulders)
+  const kp = p.kp, ds = [];
+  for (const j of [0, 1, 2, 5, 6]) if (kp[3 * j + 2] > 0.5) { const d = dispAt(kp[3 * j], kp[3 * j + 1], W, H); if (d > 0) ds.push(d); }
+  return median(ds);
 }
 function ransacPlane(P) {
   let best = null; const zs = median(P.map(p => p[2])), tol = 0.04 * zs;
@@ -386,22 +424,33 @@ class OneEuro {                      // Casiez et al. 2012; t in seconds
 
 function lift(ppl, W, H) {
   const tS = now() / 1000;
-  if (!S.calib || !S.calib.Rw || !S.fit) { for (const p of ppl) p.track = null; return; }
-  const K = S.K;
+  if (!S.calib || !S.calib.Rw) { for (const p of ppl) p.track = null; return; }
+  const K = S.K, flat = !S.fit;      // no depth scale yet (or no depth model): each person flat at the distance their size gives
+  S.flat = flat;
   for (const p of ppl) {
-    const kp = p.kp, z = new Float32Array(17).fill(NaN);
-    for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) z[j] = zFromDisp(dispAt(kp[3 * j], kp[3 * j + 1], W, H));
+    const kp = p.kp, z = new Float32Array(17).fill(NaN), zs = flat ? sizeZ(p) : NaN;
+    for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) z[j] = flat ? zs : zFromDisp(dispAt(kp[3 * j], kp[3 * j + 1], W, H));
     let zp = median(TORSO.map(j => z[j]).filter(v => isFinite(v)));
     if (!isFinite(zp)) zp = median([...z].filter(v => isFinite(v)));
     p.z = zp;
-    if (!isFinite(zp)) { p.w = null; continue; }
-    p.w = [];
+    if (!isFinite(zp)) { p.q = null; continue; }
+    p.q = [];                        // camera-frame joints
     for (let j = 0; j < 17; j++) {
-      if (!(kp[3 * j + 2] > VIS_MIN)) { p.w.push(null); continue; }
+      if (!(kp[3 * j + 2] > VIS_MIN)) { p.q.push(null); continue; }
       const zj = Math.min(zp + 0.45, Math.max(zp - 0.45, isFinite(z[j]) ? z[j] : zp));
-      p.w.push(toWorld([zj * (kp[3 * j] - K.cx) / K.f, zj * (kp[3 * j + 1] - K.cy) / K.f, zj]));
+      p.q.push([zj * (kp[3 * j] - K.cx) / K.f, zj * (kp[3 * j + 1] - K.cy) / K.f, zj]);
     }
   }
+  // no tag: when someone's feet are in view, the floor is 8 cm below their ankles (that sets the camera's height above it)
+  if (S.calib.mode !== 'tag') {
+    const hs = [];
+    for (const p of ppl) if (p.q) for (const j of [15, 16]) if (p.q[j] && p.kp[3 * j + 2] > 0.5) hs.push(0.08 - dot(S.calib.nrm, p.q[j]));
+    if (hs.length) {
+      const h = median(hs);
+      if (h > 0.1 && h < 4) { const c = S.calib; c.hEst = c.hEst ? 0.85 * c.hEst + 0.15 * h : h; c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'feet'; zoneDirty = true; }
+    }
+  }
+  for (const p of ppl) p.w = p.q ? p.q.map(q => q && toWorld(q)) : null;
   // match to tracks (box IoU), then smooth each joint
   const used = new Set();
   for (const p of ppl) {
@@ -420,6 +469,10 @@ function lift(ppl, W, H) {
 /* ---------- things: masks to boxes, tracking, static memory ---------- */
 // Person-like classes are drawn as mannequins from the pose model, not as boxes.
 const PERSONISH = new Set(['person', 'man', 'woman', 'boy', 'girl', 'child', 'baby', 'people', 'human', 'lady', 'gentleman', 'kid']);
+// Things a person wears (or is) are not drawn as boxes when they sit inside a person's box: they would bury the mannequin.
+const WORN = new Set(['shirt', 't-shirt', 'jersey', 'sweater', 'jacket', 'coat', 'hoodie', 'vest', 'dress', 'skirt', 'pants', 'jeans', 'shorts',
+  'trousers', 'shoe', 'shoes', 'sneaker', 'boot', 'sock', 'hat', 'cap', 'helmet', 'hair', 'beard', 'face', 'head', 'hand', 'arm', 'leg', 'glasses',
+  'sunglasses', 'eyeglasses', 'glove', 'tie', 'scarf', 'belt', 'watch', 'necklace', 'earring', 'uniform', 'clothing', 'clothes', 'outfit']);
 const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 60;
 const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
 
@@ -429,6 +482,8 @@ function liftObjects(det, W, H) {
   for (const d of det.dets) {
     const name = String(det.names[d.c] ?? d.c);
     if (PERSONISH.has(name.toLowerCase())) continue;
+    const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
+    if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) continue;
     const pts = [];                                    // world points of the mask, sampled on an 8 x 8 grid in its box
     for (let gy = 1; gy < 9; gy++) for (let gx = 1; gx < 9; gx++) {
       const u = d.x1 + (d.x2 - d.x1) * gx / 9, v = d.y1 + (d.y2 - d.y1) * gy / 9;
@@ -648,11 +703,16 @@ function placeView() {
   // look at the first person (else where the optical axis meets the plane, else 3 m ahead) from behind the real
   // camera, raised and a little to one side, so the depth of the scene shows (a driver display's chase view)
   let tgt = fwd[2] < -0.05 ? add(camW, mul(fwd, Math.min(6, -camW[2] / fwd[2]))) : add(camW, mul(fwd, 3));
-  const tr = S.tracks[0];
-  if (tr && tr.j[11] && tr.j[12]) tgt = mul(add(tr.j[11], tr.j[12]), 0.5);
+  const tr = S.tracks[0], js = tr ? tr.j.filter(Boolean) : [];
+  let tz = 0.7;
+  if (js.length) {                   // the first person: mid-hip, else the middle of the joints in view (a person at a desk)
+    const m = mul(js.reduce(add), 1 / js.length);
+    tgt = tr.j[11] && tr.j[12] ? mul(add(tr.j[11], tr.j[12]), 0.5) : m; tz = Math.min(1.5, Math.max(0.3, m[2] - 0.1));
+  }
   const flat = unit([fwd[0], fwd[1], 0]), side = [-flat[1], flat[0], 0];
-  const eye = add(add(add([tgt[0], tgt[1], 0], mul(flat, -2.9)), mul(side, -1.5)), [0, 0, 1.8]);
-  cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], 0.7])); controls.update();
+  const back = Math.min(2.9, Math.max(1.3, 0.8 * Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]) + 0.9));   // closer for a close person
+  const eye = add(add(add([tgt[0], tgt[1], 0], mul(flat, -back)), mul(side, -0.52 * back)), [0, 0, tz + 0.38 * back]);
+  cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], tz])); controls.update();
   // grid centred under the scene; tag square; camera frustum
   grid.position.copy(W3([Math.round(tgt[0]), Math.round(tgt[1]), 0]));
   if (c.mode === 'tag') { tagMesh.visible = true; tagMesh.scale.set(c.side, c.side, 1); tagMesh.position.set(0, 0.002, 0); } else tagMesh.visible = false;
@@ -781,9 +841,13 @@ export function calibText() {
   if (!c) return `Looking for an AprilTag 36h11 (tag side ${(S.opt.tagSide * 100).toFixed(1)} cm)… ${S.tag.obs.length} sightings so far.`;
   const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
     : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
-    : fit.how === 'plane' ? `depth scale from the assumed height above that plane` : `depth scale from an assumed scene depth of ${ASSUMED_SCENE_Z} m (no plane found)`;
+    : fit.how === 'person' ? `depth scale from body size (eyes ${EYE_M * 1000} mm, shoulders ${SHOULDER_M * 100} cm apart: adult averages, assumed)`
+    : fit.how === 'plane' ? `depth scale from the assumed height above that plane` : `depth scale from an assumed scene depth of ${ASSUMED_SCENE_Z} m (no plane found, nobody in view yet)`;
   if (c.mode === 'tag') return `Tag 36h11 #${c.id}, side ${(c.side * 100).toFixed(1)} cm, seen in ${c.n} frames: focal ${c.f.toFixed(0)} px (HFOV ${c.hfov.toFixed(1)}°) ${c.fMeasured ? 'from the tag' : `assumed (the tag is too square-on to measure it; tilt ${c.tilt.toFixed(0)}°)`}; camera ${c.camHeight.toFixed(2)} m above the tag plane, ${c.dist.toFixed(2)} m from the tag; corner reprojection ≤ ${c.rpe.toFixed(1)} px. ${sc}.`;
-  return `No tag seen: camera height ${S.opt.camH.toFixed(2)} m above the plane (assumed), HFOV ${ASSUMED_HFOV}° (assumed); plane ${c.plane}. ${sc}.`;
+  const fov = c.fSrc === 'assumed' ? `HFOV ${c.hfov}° (assumed: Apple publishes no field of view for its cameras; a tag calibration is remembered for this camera)` : `HFOV ${c.hfov}° (${c.fSrc})`;
+  const noDepth = S.flat ? ' No depth map yet: people are drawn flat at the distance their size gives.' : '';
+  const ht = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m above the floor (the floor put 8 cm below a person's ankles)` : `camera ${S.opt.camH.toFixed(2)} m above the floor (assumed; set when nobody's feet are in view)`;
+  return `No tag seen: ${fov}; ${ht}; plane ${c.plane}. ${sc}.${noDepth} A printed tag on the table makes all of this measured.`;
 }
 function hud() {
   const s = stats(), every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
@@ -803,8 +867,10 @@ function calibShort() {
   const c = S.calib, fit = S.fit;
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
-  const fs = !fit ? 'depth: waiting' : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px` : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+  const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
+    : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
-  return `no tag · camera ${S.opt.camH.toFixed(2)} m up ASSUMED · HFOV ${ASSUMED_HFOV}° ASSUMED · plane ${S.plane.n ? 'from depth' : 'level, ASSUMED'} · ${fs}`;
+  const h = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
+  return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : 'remembered'} · plane ${S.plane.n ? 'from depth' : 'level, ASSUMED'} · ${fs}`;
 }
 export function setVisible(v) { if (v) { dirty = true; } }
