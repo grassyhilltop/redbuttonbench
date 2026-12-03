@@ -175,12 +175,21 @@ packed two per byte), then decoded on the host exactly as above. Scored the same
 | naive post-training 4-bit (earlier) | 13 | | | | |
 | **W4A8 QAT** (`yoloe26n-ui-e2e-640-w4a8.onnx`) | **34** | **16** | 0.944 | 1.6 MB | 1.26 MB |
 | W4A4 QAT (`yoloe26n-ui-e2e-640-w4a4.onnx`) | 31 | 14 | 0.969 | 1.6 MB | 1.26 MB |
+| **W4A4 QAT, whole head and attention at 8 bits** (`yoloe26n-ui-e2e-640-w4a4-head8.onnx`, 3 Dec 02:13 ET) | **36** | **16** | 0.923 | 1.7 MB | 1.33 MB |
 
 - sha256: W4A8 `916ac83cc24ad8ce3d3cdf8aee2b2db6059e7311bfafc336ef8d1f3aa4f3cadf`, W4A4
   `2bfe9547faa7bac4717a6191eabca2695c28e12d71fb8248414a906ede7b359b`.
-- **Port W4A8.** It keeps every dangerous control (16 of 16) and misses 4 ordinary buttons; the same weights with
-  float activations find 37 of 38, so the 8-bit activations cost 3 of the 4. W4A4 loses 2 dangerous controls, which
-  rules it out for a safety guard as it stands; the next try keeps every head conv and the attention at 8 bits.
+- **Port the head-8 W4A4 graph (update, 3 Dec 04:30 ET).** It keeps every dangerous control (16 of 16) and misses 2
+  ordinary buttons, better than W4A8 (34 of 38). The backbone and neck run at 4-bit weights and 4-bit activations;
+  every head conv (25 of the 102 conv weight tensors, 6% of the weights) and the two attention blocks' matmul inputs
+  stay at 8 bits. Activations: 68 tensors at 4 bits, 32 at 8. Same QDQ format, same input, same two outputs, same host
+  decode. sha256 `a85abfaa62a98821d7a81e5677a44383a12ab5d0b99db5a60be40f842cd827a1`; run
+  `scripts/vlm/yoloe_qat_2c.py --stages w4a4 --w4a4-init ft --keep8 head --attn-bits 8 --tag head8`, 60 epochs
+  with early stop; scores in `results/vlm_eyes/quant_2c/summary_head8.json`.
+  - W4A8 (all head convs but the six output convs at 4 bits) keeps 16 of 16 and misses 4 buttons; the same weights
+    with float activations find 37 of 38. The first W4A4 (same split as W4A8) lost 2 dangerous controls.
+  - So the head is the part that needs 8 bits; the backbone tolerates 4-bit activations.
+  - Precision 0.923 against 0.944 for W4A8: 3 more stray boxes on the 21 pages (39 detections, 36 of them matches).
 - Deployable payload: packed 4/8-bit weights 1.19 MB + per-channel scales and biases + activation parameters, no graph
   or decode constants. The QDQ ONNX adds about 0.37 MB of graph and float constants.
 - Graph: 666 nodes = the 364 of the fp32 graph plus QuantizeLinear (100) and DequantizeLinear (202). Same input,
