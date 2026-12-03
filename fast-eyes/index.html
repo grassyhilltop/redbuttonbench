@@ -40,6 +40,7 @@ header a { color: var(--accent); }
 /* Recordings at the top: what the page should look like, for when it does not run where the link is opened */
 .recs { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; margin: 14px 0 18px; }
 .recs figure { margin: 0; min-width: 0; }
+.recs-col { display: grid; gap: 12px; min-width: 0; align-content: start; }
 .recs video { display: block; width: 100%; height: auto; border-radius: 8px; background: var(--stage); }
 .recs figcaption { margin-top: 6px; }
 @media (max-width: 760px) { .recs { grid-template-columns: minmax(0, 1fr); } }
@@ -143,7 +144,9 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 @media (max-width: 900px) { .main.world-on .duo { grid-template-columns: minmax(0, 1fr); } #duo { order: 0; } }
 </style>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/" } }</script>
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+  "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+  "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.7/src/URDFLoader.js" } }</script>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script src="ocr.js?v=2026-12-02d"></script>
 </head>
@@ -158,6 +161,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
   </header>
 
   <div class="recs" id="recs" aria-label="Recordings of this page">
+    <div class="recs-col">
     <figure>
       <video id="worldVideo" src="media/fast-eyes-world-view.mp4" poster="media/fast-eyes-world-view-poster.jpg" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b>World view (3D)</b>, recorded on this page on 3 Dec 2026 with no tag: the webcam on the left, the
@@ -165,6 +169,13 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
         display only, red while she is in it), 26 fps. Tick "World view (3D)" below to run it on your camera. Test clip played as
         the webcam: US Army conditioning drill, public domain (Wikimedia Commons).</figcaption>
     </figure>
+    <figure>
+      <video id="armVideo" src="media/fast-eyes-world-view-arm.mp4" poster="media/fast-eyes-world-view-arm-poster.jpg" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>With the robot arm</b> (stage 3, 3 Dec 2026): the SO-101 drawn from its URDF, placed by the AprilTag
+        on the floor (the green square), simulated angles, then angles from a local feed; the dashed amber line on the video is
+        where the 3D view puts the arm. 15 fps here because a training job shared the GPU. Same test clip.</figcaption>
+    </figure>
+    </div>
     <figure>
       <video id="demoVideo" src="media/fast-eyes-demo.mp4" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b>Buttons and dangerous controls</b> (version 1, detector only), recorded offline with the same UI
@@ -229,6 +240,17 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
           <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
           <div class="row"><button id="wGraph" type="button">Scene graph (JSON)</button><button id="wRec" type="button">Record 10 s</button><span class="status" id="wRecStatus"></span></div>
+          <div class="check"><input id="armOn" type="checkbox"><label for="armOn">Robot arm (SO-101) in the 3D view</label></div>
+          <div id="armOpts" hidden style="display:grid;gap:8px">
+            <div class="row" style="justify-content:space-between"><label for="armBase" class="note">Arm base x, y (m) from the tag centre (x along its top edge, y towards its top) and the way it faces, ° from x; empty: 0, 0.25, −90 (25 cm beyond the tag's top edge, facing the tag)</label><input id="armBase" type="text" placeholder="0, 0.25, -90" style="width:150px"></div>
+            <div class="row"><button id="armView" type="button">View the arm</button></div>
+            <div class="row" style="justify-content:space-between"><label for="armSrc" class="note">Joint angles</label>
+              <select id="armSrc" style="width:auto"><option value="sim" selected>Simulated</option><option value="usb">USB, read only (Web Serial)</option><option value="feed">Local feed (WebSocket)</option></select></div>
+            <div class="row" id="armUsbRow" hidden><button id="armConnect" type="button">Connect the arm (USB)…</button><label class="note" for="armCal">LeRobot calibration (.json, optional)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"></div>
+            <div class="row" id="armFeedRow" hidden style="justify-content:space-between"><label for="armWs" class="note">Feed URL</label><input id="armWs" type="text" value="ws://127.0.0.1:8765" style="width:200px"></div>
+            <div class="status" id="armStatus" aria-live="polite"></div>
+            <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, 0.8 m ahead of the camera, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6) and sends nothing but READ requests: no torque, no motion. If another program has the arm's port open, the browser cannot open it: use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
+          </div>
         </div>
         <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small, It works with no setup: without a tag the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
@@ -1293,6 +1315,7 @@ async function report() {
     lines.push(`World view: pose ${fmt(s.pose)} ms (inference ${fmt(s.poseInf)}) on ${ep2name(s.ep)}; depth ${fmt(s.depth)} ms (inference ${fmt(s.depthInf)}) at ${s.depthSize.join('x')} on ${s.depthEp === '-' ? 'none' : ep2name(s.depthEp)}, every ${s.depthEvery} frame(s), ${fmt(s.depthRate)} per s; masks (detector) ${fmt(s.masks)} ms; lift ${fmt(s.lift, 2)} ms; 3D render ${fmt(s.render, 2)} ms (CPU side); ${s.people} people`);
     lines.push(`World calibration: ${world.mod.calibText()}`);
     lines.push(`World things: ${s.objects} tracked (${s.staticN} static), ${fmt(s.objMs, 2)} ms per frame; stop zone (display only) ${s.zoneAlert ? 'ALERT' : 'clear'}, ${s.zoneAlerts} alert(s) so far; scene graph ${s.graphKB} kB`);
+    if (arm.mod && $('armOn').checked) lines.push(`World arm: ${arm.mod.statusText()}`);
   }
   lines.push('');
   lines.push(`${pad('Stage (ms)', 52)}${padl('frame', 9)}${padl('median', 9)}${padl('p99', 9)}${padl('worst', 9)}`);
@@ -1535,7 +1558,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03i').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-03k').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -1562,6 +1585,47 @@ $('wRec').addEventListener('click', () => {
 });
 $('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration(); });
 $('wView').addEventListener('click', () => { if (world.mod) world.mod.resetView(); });
+
+/* Stage 3: the SO-101 arm (arm.js, loaded on first use). Display only; USB is read only. */
+const arm = { mod: null, loading: null, timer: 0 };
+function armBaseOpt() {
+  const v = $('armBase').value.trim(); if (!v) return null;
+  const p = v.split(/[ ,]+/).map(Number);
+  return p.length === 3 && p.every(isFinite) ? p : null;
+}
+function armSrcUi() { const s = $('armSrc').value; $('armUsbRow').hidden = s !== 'usb'; $('armFeedRow').hidden = s !== 'feed'; }
+async function setArmOn(on) {
+  $('armOpts').hidden = !on; clearInterval(arm.timer);
+  if (!on) { if (arm.mod) { arm.mod.setVisible(false); arm.mod.stop(); $('armSrc').value = 'sim'; armSrcUi(); } if (world.mod) world.mod.setArm(null); return; }
+  if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
+  try {
+    if (!arm.mod) {
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-03b').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.mod = await arm.loading;
+    }
+    arm.mod.setBase(armBaseOpt()); arm.mod.setVisible(true); world.mod.setArm(arm.mod); armSrcUi();
+    arm.timer = setInterval(() => { if (arm.mod) $('armStatus').textContent = arm.mod.statusText(); }, 500);
+  } catch (e) { arm.loading = null; $('armStatus').textContent = `The arm could not load: ${e.message || e}`; $('armOn').checked = false; }
+}
+$('armOn').addEventListener('change', e => setArmOn(e.target.checked));
+$('armView').addEventListener('click', () => { if (world.mod) world.mod.viewArm(); });
+$('armBase').addEventListener('change', () => { if (arm.mod) arm.mod.setBase(armBaseOpt()); });
+$('armSrc').addEventListener('change', async () => {
+  armSrcUi(); if (!arm.mod) return;
+  const s = $('armSrc').value;
+  try { if (s === 'sim') await arm.mod.setSource('sim'); else if (s === 'feed') await arm.mod.setSource('feed', $('armWs').value.trim()); else $('armStatus').textContent = 'Click "Connect the arm (USB)" and choose the arm\'s serial port.'; }
+  catch (e) { $('armStatus').textContent = e.message || String(e); }
+});
+$('armWs').addEventListener('change', () => { if (arm.mod && $('armSrc').value === 'feed') arm.mod.setSource('feed', $('armWs').value.trim()); });
+$('armConnect').addEventListener('click', async () => {
+  if (!arm.mod) return;
+  try { await arm.mod.setSource('usb'); }
+  catch (e) { $('armStatus').textContent = `USB: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`; $('armSrc').value = 'sim'; armSrcUi(); arm.mod.setSource('sim'); }
+});
+$('armCal').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f || !arm.mod) return;
+  try { arm.mod.setCalibration(await f.text(), f.name); } catch (err) { $('armStatus').textContent = `That calibration file was not understood: ${err.message || err}`; }
+});
 
 $('btnCam').addEventListener('click', () => startStream('cam'));
 $('btnScreen').addEventListener('click', () => startStream('screen'));

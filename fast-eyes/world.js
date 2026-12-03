@@ -631,6 +631,7 @@ function buildGraph() {
     stop_zone: { display_only: true, source: 'stop-zone v2 default form (image rectangle + height band); not calibrated to the real guard',
                  rect: S.opt.zone, band_m: S.opt.band, alert: S.zone.alert, inside: S.zone.hits },
     people, objects,
+    ...(S.arm ? { arm: S.arm.graph(KP) } : {}),
   };
 }
 
@@ -676,6 +677,7 @@ export function draw2d(ctx, k = 1) {
   }
   const c = S.calib && S.calib.mode === 'tag' ? S.calib.corners : (S.tag.last && now() - S.tag.lastAt < 500 ? S.tag.last : null);
   if (c) { ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2 * k; ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath(); ctx.stroke(); }
+  if (S.arm) S.arm.draw2d(ctx, k, project);       // where the 3D view puts the arm, on the video
   // tracked things: id and state at the top of their last box
   ctx.font = `600 ${11 * k}px ui-monospace, Menlo, monospace`;
   for (const tr of S.objs) {
@@ -729,6 +731,22 @@ function setupScene() {
   cam3.position.set(0, 2.2, 4.5); controls.target.set(0, 0.8, 0);
   running3 = true; raf = requestAnimationFrame(loop3);
 }
+/* Stage 3: the arm module (arm.js) draws into this scene and reads the calibration and the people. */
+export function armHost() {
+  return { scene, W3, calib: () => S.calib, tracks: () => S.tracks, markDirty: () => { dirty = true; } };
+}
+function project(w) {               // world point -> pixel of the analysed frame (null behind the camera)
+  if (!S.calib || !S.calib.Rw || !S.K) return null;
+  const q = toCam(w); if (!(q[2] > 0.05)) return null;
+  return [S.K.f * q[0] / q[2] + S.K.cx, S.K.f * q[1] / q[2] + S.K.cy];
+}
+export function viewArm() {          // the 3D camera close to the arm, from the real camera's side
+  const ab = S.arm && S.arm.baseWorld(); if (!ab || !S.calib || !S.calib.Rw) return;
+  const camW = toWorld([0, 0, 0]), d = unit([camW[0] - ab[0], camW[1] - ab[1], 0]), side = [-d[1], d[0], 0];
+  const eye = add(add([ab[0], ab[1], 0.45], mul(d, 0.75)), mul(side, 0.35));
+  userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3([ab[0], ab[1], 0.18])); controls.update(); dirty = true;
+}
+export function setArm(m) { S.arm = m; dirty = true; zoneDirty = true; if (!userMovedView) placeView(); }
 export function resetView() { userMovedView = false; zoneDirty = true; placeView(); dirty = true; }
 function placeView() {
   if (!S.calib || !S.calib.Rw) return;
@@ -745,8 +763,11 @@ function placeView() {
     const near = S.objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 4);
     if (near.length) { tgt = [median(near.map(p => p[0])), median(near.map(p => p[1])), 0]; tz = Math.max(0.05, median(near.map(p => p[2]))); }
   }
+  const ab = S.arm && S.arm.baseWorld();     // with the arm on: between the person and the arm (or the arm alone)
+  if (ab) { if (js.length) { tgt = [(tgt[0] + ab[0]) / 2, (tgt[1] + ab[1]) / 2, 0]; tz = Math.min(tz, 0.6); } else { tgt = [ab[0], ab[1], 0]; tz = 0.2; } }
   const flat = unit([fwd[0], fwd[1], 0]), side = [-flat[1], flat[0], 0];
-  const back = Math.min(2.9, Math.max(1.3, 0.8 * Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]) + 0.9));   // closer for a close person
+  const spread = ab && js.length ? Math.hypot(ab[0] - tgt[0], ab[1] - tgt[1]) : 0;
+  const back = ab && !js.length ? 0.9 : ab ? Math.min(3.2, 1.2 + 1.6 * spread) : Math.min(2.9, Math.max(1.3, 0.8 * Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]) + 0.9));   // closer for a close person
   const eye = add(add(add([tgt[0], tgt[1], 0], mul(flat, -back)), mul(side, -0.52 * back)), [0, 0, tz + 0.38 * back]);
   cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], tz])); controls.update();
   // grid centred under the scene; tag square; camera frustum
@@ -851,6 +872,7 @@ function loop3() {
   for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
   if (zoneDirty) buildZone();
   drawObjects();
+  if (S.arm) S.arm.tick(now() / 1000);
   if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
   controls.update();
   renderer.render(scene, cam3);
@@ -896,6 +918,7 @@ function hud() {
     `lift   ${f1(s.lift)} ms · 3D render ${f1(s.render)} ms (CPU side)`,
     `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB`,
     `zone   ${S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
+    ...(S.arm ? [S.arm.hudLine(KP)] : []),
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
   if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
