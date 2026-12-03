@@ -1,0 +1,568 @@
+/* Fast Eyes world view, stage 1: people in 3D.
+   The webcam stays on the left; on the right, a live 3D guess of the scene in the style of a car's driver display:
+   each person as a grey capsule mannequin on a floor or table grid. Fast beats pretty.
+
+   Per frame: YOLO26n-pose (17 joints, several people) on every frame, Depth Anything V2 Small (relative depth) every
+   Nth frame, both on WebGPU through the page's ONNX Runtime and GPU queue. Depth becomes metric with a one-time
+   calibration: an AprilTag 36h11 lying on the table gives the camera's focal length and pose, the table plane and the
+   scale; each depth map is then fitted to the known depth of table pixels around the tag. With no tag in view the page
+   says so and assumes a camera height above a plane it finds in the depth (or a level camera).
+   Each joint is lifted along its pixel's ray to that depth, smoothed with a one-euro filter and drawn with three.js.
+
+   A visualisation only: the safety guard is the tested deterministic code and does not read anything from here. */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+export const WORLD_MODELS = {
+  pose: { name: 'YOLO26n-pose, 640×384', files: ['models/yolo26n-pose-640x384.onnx'], bytes: 12018579, w: 640, h: 384 },
+  depth: { name: 'Depth Anything V2 Small (fp16)', bytes: 49642442,
+           files: ['models/depth-anything-v2-small-fp16.onnx.partaa', 'models/depth-anything-v2-small-fp16.onnx.partab'] },
+};
+const ARUCO = ['cv.js', 'aruco.js', 'dictionaries/apriltag_36h11.js'].map(f => `https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/src/${f}`);
+export const DEPTH_SIZES = { s: [364, 210], m: [476, 266], l: [644, 364] };     // width, height: multiples of 14
+const KP = ['nose', 'left eye', 'right eye', 'left ear', 'right ear', 'left shoulder', 'right shoulder', 'left elbow',
+  'right elbow', 'left wrist', 'right wrist', 'left hip', 'right hip', 'left knee', 'right knee', 'left ankle', 'right ankle'];
+// limbs: joint a, joint b, radius (m)
+const BONES = [[5, 7, 0.042], [7, 9, 0.036], [6, 8, 0.042], [8, 10, 0.036], [11, 13, 0.058], [13, 15, 0.046],
+  [12, 14, 0.058], [14, 16, 0.046], [5, 6, 0.045], [11, 12, 0.055]];
+const TORSO = [5, 6, 11, 12];
+const ASSUMED_HFOV = 65;           // degrees, used only when no tag gives the focal length
+const ASSUMED_SCENE_Z = 2.5;       // metres, used only when neither a tag nor a plane gives the scale
+const POSE_MIN = 0.4, VIS_MIN = 0.35;
+const now = () => performance.now();
+
+let api = null, el = null;
+const S = {
+  loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
+  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2 },
+  disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
+  K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
+  fit: null, people: [], tracks: [], nextId: 1, hist: {}, lastHud: 0, err: '',
+};
+
+/* ---------- small linear algebra ---------- */
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => Math.hypot(a[0], a[1], a[2]);
+const unit = a => mul(a, 1 / (norm(a) || 1));
+function median(a) { if (!a.length) return NaN; const s = Float64Array.from(a).sort(); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+function solve(A, b) {                       // Gaussian elimination with partial pivoting, small dense systems
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+/* Homography from 4 plane points (X, Y) to 4 pixels (u, v), h33 = 1. */
+function homography(P, U) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [X, Y] = P[i], [u, v] = U[i];
+    A.push([X, Y, 1, 0, 0, 0, -u * X, -u * Y]); b.push(u);
+    A.push([0, 0, 0, X, Y, 1, -v * X, -v * Y]); b.push(v);
+  }
+  const h = solve(A, b); if (!h) return null;
+  return [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1]];
+}
+/* Focal length (square pixels, principal point at the image centre) from one plane homography: the two constraints
+   that the plane's axes are orthogonal and of equal length in the camera, solved for 1/f^2 by least squares. */
+function focalFromH(H, cx, cy) {
+  const h = H.map(r => r.slice());
+  for (let j = 0; j < 3; j++) { h[0][j] -= cx * h[2][j]; h[1][j] -= cy * h[2][j]; }
+  const A1 = h[0][0] * h[0][1] + h[1][0] * h[1][1], B1 = h[2][0] * h[2][1];
+  const A2 = h[0][0] ** 2 + h[1][0] ** 2 - h[0][1] ** 2 - h[1][1] ** 2, B2 = h[2][0] ** 2 - h[2][1] ** 2;
+  const a = -(A1 * B1 + A2 * B2) / (A1 * A1 + A2 * A2);
+  return a > 0 ? 1 / Math.sqrt(a) : NaN;
+}
+/* Pose of the plane (tag frame: X right, Y up the tag, Z out of the tag towards the camera) in the camera frame
+   (x right, y down, z forward): p_cam = X r1 + Y r2 + t. */
+function poseFromH(H, K) {
+  const inv = c => [(c[0] - K.cx * c[2]) / K.f, (c[1] - K.cy * c[2]) / K.f, c[2]];
+  const col = j => [H[0][j], H[1][j], H[2][j]];
+  const m1 = inv(col(0)), m2 = inv(col(1)), m3 = inv(col(2));
+  let l = 2 / (norm(m1) + norm(m2));
+  if (m3[2] * l < 0) l = -l;
+  let r1 = unit(mul(m1, l)); const r2raw = mul(m2, l);
+  const r2 = unit(sub(r2raw, mul(r1, dot(r1, r2raw))));
+  return { r1, r2, r3: cross(r1, r2), t: mul(m3, l) };
+}
+
+/* ---------- loading ---------- */
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.async = false; s.onload = res; s.onerror = () => rej(new Error(`could not load ${src.split('/').slice(-2).join('/')}`)); document.head.appendChild(s); });
+}
+async function makeSession(m, warm) {
+  const buf = await api.fetchInto(m.files, m.bytes, m.name);
+  let lastErr = null;
+  for (const ep of api.epOrder()) {
+    let sess = null;
+    try {
+      api.status(`World view: compiling ${m.name} for ${api.ep2name(ep)}…`);
+      sess = await api.gpuGuard(ep, api.ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' }), `creating the ${m.name} session`);
+      for (let i = 0; i < 2; i++) await api.gpuGuard(ep, api.lock.run(() => sess.run(warm())), `first run of ${m.name}`);
+      return { sess, ep };
+    } catch (e) { lastErr = e; try { sess && sess.release(); } catch (_) { /* gone */ } }
+  }
+  throw lastErr || new Error('no backend');
+}
+
+export async function init(apiIn, elIn) {
+  api = apiIn; el = elIn;
+  setupScene();
+  api.status(`World view: downloading ${WORLD_MODELS.pose.name} (${(WORLD_MODELS.pose.bytes / 1e6).toFixed(1)} MB) and ${WORLD_MODELS.depth.name} (${(WORLD_MODELS.depth.bytes / 1e6).toFixed(1)} MB)…`);
+  await api.ensureRuntime();
+  const [pw, ph] = [WORLD_MODELS.pose.w, WORLD_MODELS.pose.h];
+  const pose = await makeSession(WORLD_MODELS.pose, () => ({ images: new api.ort.Tensor('float32', new Float32Array(3 * pw * ph), [1, 3, ph, pw]) }));
+  S.pose = pose.sess; S.ep = pose.ep;
+  const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
+  try {
+    const depth = await makeSession(WORLD_MODELS.depth, () => ({ pixel_values: new api.ort.Tensor('float32', new Float32Array(3 * dw * dh), [1, 3, dh, dw]) }));
+    S.depth = depth.sess; S.depthEp = depth.ep;
+  } catch (e) { S.err = `Depth model did not load (${e.message || e}); people are drawn at the tag plane's depth only when a tag is calibrated.`; }
+  try { for (const u of ARUCO) await loadScript(u); S.detector = new AR.Detector({ dictionaryName: 'APRILTAG_36h11' }); }
+  catch (e) { S.err = (S.err ? S.err + ' ' : '') + `Tag detector did not load (${e.message || e}); using the assumed camera height.`; }
+  S.loaded = true;
+  resetCalibration();
+  return { ep: S.ep, depthEp: S.depthEp || '-', err: S.err };
+}
+
+export function setOptions(o) {
+  const before = { ...S.opt };
+  Object.assign(S.opt, o);
+  if (o.tagSide && o.tagSide !== before.tagSide && S.calib && S.calib.mode === 'tag') resetCalibration();
+  if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
+  if (o.depthSize && o.depthSize !== before.depthSize) { S.disp = null; }
+}
+export function resetCalibration() {
+  S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
+  S.fit = null; S.tracks = []; userMovedView = false; for (const m of mannequins.values()) m.group.visible = false;
+}
+export function stop() { S.tracks = []; S.people = []; for (const m of mannequins.values()) m.group.visible = false; }
+export function release() { for (const s of [S.pose, S.depth]) try { s && s.release(); } catch (_) { /* gone */ } S.pose = S.depth = null; S.loaded = false; }
+
+/* ---------- per frame ---------- */
+const poseCanvas = document.createElement('canvas'), pctx = poseCanvas.getContext('2d', { willReadFrequently: true });
+const depthCanvas = document.createElement('canvas'), dctx = depthCanvas.getContext('2d', { willReadFrequently: true });
+let poseIn = null, depthIn = null;
+
+function rec(k, v) { const h = S.hist[k] || (S.hist[k] = []); h.push(v); if (h.length > 90) h.shift(); }
+
+export async function frame(src, W, H, T) {
+  if (!S.loaded) return;
+  S.frameN++;
+  if (!S.K || S.K.W !== W || S.K.H !== H) { S.K = intrinsics(W, H, S.calib && S.calib.mode === 'tag' ? S.calib.f : null); }
+  let t = now();
+  // 1. calibration: look for the tag until it is locked (and now and then afterwards when no tag was found)
+  T.wTag = 0;
+  if (S.detector && (!S.calib || (S.calib.mode !== 'tag' && S.frameN % 15 === 0))) {
+    findTag(src, W, H); T.wTag = now() - t; rec('tag', T.wTag);
+  }
+  if (!S.calib && now() - S.tag.since > 2500) assumeCalibration(W, H);
+  // 2. pose, every frame
+  t = now();
+  const ppl = await runPose(src, W, H, T);
+  T.wPose = now() - t; rec('pose', T.wPose); rec('poseInf', T.wPoseInf);
+  // 3. depth, every Nth frame
+  T.wDepth = 0;
+  if (S.depth && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
+    t = now(); await runDepth(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
+    S.depthRuns.push(now()); while (S.depthRuns.length && now() - S.depthRuns[0] > 3000) S.depthRuns.shift();
+    t = now(); fitDepth(W, H, ppl); T.wFit = now() - t;
+  }
+  // 4. lift, filter, track
+  t = now(); lift(ppl, W, H); T.wLift = now() - t + (T.wFit || 0); T.wFit = 0; rec('lift', T.wLift);
+  if (T.detInf > 0) rec('masks', T.detInf + (T.boxPost || 0));   // only frames where the detector ran (it skips depth frames)
+  S.people = ppl;
+  dirty = true;
+}
+
+/* True when the next frame runs depth: the page then skips its detector on that frame and keeps the last boxes. */
+export function depthDue() { return !!(S.loaded && S.depth && S.disp && S.opt.depthEvery > 1 && (S.frameN + 1) % S.opt.depthEvery === 0); }
+
+function intrinsics(W, H, f) {
+  return { W, H, cx: W / 2, cy: H / 2, f: f || (W / 2) / Math.tan(ASSUMED_HFOV * Math.PI / 360), measured: !!f };
+}
+
+async function runPose(src, W, H, T) {
+  const { w: pw, h: ph } = WORLD_MODELS.pose;
+  if (poseCanvas.width !== pw) { poseCanvas.width = pw; poseCanvas.height = ph; }
+  const r = Math.min(pw / W, ph / H), nw = Math.round(W * r), nh = Math.round(H * r), dx = (pw - nw) >> 1, dy = (ph - nh) >> 1;
+  pctx.fillStyle = 'rgb(114,114,114)'; pctx.fillRect(0, 0, pw, ph);
+  pctx.drawImage(src, 0, 0, W, H, dx, dy, nw, nh);
+  const px = pctx.getImageData(0, 0, pw, ph).data, n = pw * ph;
+  if (!poseIn) poseIn = new Float32Array(3 * n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) { poseIn[i] = px[j] / 255; poseIn[n + i] = px[j + 1] / 255; poseIn[2 * n + i] = px[j + 2] / 255; }
+  const t = now();
+  const res = await api.lock.run(() => S.pose.run({ images: new api.ort.Tensor('float32', poseIn, [1, 3, ph, pw]) }));
+  T.wPoseInf = now() - t - res.waited;
+  const o = res.value.output0.data, out = [];
+  for (let i = 0; i < 300; i++) {
+    const b = i * 57, sc = o[b + 4];
+    if (sc < POSE_MIN) continue;
+    const kp = new Float32Array(51);
+    for (let k = 0; k < 17; k++) { kp[3 * k] = (o[b + 6 + 3 * k] - dx) / r; kp[3 * k + 1] = (o[b + 7 + 3 * k] - dy) / r; kp[3 * k + 2] = o[b + 8 + 3 * k]; }
+    out.push({ box: [(o[b] - dx) / r, (o[b + 1] - dy) / r, (o[b + 2] - dx) / r, (o[b + 3] - dy) / r], score: sc, kp });
+  }
+  return out;
+}
+
+async function runDepth(src, W, H, T) {
+  const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
+  if (depthCanvas.width !== dw || depthCanvas.height !== dh) { depthCanvas.width = dw; depthCanvas.height = dh; depthIn = null; }
+  dctx.drawImage(src, 0, 0, W, H, 0, 0, dw, dh);
+  const px = dctx.getImageData(0, 0, dw, dh).data, n = dw * dh;
+  if (!depthIn) depthIn = new Float32Array(3 * n);
+  const M = [0.485, 0.456, 0.406], SD = [0.229, 0.224, 0.225];
+  for (let i = 0, j = 0; i < n; i++, j += 4) for (let c = 0; c < 3; c++) depthIn[c * n + i] = (px[j + c] / 255 - M[c]) / SD[c];
+  const t = now();
+  const res = await api.lock.run(() => S.depth.run({ pixel_values: new api.ort.Tensor('float32', depthIn, [1, 3, dh, dw]) }));
+  T.wDepthInf = now() - t - res.waited; rec('depthInf', T.wDepthInf);
+  const d = res.value.predicted_depth;
+  S.disp = d.data; S.dH = d.dims[1]; S.dW = d.dims[2]; S.dispFrame = S.frameN;
+}
+
+/* Disparity (relative inverse depth) near a pixel of the analysed frame: the 70th percentile of a small window, so a
+   joint on a limb's edge reads the limb rather than the wall behind it (nearer = larger disparity). */
+function dispAt(u, v, W, H, rad = 2) {
+  if (!S.disp) return NaN;
+  const x0 = Math.round(u * S.dW / W), y0 = Math.round(v * S.dH / H), vals = [];
+  for (let y = y0 - rad; y <= y0 + rad; y++) for (let x = x0 - rad; x <= x0 + rad; x++) {
+    if (x >= 0 && y >= 0 && x < S.dW && y < S.dH) vals.push(S.disp[y * S.dW + x]);
+  }
+  if (!vals.length) return NaN;
+  vals.sort((a, b) => a - b); return vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.7))];
+}
+const zFromDisp = d => { if (!S.fit || !(d > 0)) return NaN; const w = S.fit.a * d + S.fit.b; return w > 0.02 ? 1 / w : NaN; };
+
+/* ---------- calibration ---------- */
+function findTag(src, W, H) {
+  S.tag.tries++;
+  let img; try { img = src.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H); } catch (e) { return; }
+  const ms = S.detector.detect(img);
+  const m = ms.find(x => x.id === 0) || ms[0];
+  if (!m) return;
+  S.tag.last = m.corners.map(c => [c.x, c.y]); S.tag.lastAt = now(); S.tag.id = m.id;
+  S.tag.obs.push(S.tag.last);
+  if (S.tag.obs.length >= 12 || (S.tag.obs.length >= 5 && now() - S.tag.since > 2500)) lockTag(W, H);
+}
+
+function lockTag(W, H) {
+  const obs = S.tag.obs, s = S.opt.tagSide, h = s / 2;
+  const U = [0, 1, 2, 3].map(i => [median(obs.map(o => o[i][0])), median(obs.map(o => o[i][1]))]);
+  const P = [[-h, h], [h, h], [h, -h], [-h, -h]];
+  const Hm = homography(P, U);
+  if (!Hm) return;
+  const f = focalFromH(Hm, W / 2, H / 2), hfov = 2 * Math.atan(W / 2 / f) * 180 / Math.PI;
+  const fOk = isFinite(f) && hfov > 30 && hfov < 120;
+  const K = intrinsics(W, H, fOk ? f : null);
+  const p = poseFromH(Hm, K);
+  const tilt = Math.acos(Math.min(1, Math.abs(p.r3[2]))) * 180 / Math.PI;     // 0 = tag faces the camera squarely
+  // reprojection error of the averaged corners, in pixels
+  const proj = ([X, Y]) => { const q = add(add(mul(p.r1, X), mul(p.r2, Y)), p.t); return [K.f * q[0] / q[2] + K.cx, K.f * q[1] / q[2] + K.cy]; };
+  const rpe = Math.max(...P.map((X, i) => Math.hypot(proj(X)[0] - U[i][0], proj(X)[1] - U[i][1])));
+  S.K = K;
+  const Rw = [p.r1, p.r2, p.r3], o = p.t;
+  S.calib = { mode: 'tag', f: K.f, fMeasured: fOk, hfov: 2 * Math.atan(W / 2 / K.f) * 180 / Math.PI, Rw, o, side: s, n: obs.length,
+              id: S.tag.id, tilt, rpe, corners: U, camHeight: -dot(p.r3, p.t), dist: norm(p.t) };   // height: camera above the tag plane (m)
+  // table pixels with a known metric depth: a grid on the plane around the tag (up to 2.5 tag sides away)
+  const samples = [];
+  for (let gy = -5; gy <= 5; gy++) for (let gx = -5; gx <= 5; gx++) {
+    const X = gx * s / 2, Y = gy * s / 2, q = add(add(mul(p.r1, X), mul(p.r2, Y)), p.t);
+    if (q[2] < 0.05) continue;
+    const u = K.f * q[0] / q[2] + K.cx, v = K.f * q[1] / q[2] + K.cy;
+    if (u > 2 && v > 2 && u < W - 3 && v < H - 3) samples.push({ u, v, z: q[2] });
+  }
+  S.calib.samples = samples;
+  S.fit = null; resetView();
+}
+
+function assumeCalibration(W, H) {
+  S.K = intrinsics(W, H, null);
+  S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: ASSUMED_HFOV, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
+  setPlaneFrame([0, -1, 0]);           // level camera until the depth shows a plane
+  S.calib.plane = 'level (assumed)';
+  resetView();
+}
+function setPlaneFrame(n) {          // world frame from a plane normal n (camera frame, pointing at the camera)
+  n = unit(n);
+  const X = unit(sub([1, 0, 0], mul(n, n[0]))), Y = cross(n, X);
+  S.calib.Rw = [X, Y, n]; S.calib.o = mul(n, -S.opt.camH); S.calib.nrm = n;
+}
+
+/* Fit metric depth to this depth map. Tag: w = 1/z = a*d + b on table pixels around the tag (both terms when the
+   pixels span enough depth, else b = 0), one pass of outlier removal. No tag: z = k/d, with k from the assumed camera
+   height above the plane found in the lower part of the image, else from an assumed scene depth. */
+function fitDepth(W, H, ppl) {
+  if (!S.calib || !S.disp) return;
+  const inBox = (u, v) => ppl.some(p => u > p.box[0] - 10 && u < p.box[2] + 10 && v > p.box[1] - 10 && v < p.box[3] + 10);
+  if (S.calib.mode === 'tag') {
+    let pts = [];
+    for (const s of S.calib.samples) { if (inBox(s.u, s.v)) continue; const d = dispAt(s.u, s.v, W, H, 1); if (d > 0) pts.push([d, 1 / s.z, s.z]); }
+    if (pts.length < 8) { S.fit = S.fit && { ...S.fit, stale: true }; return; }
+    const zs = pts.map(p => p[2]), spread = Math.max(...zs) / Math.min(...zs) > 1.15;
+    const solveAB = P => {
+      if (!spread) { let num = 0, den = 0; for (const [d, w] of P) { num += d * w; den += d * d; } return { a: num / den, b: 0 }; }
+      let sd = 0, sw = 0, sdd = 0, sdw = 0; const n = P.length;
+      for (const [d, w] of P) { sd += d; sw += w; sdd += d * d; sdw += d * w; }
+      const a = (n * sdw - sd * sw) / (n * sdd - sd * sd); return { a, b: (sw - a * sd) / n };
+    };
+    let f = solveAB(pts);
+    const res = pts.map(([d, w]) => w - (f.a * d + f.b)), mad = median(res.map(Math.abs)) * 1.4826 + 1e-6;
+    const kept = pts.filter((_, i) => Math.abs(res[i]) < 3 * mad);
+    if (kept.length >= 8) { f = solveAB(kept); pts = kept; }
+    if (!(f.a > 0)) { S.fit = S.fit && { ...S.fit, stale: true }; return; }
+    const err = median(pts.map(([d, , z]) => Math.abs(1 / (f.a * d + f.b) - z) / z));
+    S.fit = { ...f, n: pts.length, err, terms: spread ? 2 : 1, stale: false };
+    return;
+  }
+  // no tag: relative points in the lower band of the image (z_rel = 1/d)
+  const K = S.K, pts = [];
+  for (let v = H * 0.6; v < H * 0.98; v += H / 40) for (let u = W * 0.04; u < W * 0.96; u += W / 48) {
+    if (inBox(u, v)) continue; const d = dispAt(u, v, W, H, 0); if (!(d > 0)) continue;
+    const z = 1 / d; pts.push([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]);
+  }
+  if (!S.plane.n && pts.length > 30) {
+    const pl = ransacPlane(pts);
+    if (pl && pl.inliers > 0.35) { S.plane.normals.push(pl.n); S.plane.found++; }
+    if (S.plane.normals.length >= 8) {
+      const n = unit([median(S.plane.normals.map(q => q[0])), median(S.plane.normals.map(q => q[1])), median(S.plane.normals.map(q => q[2]))]);
+      S.plane.n = n; setPlaneFrame(n); S.calib.plane = `found in the depth (${S.plane.found} of ${S.plane.normals.length} maps)`; resetView();
+    }
+  }
+  const n = S.calib.nrm;
+  let k = NaN, how = '';
+  if (S.plane.n && pts.length > 30) {
+    const offs = pts.map(p => -dot(n, p)).filter(x => x > 0), hRel = median(offs);
+    if (hRel > 0) { k = S.opt.camH / hRel; how = 'plane'; }
+  }
+  if (!isFinite(k)) {                // scene median depth assumed
+    const ds = []; for (let v = H * 0.3; v < H * 0.7; v += H / 20) for (let u = W * 0.3; u < W * 0.7; u += W / 20) { const d = dispAt(u, v, W, H, 0); if (d > 0) ds.push(1 / d); }
+    const m = median(ds); if (m > 0) { k = ASSUMED_SCENE_Z / m; how = 'scene'; }
+  }
+  if (isFinite(k)) S.fit = { a: 1 / k, b: 0, n: pts.length, err: NaN, terms: 1, how, stale: false };
+}
+function ransacPlane(P) {
+  let best = null; const zs = median(P.map(p => p[2])), tol = 0.04 * zs;
+  for (let it = 0; it < 80; it++) {
+    const a = P[(Math.random() * P.length) | 0], b = P[(Math.random() * P.length) | 0], c = P[(Math.random() * P.length) | 0];
+    let n = cross(sub(b, a), sub(c, a)); const l = norm(n); if (l < 1e-9) continue; n = mul(n, 1 / l);
+    let d = -dot(n, a); if (d < 0) { n = mul(n, -1); d = -d; }          // n points at the camera
+    if (n[1] > -0.3) continue;                                       // a floor or table seen from above faces up (-y)
+    let cnt = 0; for (const p of P) if (Math.abs(dot(n, p) + d) < tol) cnt++;
+    if (!best || cnt > best.cnt) best = { n, d, cnt };
+  }
+  return best && { n: best.n, inliers: best.cnt / P.length };
+}
+
+/* ---------- lifting and tracking ---------- */
+function toWorld(p) { const c = S.calib, q = sub(p, c.o); return [dot(c.Rw[0], q), dot(c.Rw[1], q), dot(c.Rw[2], q)]; }
+const iou = (a, b) => { const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]), x2 = Math.min(a[2], b[2]), y2 = Math.min(a[3], b[3]); const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i + 1e-9); };
+
+class OneEuro {                      // Casiez et al. 2012; t in seconds
+  constructor(minCut = 1.2, beta = 0.8, dCut = 1.0) { this.minCut = minCut; this.beta = beta; this.dCut = dCut; this.x = null; this.dx = 0; this.t = 0; }
+  f(x, t) {
+    if (this.x === null) { this.x = x; this.t = t; return x; }
+    const dt = Math.max(1e-3, t - this.t), al = c => 1 / (1 + 1 / (2 * Math.PI * c * dt));
+    const dx = (x - this.x) / dt; this.dx += al(this.dCut) * (dx - this.dx);
+    this.x += al(this.minCut + this.beta * Math.abs(this.dx)) * (x - this.x); this.t = t; return this.x;
+  }
+}
+
+function lift(ppl, W, H) {
+  const tS = now() / 1000;
+  if (!S.calib || !S.calib.Rw || !S.fit) { for (const p of ppl) p.track = null; return; }
+  const K = S.K;
+  for (const p of ppl) {
+    const kp = p.kp, z = new Float32Array(17).fill(NaN);
+    for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) z[j] = zFromDisp(dispAt(kp[3 * j], kp[3 * j + 1], W, H));
+    let zp = median(TORSO.map(j => z[j]).filter(v => isFinite(v)));
+    if (!isFinite(zp)) zp = median([...z].filter(v => isFinite(v)));
+    p.z = zp;
+    if (!isFinite(zp)) { p.w = null; continue; }
+    p.w = [];
+    for (let j = 0; j < 17; j++) {
+      if (!(kp[3 * j + 2] > VIS_MIN)) { p.w.push(null); continue; }
+      const zj = Math.min(zp + 0.45, Math.max(zp - 0.45, isFinite(z[j]) ? z[j] : zp));
+      p.w.push(toWorld([zj * (kp[3 * j] - K.cx) / K.f, zj * (kp[3 * j + 1] - K.cy) / K.f, zj]));
+    }
+  }
+  // match to tracks (box IoU), then smooth each joint
+  const used = new Set();
+  for (const p of ppl) {
+    if (!p.w) continue;
+    let best = null, bi = 0.3;
+    for (const tr of S.tracks) { if (used.has(tr)) continue; const v = iou(p.box, tr.box); if (v > bi) { bi = v; best = tr; } }
+    if (!best) { best = { id: S.nextId++, f: Array.from({ length: 17 }, () => [new OneEuro(), new OneEuro(), new OneEuro()]), j: new Array(17).fill(null), seen: 0 }; S.tracks.push(best); }
+    used.add(best); best.box = p.box; best.seen = tS; p.track = best.id;
+    for (let j = 0; j < 17; j++) best.j[j] = p.w[j] ? p.w[j].map((v, a) => best.f[j][a].f(v, tS)) : null;
+  }
+  S.tracks = S.tracks.filter(tr => tS - tr.seen < 0.6);
+}
+
+/* ---------- 2D overlay on the video (skeletons, the tag) ---------- */
+const LINKS = [[0, 1], [0, 2], [1, 3], [2, 4], ...BONES.map(b => [b[0], b[1]]), [5, 11], [6, 12]];
+export function draw2d(ctx, k = 1) {
+  if (!S.loaded) return;
+  ctx.save(); ctx.lineWidth = 2 * k; ctx.lineCap = 'round';
+  for (const p of S.people) {
+    const kp = p.kp; ctx.strokeStyle = 'rgba(230,232,235,.9)';
+    ctx.beginPath();
+    for (const [a, b] of LINKS) if (kp[3 * a + 2] > VIS_MIN && kp[3 * b + 2] > VIS_MIN) { ctx.moveTo(kp[3 * a], kp[3 * a + 1]); ctx.lineTo(kp[3 * b], kp[3 * b + 1]); }
+    ctx.stroke(); ctx.fillStyle = '#fff';
+    for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) { ctx.beginPath(); ctx.arc(kp[3 * j], kp[3 * j + 1], 2.5 * k, 0, 7); ctx.fill(); }
+    if (p.track != null && isFinite(p.z)) {
+      ctx.font = `600 ${12 * k}px ui-monospace, Menlo, monospace`; ctx.fillStyle = 'rgba(0,0,0,.6)';
+      const s = `person ${p.track} · ${p.z.toFixed(2)} m`, w = ctx.measureText(s).width + 8 * k;
+      ctx.fillRect(p.box[0], p.box[1] - 18 * k, w, 18 * k); ctx.fillStyle = '#fff'; ctx.fillText(s, p.box[0] + 4 * k, p.box[1] - 5 * k);
+    }
+  }
+  const c = S.calib && S.calib.mode === 'tag' ? S.calib.corners : (S.tag.last && now() - S.tag.lastAt < 500 ? S.tag.last : null);
+  if (c) { ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2 * k; ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath(); ctx.stroke(); }
+  ctx.restore();
+}
+
+/* ---------- the 3D panel ---------- */
+let renderer = null, scene = null, cam3 = null, controls = null, grid = null, tagMesh = null, frustum = null, dirty = true, userMovedView = false, raf = 0, running3 = false;
+const mannequins = new Map();
+const W3 = w => new THREE.Vector3(w[0], w[2], -w[1]);      // world (X, Y, Z up) -> three.js (x, y up, z)
+const GREY = new THREE.MeshStandardMaterial({ color: 0xa9aeb5, roughness: 0.75, metalness: 0.05 });
+const JOINT = new THREE.MeshStandardMaterial({ color: 0xd4d7db, roughness: 0.6 });
+const SPH = new THREE.SphereGeometry(1, 14, 10), CYL = new THREE.CylinderGeometry(1, 1, 1, 12, 1);
+
+function setupScene() {
+  if (renderer) return;
+  renderer = new THREE.WebGLRenderer({ canvas: el.canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+  scene = new THREE.Scene(); scene.background = new THREE.Color(0x0e1013);
+  scene.fog = new THREE.Fog(0x0e1013, 6, 14);
+  cam3 = new THREE.PerspectiveCamera(50, 16 / 9, 0.05, 60);
+  scene.add(new THREE.HemisphereLight(0xdfe6ee, 0x1a1c20, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(2, 5, 3); scene.add(sun);
+  grid = new THREE.GridHelper(8, 32, 0x5b6470, 0x2a2f36); scene.add(grid);
+  tagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.35, side: THREE.DoubleSide }));
+  tagMesh.rotation.x = -Math.PI / 2; tagMesh.position.y = 0.002; tagMesh.visible = false; scene.add(tagMesh);
+  frustum = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x8aa4c8 })); scene.add(frustum);
+  controls = new OrbitControls(cam3, el.canvas); controls.enableDamping = true; controls.dampingFactor = 0.12;
+  controls.addEventListener('start', () => { userMovedView = true; });
+  controls.addEventListener('change', () => { dirty = true; });
+  new ResizeObserver(() => { const r = el.canvas.getBoundingClientRect(); if (r.width > 0) { renderer.setSize(r.width, r.height, false); cam3.aspect = r.width / r.height; cam3.updateProjectionMatrix(); dirty = true; } }).observe(el.canvas);
+  cam3.position.set(0, 2.2, 4.5); controls.target.set(0, 0.8, 0);
+  running3 = true; raf = requestAnimationFrame(loop3);
+}
+export function resetView() { userMovedView = false; placeView(); dirty = true; }
+function placeView() {
+  if (!S.calib || !S.calib.Rw) return;
+  const c = S.calib, camW = toWorld([0, 0, 0]), fwd = sub(toWorld([0, 0, 1]), camW);
+  // look at the first person (else where the optical axis meets the plane, else 3 m ahead) from behind the real
+  // camera, raised and a little to one side, so the depth of the scene shows (a driver display's chase view)
+  let tgt = fwd[2] < -0.05 ? add(camW, mul(fwd, Math.min(6, -camW[2] / fwd[2]))) : add(camW, mul(fwd, 3));
+  const tr = S.tracks[0];
+  if (tr && tr.j[11] && tr.j[12]) tgt = mul(add(tr.j[11], tr.j[12]), 0.5);
+  const flat = unit([fwd[0], fwd[1], 0]), side = [-flat[1], flat[0], 0];
+  const eye = add(add(add([tgt[0], tgt[1], 0], mul(flat, -2.9)), mul(side, -1.5)), [0, 0, 1.8]);
+  cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], 0.7])); controls.update();
+  // grid centred under the scene; tag square; camera frustum
+  grid.position.copy(W3([Math.round(tgt[0]), Math.round(tgt[1]), 0]));
+  if (c.mode === 'tag') { tagMesh.visible = true; tagMesh.scale.set(c.side, c.side, 1); tagMesh.position.set(0, 0.002, 0); } else tagMesh.visible = false;
+  const K = S.K, d = 0.5, cs =[[0, 0], [K.W, 0], [K.W, K.H], [0, K.H]].map(([u, v]) => toWorld([d * (u - K.cx) / K.f, d * (v - K.cy) / K.f, d]));
+  const pts = []; for (let i = 0; i < 4; i++) { pts.push(W3(camW), W3(cs[i]), W3(cs[i]), W3(cs[(i + 1) % 4])); }
+  frustum.geometry.setFromPoints(pts);
+}
+
+class Mannequin {
+  constructor() {
+    this.group = new THREE.Group(); scene.add(this.group);
+    this.j = Array.from({ length: 17 }, (_, i) => { const m = new THREE.Mesh(SPH, JOINT); const r = i <= 4 ? 0 : i >= 11 ? 0.05 : 0.04; m.scale.setScalar(r); this.group.add(m); return m; });
+    this.b = BONES.map(([, , r]) => { const m = new THREE.Mesh(CYL, GREY); m.userData.r = r; this.group.add(m); return m; });
+    this.torso = new THREE.Mesh(CYL, GREY); this.torso.userData.r = 0.13; this.group.add(this.torso);
+    this.neck = new THREE.Mesh(CYL, GREY); this.neck.userData.r = 0.045; this.group.add(this.neck);
+    this.head = new THREE.Mesh(SPH, GREY); this.head.scale.setScalar(0.105); this.group.add(this.head);
+  }
+  static place(m, a, b) {
+    if (!a || !b) { m.visible = false; return; }
+    const A = W3(a), B = W3(b), d = B.clone().sub(A), L = d.length();
+    if (L < 1e-3) { m.visible = false; return; }
+    m.visible = true; m.position.copy(A).add(B).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+    m.scale.set(m.userData.r, L, m.userData.r);
+  }
+  update(J) {
+    this.group.visible = true;
+    J.forEach((w, i) => { const m = this.j[i]; if (w && i > 4) { m.visible = true; m.position.copy(W3(w)); } else m.visible = false; });
+    BONES.forEach(([a, b], i) => Mannequin.place(this.b[i], J[a], J[b]));
+    const mid = (a, b) => J[a] && J[b] ? mul(add(J[a], J[b]), 0.5) : null;
+    const sh = mid(5, 6), hp = mid(11, 12);
+    Mannequin.place(this.torso, sh, hp);
+    const headPts = [0, 1, 2, 3, 4].map(i => J[i]).filter(Boolean);
+    const head = headPts.length ? mul(headPts.reduce(add), 1 / headPts.length) : null;
+    if (head && sh) { this.head.visible = true; this.head.position.copy(W3(head)); Mannequin.place(this.neck, sh, head); }
+    else { this.head.visible = false; this.neck.visible = false; }
+  }
+}
+
+function loop3() {
+  if (!running3) return;
+  raf = requestAnimationFrame(loop3);
+  if (!el.visible()) return;
+  const t = now();
+  const live = new Set();
+  for (const tr of S.tracks) {
+    let m = mannequins.get(tr.id); if (!m) { m = new Mannequin(); mannequins.set(tr.id, m); }
+    m.update(tr.j); live.add(tr.id);
+  }
+  for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
+  if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
+  controls.update();
+  renderer.render(scene, cam3);
+  rec('render', now() - t);
+  if (now() - S.lastHud > 250) { S.lastHud = now(); hud(); }
+}
+
+/* ---------- readout ---------- */
+const med = k => median(S.hist[k] || []);
+const f1 = v => isFinite(v) ? v.toFixed(1) : '–';
+export function stats() {
+  const rate = S.depthRuns.length > 1 ? (S.depthRuns.length - 1) * 1000 / (S.depthRuns[S.depthRuns.length - 1] - S.depthRuns[0]) : NaN;
+  return { pose: med('pose'), poseInf: med('poseInf'), depth: med('depth'), depthInf: med('depthInf'), depthEvery: S.opt.depthEvery,
+           depthRate: rate, depthSize: DEPTH_SIZES[S.opt.depthSize], masks: med('masks'), lift: med('lift'), render: med('render'),
+           tag: med('tag'), fps: api ? api.fps() : NaN, people: S.people.length, tracks: S.tracks.length, ep: S.ep, depthEp: S.depthEp,
+           calib: S.calib && { ...S.calib, samples: S.calib.samples ? S.calib.samples.length : 0, Rw: undefined, o: undefined, corners: undefined, nrm: undefined },
+           fit: S.fit, err: S.err, frames: S.frameN };
+}
+export function calibText() {
+  const c = S.calib, fit = S.fit;
+  if (!S.loaded) return 'Loading…';
+  if (!c) return `Looking for an AprilTag 36h11 (tag side ${(S.opt.tagSide * 100).toFixed(1)} cm)… ${S.tag.obs.length} sightings so far.`;
+  const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
+    : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
+    : fit.how === 'plane' ? `depth scale from the assumed height above that plane` : `depth scale from an assumed scene depth of ${ASSUMED_SCENE_Z} m (no plane found)`;
+  if (c.mode === 'tag') return `Tag 36h11 #${c.id}, side ${(c.side * 100).toFixed(1)} cm, seen in ${c.n} frames: focal ${c.f.toFixed(0)} px (HFOV ${c.hfov.toFixed(1)}°) ${c.fMeasured ? 'from the tag' : `assumed (the tag is too square-on to measure it; tilt ${c.tilt.toFixed(0)}°)`}; camera ${c.camHeight.toFixed(2)} m above the tag plane, ${c.dist.toFixed(2)} m from the tag; corner reprojection ≤ ${c.rpe.toFixed(1)} px. ${sc}.`;
+  return `No tag seen: camera height ${S.opt.camH.toFixed(2)} m above the plane (assumed), HFOV ${ASSUMED_HFOV}° (assumed); plane ${c.plane}. ${sc}.`;
+}
+function hud() {
+  const s = stats(), every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
+  el.hud.textContent = [
+    `frame loop ${f1(s.fps)} fps`,
+    `pose   ${f1(s.pose)} ms (${s.people} ${s.people === 1 ? 'person' : 'people'})`,
+    `depth  ${f1(s.depth)} ms, ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}`,
+    `masks  ${f1(s.masks)} ms (detector${s.depthEvery > 1 ? ', frames without depth' : ''})`,
+    `lift   ${f1(s.lift)} ms · 3D render ${f1(s.render)} ms (CPU side)`,
+  ].join('\n');
+  el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
+  if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
+}
+function calibShort() {
+  const c = S.calib, fit = S.fit;
+  if (!S.loaded) return 'loading…';
+  if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
+  const fs = !fit ? 'depth: waiting' : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px` : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+  if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
+  return `no tag · camera ${S.opt.camH.toFixed(2)} m up ASSUMED · HFOV ${ASSUMED_HFOV}° ASSUMED · plane ${S.plane.n ? 'from depth' : 'level, ASSUMED'} · ${fs}`;
+}
+export function setVisible(v) { if (v) { dirty = true; } }

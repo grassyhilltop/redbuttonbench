@@ -119,7 +119,24 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
   #stage { order: 0; } #srcCard { order: 1; } #textCard { order: 2; } .panel > .card { order: 3; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* World view: video and the 3D panel side by side across the full width; the controls flow below in columns. */
+.duo { display: grid; gap: 14px; min-width: 0; align-items: start; }
+.main.world-on { grid-template-columns: minmax(0, 1fr); }
+.main.world-on .duo { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.main.world-on .panel { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+.world { position: relative; background: #0e1013; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; width: 100%; min-width: 0; }
+#worldCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#worldHud { position: absolute; left: 8px; top: 8px; margin: 0; font: 11px/1.45 var(--f-mono); color: #d7dbe0; background: rgba(14, 16, 19, .74);
+  padding: 6px 8px; border-radius: 6px; white-space: pre; pointer-events: none; font-variant-numeric: tabular-nums; }
+#worldMsg { position: absolute; left: 8px; right: 8px; bottom: 8px; font: 11px/1.4 var(--f-mono); color: #c3c9d1; background: rgba(14, 16, 19, .74);
+  padding: 6px 8px; border-radius: 6px; pointer-events: none; overflow-wrap: anywhere; }
+#worldOpts input[type="number"] { width: 86px; }
+#worldCard a { color: var(--accent); }
+.main.world-on #textCard { display: none; }     /* OCR is off while the world view runs */
+@media (max-width: 900px) { .main.world-on .duo { grid-template-columns: minmax(0, 1fr); } #duo { order: 0; } }
 </style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/" } }</script>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script src="ocr.js?v=2026-12-02d"></script>
 </head>
@@ -133,11 +150,18 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
       <a href="https://grassyhilltop.github.io/redbuttonbench/">RedButtonBench</a>'s super eyes.</p>
   </header>
 
-  <div class="main">
+  <div class="main" id="main">
     <div class="left">
-      <div class="stage" id="stage">
-        <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them; hover or tap a box for its label"></canvas>
-        <div id="drop">Drop an image to run the detector on it</div>
+      <div class="duo" id="duo">
+        <div class="stage" id="stage">
+          <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them; hover or tap a box for its label"></canvas>
+          <div id="drop">Drop an image to run the detector on it</div>
+        </div>
+        <div class="world" id="world" hidden>
+          <canvas id="worldCanvas" aria-label="3D view of the scene: people as grey mannequins on the floor or table grid; drag to orbit, scroll to zoom"></canvas>
+          <pre id="worldHud"></pre>
+          <div id="worldMsg">Loading the world view…</div>
+        </div>
       </div>
       <div class="card" id="textCard">
         <div class="row" style="justify-content:space-between"><h2>Text read</h2><span class="note mono" id="textMeta"></span></div>
@@ -163,6 +187,22 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
         </div>
         <div id="status" role="status">Loading the runtime…</div>
         <div id="dlWrap" hidden><progress id="dlBar" max="1" value="0"></progress><div id="dlText" class="note mono"></div></div>
+      </div>
+
+      <div class="card" id="worldCard">
+        <div class="row" style="justify-content:space-between"><h2>World view (3D)</h2><span class="pill off" id="worldPill">off</span></div>
+        <div class="check"><input id="worldOn" type="checkbox"><label for="worldOn">Show a live 3D guess of the scene beside the video</label></div>
+        <div id="worldOpts" hidden style="display:grid;gap:8px">
+          <div class="row" style="justify-content:space-between"><label for="wTag" class="note">Tag side (the black square), cm</label><input id="wTag" type="number" min="2" max="100" step="0.1" value="16"></div>
+          <div class="row" style="justify-content:space-between"><label for="wCamH" class="note">No tag: camera height above the floor or table, m (assumed)</label><input id="wCamH" type="number" min="0.1" max="5" step="0.05" value="1.2"></div>
+          <div class="row" style="justify-content:space-between"><label for="wEvery" class="note">Depth runs</label>
+            <select id="wEvery" style="width:auto"><option value="1">every frame</option><option value="2" selected>every 2nd frame</option><option value="3">every 3rd frame</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wSize" class="note">Depth input</label>
+            <select id="wSize" style="width:auto"><option value="s">364×210</option><option value="m" selected>476×266</option><option value="l">644×364</option></select></div>
+          <div class="row"><button id="wRecal" type="button">Recalibrate</button><button id="wView" type="button">Reset 3D view</button><a href="world-tag.html" target="_blank" rel="noopener">Print a tag</a></div>
+          <div class="status" id="worldCalib" aria-live="polite"></div>
+        </div>
+        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small, scaled by a one-time AprilTag calibration (print a tag, lay it on the table, type its size) or, with no tag, an assumed camera height. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
 
       <div class="card">
@@ -359,8 +399,12 @@ const STAGES = [
   ['rec', 'Recognition, controls', '--s5'], ['textDet', 'Text detection (page)', '--s6'], ['recPage', 'Recognition, page lines', '--s5'],
   ['draw', 'Draw', '--s8'], ['wait', 'Waiting for the GPU (behind a background read)', '--ink-3'],
   ['bgTextDet', 'Text detection, page (background, not in total)', '--s6', true], ['bgRec', 'Recognition, page lines (background, not in total)', '--s5', true],
+  // world view only (rows shown while it is on)
+  ['wTag', 'World: tag search (until calibrated)', '--s7', false, true], ['wPose', 'World: pose (YOLO26n-pose, incl. preprocess)', '--s3', false, true],
+  ['wDepth', 'World: depth (Depth Anything V2 S, every Nth frame)', '--s6', false, true], ['wLift', 'World: depth fit + lift + filter', '--s4', false, true],
 ];
 const isBg = k => !!(STAGES.find(s => s[0] === k) || [])[3];
+const stagesShown = () => STAGES.filter(s => !s[4] || world.on);
 const MODE_NOTES = {
   off: 'Detector only.',
   A: 'A: every box cropped (padded 3 px) and read every frame, all crops in batches; no text detection.',
@@ -392,6 +436,10 @@ const K = 8, D = 512;  // prompt slots and embedding size of the prompt model
 const tpe = new Float32Array(K * D);
 let prompts = [], textSess = null, tokenizer = null;
 const lock = new FEOCR.GpuLock();
+/* World view (world.js, loaded on first use): pose + depth -> people in 3D beside the video. Off by default; when off
+   nothing of it is downloaded or run. */
+const world = { on: false, ready: false, mod: null, loading: null, prevMode: null };
+let lastDet = null;     // world view: the detector's last boxes, kept on the frames that run depth instead
 const ocr = { mode: 'C', recKey: 'en', tolerant: false, tolCache: [], rec: null, det: null, recFor: '', detFor: '', H: 48,
               cache: new FEOCR.LabelCache(4096), lineCache: new FEOCR.LabelCache(8192), tiles: new FEOCR.TileDiff(32),
               pageLines: [], bg: null, bgDone: [], native: new FEOCR.NativeRef(), nativeOn: false, nat: [], natAgree: [0, 0] };
@@ -1007,7 +1055,8 @@ function startBackgroundRead(frame, W, H, F) {
    timing table comes from here. */
 async function processFrame(src, sw, sh) {
   const T = { capture: 0, detPre: 0, detInf: 0, boxPost: 0, cache: 0, crop: 0, rec: 0, textDet: 0, recPage: 0, draw: 0, wait: 0, total: 0,
-              bgTextDet: 0, bgRec: 0, nRead: 0, batches: '', nPage: 0, pageBatches: '', nBoxes: 0, mode: ocr.mode, firstPaint: 0, gen: statsGen };
+              bgTextDet: 0, bgRec: 0, nRead: 0, batches: '', nPage: 0, pageBatches: '', nBoxes: 0, mode: ocr.mode, firstPaint: 0, gen: statsGen,
+              wTag: 0, wPose: 0, wDepth: 0, wLift: 0 };
   const t0 = now();
   const W = Math.min(MAXW, sw), H = Math.round(sh * W / sw), F = { hi: null, scale: 1 };
   if (snap.width !== W || snap.height !== H) { snap.width = W; snap.height = H; }
@@ -1021,25 +1070,36 @@ async function processFrame(src, sw, sh) {
   let t = now(), handedOff = false;
   frameBusy++;                                                     // a model swap waits until this frame is done
   try {
-    const lb = letterbox(snap, W, H);
-    T.detPre = now() - t;
-    const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' || kind === 'prompt') && disp.masks;
-    const fetches = kind === 'ui' || kind === 'prompt' ? ['output0'] : ['boxes', 'scores', 'classes'];
-    if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
-    if (wantMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
-    t = now();
-    const r = await lock.run(() => session.run(feeds(), fetches));   // read back only what is drawn
-    T.detInf = now() - t - r.waited; T.wait += r.waited;
-    t = now();
-    const conf = parseFloat($('conf').value), dets = decode(r.value, lb, conf).slice(0, disp.top);   // "show at most N": also read at most N
-    maskGeom = wantMasks && dets.length ? computeMasks(r.value, dets) : null;
-    const vis = smoothDets(dets, disp.smooth && running && !replay);
-    T.boxPost = now() - t; T.nBoxes = dets.length;
+    const worldNow = world.ready && running && !replay;
+    // World view: on the frames that run depth, the detector is skipped and its last boxes and masks are kept, so a
+    // frame never pays for both (detector and depth alternate when depth runs every 2nd or 3rd frame).
+    const skipDet = worldNow && lastDet && world.mod.depthDue();
+    let lb, dets, vis;
+    if (skipDet) { ({ lb, dets, vis } = lastDet); T.detPre = 0; T.detSkipped = 1; }
+    else {
+      lb = letterbox(snap, W, H);
+      T.detPre = now() - t;
+      const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' || kind === 'prompt') && disp.masks;
+      const fetches = kind === 'ui' || kind === 'prompt' ? ['output0'] : ['boxes', 'scores', 'classes'];
+      if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
+      if (wantMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
+      t = now();
+      const r = await lock.run(() => session.run(feeds(), fetches));   // read back only what is drawn
+      T.detInf = now() - t - r.waited; T.wait += r.waited;
+      t = now();
+      const conf = parseFloat($('conf').value);
+      dets = decode(r.value, lb, conf).slice(0, disp.top);          // "show at most N": also read at most N
+      maskGeom = wantMasks && dets.length ? computeMasks(r.value, dets) : null;
+      vis = smoothDets(dets, disp.smooth && running && !replay);
+      T.boxPost = now() - t; T.nBoxes = dets.length;
+      lastDet = worldNow ? { lb, dets, vis } : null;
+    }
 
+    if (worldNow) await world.mod.frame(snap, W, H, T);             // pose, depth, calibration, lift (times in T.w*)
     let toRead = [];
     if (ocr.mode !== 'off' && ocr.rec) toRead = await readControls(dets, T, frame);
     if (ocr.mode === 'B') for (const d of dets.slice(0, MAX_READ)) d.text = undefined;
-    t = now(); paint(vis, lb); T.draw += now() - t; T.firstPaint = now() - t0;
+    t = now(); paint(vis, lb); if (worldNow) world.mod.draw2d(vctx, view.width / Math.max(1, view.clientWidth)); T.draw += now() - t; T.firstPaint = now() - t0;
 
     if ((ocr.mode === 'A' || ocr.mode === 'C') && ocr.rec) {
       await recognize(toRead, T, F); T.nRead = toRead.length;
@@ -1086,7 +1146,7 @@ function pushFrame(T) { if (T.gen !== statsGen) return; T.doneAt = now(); frames
 function fpsNow() { return frames.length > 2 ? (frames.length - 1) * 1000 / (frames[frames.length - 1].doneAt - frames[0].doneAt) : NaN; }
 
 function summary() {
-  const rows = STAGES.concat([['total', 'Total', '']]).map(([k, label]) => {
+  const rows = stagesShown().concat([['total', 'Total', '']]).map(([k, label]) => {
     const s = FEOCR.stats(frames.map(f => f[k]));
     return { k, label, cur: lastFrame && lastFrame.T.gen === statsGen ? lastFrame.T[k] : NaN, ...s };
   });
@@ -1189,6 +1249,11 @@ async function report() {
   if (ocr.mode === 'C') lines.push(`Label cache: ${ocr.cache.hits} hits, ${ocr.cache.misses} misses (${ocr.tolerant ? `tolerant change test for the webcam: mean grey per cell, mean difference <= ${TOL_MEAN} and every cell <= ${TOL_MAX} levels` : 'exact pixel hash'})`);
   lines.push(`Window: ${frames.length} frames since ${statsSince.why} (${statsSince.at.toISOString()}); it restarts on any change of source, detector, recognizer, backend, batch size, OCR mode or native reference`);
   if (ocr.nativeOn && ocr.nat.length) { const v = FEOCR.stats(ocr.nat.map(x => x.vision)), w = FEOCR.stats(ocr.nat.map(x => x.wall)); lines.push(`Native reference (Apple Vision): ${ocr.nat.length} requests, Vision median ${fmt(v.med)} ms (p99 ${fmt(v.p99)}), round trip ${fmt(w.med)} ms; same text ${ocr.natAgree[0]}/${ocr.natAgree[1]}`); }
+  if (world.on && world.mod) {
+    const s = world.mod.stats();
+    lines.push(`World view: pose ${fmt(s.pose)} ms (inference ${fmt(s.poseInf)}) on ${ep2name(s.ep)}; depth ${fmt(s.depth)} ms (inference ${fmt(s.depthInf)}) at ${s.depthSize.join('x')} on ${s.depthEp === '-' ? 'none' : ep2name(s.depthEp)}, every ${s.depthEvery} frame(s), ${fmt(s.depthRate)} per s; masks (detector) ${fmt(s.masks)} ms; lift ${fmt(s.lift, 2)} ms; 3D render ${fmt(s.render, 2)} ms (CPU side); ${s.people} people`);
+    lines.push(`World calibration: ${world.mod.calibText()}`);
+  }
   lines.push('');
   lines.push(`${pad('Stage (ms)', 52)}${padl('frame', 9)}${padl('median', 9)}${padl('p99', 9)}${padl('worst', 9)}`);
   for (const r of rows) lines.push(`${pad(r.label, 52)}${padl(fmt(r.cur, 2), 9)}${padl(fmt(r.med, 2), 9)}${padl(fmt(r.p99, 2), 9)}${padl(fmt(r.max, 2), 9)}`);
@@ -1199,6 +1264,7 @@ async function report() {
 
 async function loop() {
   if (!running) return;
+  const started = now();
   if (!busy && session && (replay || video.videoWidth)) {
     busy = true;
     try {
@@ -1213,8 +1279,13 @@ async function loop() {
     if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
     vctx.drawImage(video, 0, 0, W, H);
   }
-  if (replay) nextTick(loop); else requestAnimationFrame(loop);
+  if (replay) nextTick(loop);
+  else if (world.ready) {          // world view: the next frame starts as soon as this one is done, at most at the camera's rate
+    const wait = started + 1000 / camFps() - now();
+    if (wait > 2) setTimeout(loop, wait); else nextTick(loop);
+  } else requestAnimationFrame(loop);
 }
+function camFps() { const tr = stream && stream.getVideoTracks()[0], s = tr && tr.getSettings ? tr.getSettings() : {}; return s.frameRate > 1 ? s.frameRate : 30; }
 /* The replay source runs frames back to back (a MessageChannel tick, not requestAnimationFrame), so its FPS is the
    pipeline's own rate and is not capped or throttled by the display. */
 const tickCh = new MessageChannel(), tickQ = [];
@@ -1246,7 +1317,7 @@ const cam = { facing: MOBILE ? 'environment' : 'user', flipped: false, deviceId:
    give an id-like string as the label; that is not shown either). */
 function camName(id) {
   const l = (cam.labels.get(id) || '').trim();
-  return l && l !== id && !/^[A-Za-z0-9+/=]{32,}$/.test(l) ? l : '';    // base64 or hex ids are 32+ such characters
+  return l && l !== id && !/^[A-Za-z0-9+/=]{32,}$/.test(l) && !/[\\/]/.test(l) ? l : '';   // base64 or hex ids are 32+ such characters; a label with a slash is a file path (a test camera), not shown
 }
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* storage blocked */ } }
@@ -1333,6 +1404,8 @@ async function startStream(kind) {
 
 function stopStream() {
   running = false; replay = null; startSeq++;   // also cancels a start that is still loading its model
+  if (world.mod) world.mod.stop();
+  lastDet = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; video.pause(); video.srcObject = null; video.removeAttribute('src'); $('btnStop').disabled = true;
 }
@@ -1398,6 +1471,44 @@ function buildChips() {                                           // quick picks
   }
   $('classFilter').placeholder = list.slice(0, 3).join(', ');
 }
+
+function worldOpts() {
+  return { tagSide: Math.max(0.02, parseFloat($('wTag').value) / 100 || 0.16), camH: Math.max(0.1, parseFloat($('wCamH').value) || 1.2),
+           depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value };
+}
+async function setWorld(on) {
+  world.on = on; $('worldOn').checked = on;
+  $('main').classList.toggle('world-on', on); $('world').hidden = !on; $('worldOpts').hidden = !on;
+  $('worldPill').textContent = on ? 'on' : 'off'; $('worldPill').className = `pill ${on ? 'on' : 'off'}`;
+  if (!on) {
+    world.ready = false; if (world.mod) world.mod.stop();
+    if (world.prevMode) { const m = world.prevMode; world.prevMode = null; await setMode(m); }
+    resetStats('world view off'); showStats(true); return;
+  }
+  if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
+  try {
+    if (!world.mod) {
+      world.loading = world.loading || import('./world.js?v=2026-12-03a').then(async m => {
+        await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow },
+                     { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
+        return m;
+      });
+      world.mod = await world.loading;
+    }
+    world.mod.setOptions(worldOpts());
+    if (!world.on) return;                                         // switched off while it loaded
+    world.ready = true; resetStats('world view on'); showStats(true);
+    const s = world.mod.stats();
+    status(`World view ready: pose on ${ep2name(s.ep)}, depth on ${s.depthEp === '-' ? 'nothing (it did not load)' : ep2name(s.depthEp)}.` + (running && !replay ? '' : ' Start the webcam to see people in 3D.') + (s.err ? ' ' + s.err : ''), !!s.err);
+  } catch (e) {
+    world.loading = null; world.ready = false;
+    status(`World view could not start: ${e.message || e}`, true); $('worldMsg').textContent = `Could not start: ${e.message || e}`;
+  }
+}
+$('worldOn').addEventListener('change', e => setWorld(e.target.checked));
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+$('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration(); });
+$('wView').addEventListener('click', () => { if (world.mod) world.mod.resetView(); });
 
 $('btnCam').addEventListener('click', () => startStream('cam'));
 $('btnScreen').addEventListener('click', () => startStream('screen'));
