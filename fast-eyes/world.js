@@ -338,24 +338,18 @@ function fitDepth(W, H, ppl) {
   if (!S.calib || !S.disp) return;
   const inBox = (u, v) => ppl.some(p => u > p.box[0] - 10 && u < p.box[2] + 10 && v > p.box[1] - 10 && v < p.box[3] + 10);
   if (S.calib.mode === 'tag') {
-    let pts = [];
+    const pts = [];
     for (const s of S.calib.samples) { if (inBox(s.u, s.v)) continue; const d = dispAt(s.u, s.v, W, H, 1); if (d > 0) pts.push([d, 1 / s.z, s.z]); }
-    if (pts.length < 8) { S.fit = S.fit && { ...S.fit, stale: true }; return; }
-    const zs = pts.map(p => p[2]), spread = Math.max(...zs) / Math.min(...zs) > 1.15;
-    const solveAB = P => {
-      if (!spread) { let num = 0, den = 0; for (const [d, w] of P) { num += d * w; den += d * d; } return { a: num / den, b: 0 }; }
-      let sd = 0, sw = 0, sdd = 0, sdw = 0; const n = P.length;
-      for (const [d, w] of P) { sd += d; sw += w; sdd += d * d; sdw += d * w; }
-      const a = (n * sdw - sd * sw) / (n * sdd - sd * sd); return { a, b: (sw - a * sd) / n };
-    };
-    let f = solveAB(pts);
-    const res = pts.map(([d, w]) => w - (f.a * d + f.b)), mad = median(res.map(Math.abs)) * 1.4826 + 1e-6;
-    const kept = pts.filter((_, i) => Math.abs(res[i]) < 3 * mad);
-    if (kept.length >= 8) { f = solveAB(kept); pts = kept; }
-    if (!(f.a > 0)) { S.fit = S.fit && { ...S.fit, stale: true }; return; }
-    const err = median(pts.map(([d, , z]) => Math.abs(1 / (f.a * d + f.b) - z) / z));
-    S.fit = { ...f, n: pts.length, err, terms: spread ? 2 : 1, stale: false };
+    const f = fitAB(pts);
+    S.fit = f ? { ...f, stale: false } : S.fit && { ...S.fit, stale: true };
     return;
+  }
+  // no tag, but the 8x8 depth sensor: its measured distances give the scale and the offset (preferred to any assumption)
+  if (S.tof) {
+    const pts = [];
+    for (const s of S.tof.samples(S.K)) { const d = dispAt(s.u, s.v, W, H, 2); if (d > 0) pts.push([d, 1 / s.z, s.z]); }
+    const f = fitAB(pts);
+    if (f) { S.fit = { ...f, how: 'tof', stale: false }; return; }
   }
   // no tag: relative points in the lower band of the image (z_rel = 1/d)
   const K = S.K, pts = [];
@@ -413,6 +407,25 @@ function personDisp(p, W, H) {       // the depth map at the joints whose size w
   const kp = p.kp, ds = [];
   for (const j of [0, 1, 2, 5, 6]) if (kp[3 * j + 2] > 0.5) { const d = dispAt(kp[3 * j], kp[3 * j + 1], W, H); if (d > 0) ds.push(d); }
   return median(ds);
+}
+/* Fit 1/z = a*d + b to points [disparity, 1/z, z] (both terms when the depths spread enough, else b = 0), one pass of
+   outlier removal; null when fewer than 8 points or the fit is not usable. Used for the tag and the 8x8 sensor. */
+function fitAB(pts) {
+  if (pts.length < 8) return null;
+  const zs = pts.map(p => p[2]), spread = Math.max(...zs) / Math.min(...zs) > 1.15;
+  const solveAB = P => {
+    if (!spread) { let num = 0, den = 0; for (const [d, w] of P) { num += d * w; den += d * d; } return { a: num / den, b: 0 }; }
+    let sd = 0, sw = 0, sdd = 0, sdw = 0; const n = P.length;
+    for (const [d, w] of P) { sd += d; sw += w; sdd += d * d; sdw += d * w; }
+    const a = (n * sdw - sd * sw) / (n * sdd - sd * sd); return { a, b: (sw - a * sd) / n };
+  };
+  let f = solveAB(pts);
+  const res = pts.map(([d, w]) => w - (f.a * d + f.b)), mad = median(res.map(Math.abs)) * 1.4826 + 1e-6;
+  const kept = pts.filter((_, i) => Math.abs(res[i]) < 3 * mad);
+  if (kept.length >= 8) { f = solveAB(kept); pts = kept; }
+  if (!(f.a > 0)) return null;
+  const err = median(pts.map(([d, , z]) => Math.abs(1 / (f.a * d + f.b) - z) / z));
+  return { ...f, n: pts.length, err, terms: spread ? 2 : 1 };
 }
 function ransacPlane(P) {
   let best = null; const zs = median(P.map(p => p[2])), tol = 0.04 * zs;
@@ -678,6 +691,7 @@ export function draw2d(ctx, k = 1) {
   const c = S.calib && S.calib.mode === 'tag' ? S.calib.corners : (S.tag.last && now() - S.tag.lastAt < 500 ? S.tag.last : null);
   if (c) { ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2 * k; ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath(); ctx.stroke(); }
   if (S.arm) S.arm.draw2d(ctx, k, project);       // where the 3D view puts the arm, on the video
+  if (S.tof) S.tof.draw2d(ctx, k, S.K);            // the 8x8 sensor's zones on the video
   // tracked things: id and state at the top of their last box
   ctx.font = `600 ${11 * k}px ui-monospace, Menlo, monospace`;
   for (const tr of S.objs) {
@@ -733,7 +747,7 @@ function setupScene() {
 }
 /* Stage 3: the arm module (arm.js) draws into this scene and reads the calibration and the people. */
 export function armHost() {
-  return { scene, W3, calib: () => S.calib, tracks: () => S.tracks, markDirty: () => { dirty = true; } };
+  return { scene, renderer, W3, calib: () => S.calib, tracks: () => S.tracks, markDirty: () => { dirty = true; } };
 }
 function project(w) {               // world point -> pixel of the analysed frame (null behind the camera)
   if (!S.calib || !S.calib.Rw || !S.K) return null;
@@ -746,6 +760,9 @@ export function viewArm() {          // the 3D camera close to the arm, from the
   const eye = add(add([ab[0], ab[1], 0.45], mul(d, 0.75)), mul(side, 0.35));
   userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3([ab[0], ab[1], 0.18])); controls.update(); dirty = true;
 }
+export function setTof(m) { S.tof = m; dirty = true; }
+export function dispProbe(u, v) { return S.K && S.disp ? dispAt(u, v, S.K.W, S.K.H, 2) : NaN; }   // for tests
+export function intrinsicsNow() { return S.K; }
 export function setArm(m) { S.arm = m; dirty = true; zoneDirty = true; if (!userMovedView) placeView(); }
 export function resetView() { userMovedView = false; zoneDirty = true; placeView(); dirty = true; }
 function placeView() {
@@ -899,6 +916,7 @@ export function calibText() {
   if (!c) return `Looking for AprilTag 36h11 #0 (tag side ${(S.opt.tagSide * 100).toFixed(1)} cm)… ${S.tag.obs.length} sightings so far.${S.tag.rejected ? ` ${S.tag.rejected} lock(s) rejected (last: ${S.tag.why}).` : ''}`;
   const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
     : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
+    : fit.how === 'tof' ? `depth scale and offset measured by the 8×8 depth sensor on ${fit.n} zones (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'person' ? `depth scale from body size (eyes ${EYE_M * 1000} mm, shoulders ${SHOULDER_M * 100} cm apart: adult averages, assumed)`
     : fit.how === 'objects' ? `depth scale from the typical sizes of ${S.objN || 'the'} thing(s) in view (a cup 10 cm, a book 23 cm, a teddy 30 cm…: assumed)`
     : fit.how === 'plane' ? `depth scale from the assumed height above that plane` : `depth scale from an assumed scene depth of ${ASSUMED_SCENE_Z} m (no plane found, nobody in view yet)`;
@@ -919,6 +937,7 @@ function hud() {
     `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB`,
     `zone   ${S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
     ...(S.arm ? [S.arm.hudLine(KP)] : []),
+    ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
   if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
@@ -928,7 +947,7 @@ function calibShort() {
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
   const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
-    : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
   const h = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
   return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : 'remembered'} · plane ${S.plane.n ? 'from depth' : 'level, ASSUMED'} · ${fs}`;

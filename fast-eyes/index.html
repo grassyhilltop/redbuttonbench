@@ -144,10 +144,11 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 .main.world-on #textCard { display: none; }     /* OCR is off while the world view runs */
 @media (max-width: 900px) { .main.world-on .duo { grid-template-columns: minmax(0, 1fr); } #duo { order: 0; } }
 </style>
-<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
-  "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
-  "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.7/src/URDFLoader.js" } }</script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.7/src/URDFLoader.js",
+  "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.4.0/dist/spark.module.js" } }</script>
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
 <script src="ocr.js?v=2026-12-02d"></script>
 </head>
@@ -242,19 +243,42 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
           <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
           <div class="row"><button id="wGraph" type="button">Scene graph (JSON)</button><button id="wRec" type="button">Record 10 s</button><span class="status" id="wRecStatus"></span></div>
+          <div class="check"><input id="scanOn" type="checkbox"><label for="scanOn">Room scan (Gaussian splats) in the 3D view</label></div>
+          <div id="scanOpts" hidden style="display:grid;gap:8px">
+            <div class="row"><button id="scanSample" type="button">Load the sample room</button><label class="note" for="scanFile">or your own scan</label><input id="scanFile" type="file" accept=".ply,.spz,.splat,.ksplat,.sog" style="max-width:220px"></div>
+            <div class="row" style="justify-content:space-between"><label for="scanPlace" class="note">Place it: x, y, z (m), turn (°), scale</label><input id="scanPlace" type="text" value="0, 0, 0, 0, 1" style="width:170px"></div>
+            <div class="status" id="scanStatus" aria-live="polite"></div>
+            <p class="note" style="margin:0">Drawn with Spark (MIT; 3 MB, loaded when first used). Your own scan (Scaniverse, Polycam, Luma…: .ply, .spz, .splat, .ksplat or .sog) is read in this browser and never uploaded; line it up with the fields above (x, y on the floor, z up, from the tag centre or, without a tag, from the point below the camera). The sample is a made-up room (43,711 splats, 1.4 MB), not a scan. Display only.</p>
+          </div>
+          <div class="check"><input id="tofOn" type="checkbox"><label for="tofOn">8×8 depth sensor (DFRobot SEN0628) next to the camera</label></div>
+          <div id="tofOpts" hidden style="display:grid;gap:8px">
+            <div class="row"><button id="tofConnect" type="button">Connect the sensor (USB)…</button>
+              <select id="tofOrient" style="width:auto" aria-label="Sensor orientation"><option value="upright">upright, USB port down</option><option value="rot90">turned 90°</option><option value="rot180">upside down</option><option value="rot270">turned 270°</option></select>
+              <span class="check" style="margin:0"><input id="tofMirror" type="checkbox"><label for="tofMirror">mirror</label></span></div>
+            <div class="row" style="justify-content:space-between"><label for="tofFov" class="note">Its field of view, ° (VL53L7CX: 60)</label><input id="tofFov" type="number" min="20" max="90" step="1" value="60"></div>
+            <div class="status" id="tofStatus" aria-live="polite"></div>
+            <p class="note" style="margin:0">Tape it next to the webcam, facing the same way. The dots on the video are its 64 zones (warm near, cool far): wave a hand on one side and check the dots there change, else change the orientation. While it sends readings the depth's scale and offset are measured from its distances instead of assumed: no tag needed. It only reads (stock firmware, or the airqual firmware's JSON).</p>
+          </div>
           <div class="check"><input id="armOn" type="checkbox"><label for="armOn">Robot arm (SO-101) in the 3D view</label></div>
           <div id="armOpts" hidden style="display:grid;gap:8px">
             <div class="row" style="justify-content:space-between"><label for="armBase" class="note">Arm base x, y (m) from the tag centre (x along its top edge, y towards its top) and the way it faces, ° from x; empty: 0, 0.25, −90 (25 cm beyond the tag's top edge, facing the tag)</label><input id="armBase" type="text" placeholder="0, 0.25, -90" style="width:150px"></div>
             <div class="row"><button id="armView" type="button">View the arm</button></div>
             <div class="row" style="justify-content:space-between"><label for="armSrc" class="note">Joint angles</label>
-              <select id="armSrc" style="width:auto"><option value="sim" selected>Simulated</option><option value="usb">USB, read only (Web Serial)</option><option value="feed">Local feed (WebSocket)</option></select></div>
-            <div class="row" id="armUsbRow" hidden><button id="armConnect" type="button">Connect the arm (USB)…</button><label class="note" for="armCal">LeRobot calibration (.json, optional)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"></div>
+              <select id="armSrc" style="width:auto"><option value="sim" selected>Simulated</option><option value="usb">USB (Web Serial): the arm itself</option><option value="feed">Local feed (WebSocket)</option></select></div>
+            <div id="armUsbRow" hidden style="display:grid;gap:8px">
+              <div class="row"><button id="armConnect" type="button">Connect the arm (USB)…</button><button id="armCheck" type="button">Check servos</button><button id="armTorque" type="button">Release torque…</button></div>
+              <div class="row"><button id="armMid" type="button">1 · Set middle</button><button id="armRange" type="button">2 · Record range</button><button id="armCalDl" type="button">Download calibration</button><button id="armCalForget" type="button">Forget</button></div>
+              <div class="tablewrap"><table class="t" id="armCalTable"></table></div>
+              <div class="status" id="armCalStatus" aria-live="polite"></div>
+              <div class="row"><label class="note" for="armCal">Or load a LeRobot calibration (.json)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"></div>
+              <p class="note" style="margin:0"><b>Calibrate a fresh arm here:</b> connect, Check servos (finds ids 1–6, model, voltage, torque); if the torque is on, hold the arm and Release torque (it goes limp); move every joint to the middle of its travel (upright, gripper half open) and press 1 · Set middle; press 2 · Record range and move each joint slowly to both ends, then press it again to stop. If a joint turns the wrong way in 3D, tick it. The calibration stays in this browser; Download gives it in LeRobot's format (not yet checked with LeRobot). The page never turns torque on, never moves the arm and never writes the servos' memory.</p>
+            </div>
             <div class="row" id="armFeedRow" hidden style="justify-content:space-between"><label for="armWs" class="note">Feed URL</label><input id="armWs" type="text" value="ws://127.0.0.1:8765" style="width:200px"></div>
             <div class="status" id="armStatus" aria-live="polite"></div>
-            <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, 0.8 m ahead of the camera, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6) and sends nothing but READ requests: no torque, no motion. <b>Do not connect over USB while another program (LeRobot, the stop-zone loop) is driving the arm</b>: two programs on one servo bus can garble each other's packets, including that program's motor commands. Use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
+            <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, 0.8 m ahead of the camera, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6); apart from reads it sends only torque off, when you ask: no torque on, no motion. <b>Do not connect over USB while another program (LeRobot, the stop-zone loop) is driving the arm</b>: two programs on one servo bus can garble each other's packets, including that program's motor commands. Use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
           </div>
         </div>
-        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small, It works with no setup: without a tag the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
+        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small. It works with no setup: without a tag the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
 
       <div class="card">
@@ -1570,7 +1594,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03k').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-03m').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -1598,7 +1622,7 @@ $('wRec').addEventListener('click', () => {
 $('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration(); });
 $('wView').addEventListener('click', () => { if (world.mod) world.mod.resetView(); });
 
-/* Stage 3: the SO-101 arm (arm.js, loaded on first use). Display only; USB is read only. */
+/* Stage 3: the SO-101 arm (arm.js, loaded on first use). Display only; over USB it reads, and sends torque off on request. */
 const arm = { mod: null, loading: null, timer: 0 };
 function armBaseOpt() {
   const v = $('armBase').value.trim(); if (!v) return null;
@@ -1612,7 +1636,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-03c').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-03d').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setVisible(true); world.mod.setArm(arm.mod); armSrcUi();
@@ -1636,8 +1660,90 @@ $('armConnect').addEventListener('click', async () => {
 });
 $('armCal').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f || !arm.mod) return;
-  try { arm.mod.setCalibration(await f.text(), f.name); } catch (err) { $('armStatus').textContent = `That calibration file was not understood: ${err.message || err}`; }
+  try { arm.mod.setCalibration(await f.text(), f.name); calSay(`Loaded ${f.name}.`); } catch (err) { calSay(`That calibration file was not understood: ${err.message || err}`, true); }
 });
+/* The room scan (scan.js with Spark, loaded on first use). */
+const scan = { mod: null };
+function scanPlace() { const p = $('scanPlace').value.split(/[ ,]+/).map(Number); return p.length === 5 && p.every(isFinite) ? p : null; }
+async function scanMod() {
+  if (scan.mod) return scan.mod;
+  if (!world.mod) throw new Error('the world view is still loading');
+  $('scanStatus').textContent = 'Loading the splat renderer (Spark, 3 MB)…';
+  const m = await import('./scan.js?v=2026-12-03a'); m.init(world.mod.armHost()); m.setPlace(scanPlace()); scan.mod = m; return m;
+}
+async function scanLoad(src) {
+  try { const m = await scanMod(); $('scanStatus').textContent = `Loading ${src.name}…`; await m.load(src); m.setVisible(true); $('scanStatus').textContent = m.status(); }
+  catch (e) { $('scanStatus').textContent = `Room scan: ${e.message || e}`; }
+}
+$('scanOn').addEventListener('change', e => { $('scanOpts').hidden = !e.target.checked; if (scan.mod) scan.mod.setVisible(e.target.checked); });
+$('scanSample').addEventListener('click', () => scanLoad({ url: 'scans/sample-room.splat', name: 'the sample room' }));
+$('scanFile').addEventListener('change', async e => { const f = e.target.files[0]; if (f) scanLoad({ bytes: new Uint8Array(await f.arrayBuffer()), name: f.name }); });
+$('scanPlace').addEventListener('change', () => { if (scan.mod && !scan.mod.setPlace(scanPlace())) $('scanStatus').textContent = 'Place: five numbers, x, y, z, turn, scale.'; });
+
+/* The 8x8 depth sensor (tof.js, loaded on first use). */
+const tof = { mod: null, timer: 0 };
+function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)) }; }
+async function setTofOn(on) {
+  $('tofOpts').hidden = !on; clearInterval(tof.timer);
+  if (!on) { if (tof.mod) await tof.mod.disconnect(); if (world.mod) world.mod.setTof(null); return; }
+  if (!world.mod) { $('tofStatus').textContent = 'The world view is still loading; try again in a moment.'; $('tofOn').checked = false; $('tofOpts').hidden = true; return; }
+  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-03a'); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
+  catch (e) { $('tofStatus').textContent = `The sensor code did not load: ${e.message || e}`; return; }
+  tof.timer = setInterval(() => { $('tofStatus').textContent = tof.mod.status(); }, 500);
+}
+$('tofOn').addEventListener('change', e => setTofOn(e.target.checked));
+$('tofConnect').addEventListener('click', async () => {
+  if (!tof.mod) return;
+  try { await tof.mod.connect(); } catch (e) { $('tofStatus').textContent = `Sensor: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`; }
+});
+for (const id of ['tofOrient', 'tofMirror', 'tofFov']) $(id).addEventListener('change', () => { if (tof.mod) tof.mod.setOptions(tofOpts()); });
+function calSay(t, bad) { $('armCalStatus').textContent = t; $('armCalStatus').classList.toggle('err', !!bad); }
+function calTable() {
+  if (!arm.mod || $('armUsbRow').hidden) return;
+  const rows = arm.mod.calRows(), f = (v, d = 0) => v == null || !isFinite(v) ? '–' : v.toFixed(d);
+  const t = $('armCalTable');
+  if (!t.tBodies.length) {
+    t.innerHTML = '<thead><tr><th>Joint</th><th>Id</th><th>Raw</th><th>Angle °</th><th>Range °</th><th>Flip</th></tr></thead><tbody></tbody>';
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${r.joint.replace('_', ' ')}</td><td>${r.id}</td><td></td><td></td><td></td><td><input type="checkbox" aria-label="${r.joint} turns the other way"></td>`;
+      tr.querySelector('input').addEventListener('change', e => arm.mod.setFlip(r.joint, e.target.checked));
+      t.tBodies[0].appendChild(tr);
+    }
+  }
+  rows.forEach((r, i) => { const c = t.tBodies[0].rows[i].cells; c[2].textContent = f(r.raw); c[3].textContent = f(r.deg); c[4].textContent = f(r.rangeDeg); const cb = c[5].firstChild; if (document.activeElement !== cb) cb.checked = r.flip; });
+  $('armRange').textContent = arm.mod.recording() ? 'Stop recording' : '2 · Record range';
+}
+setInterval(calTable, 300);
+$('armCheck').addEventListener('click', async () => {
+  if (!arm.mod) return;
+  calSay('Checking ids 1–6…');
+  try {
+    const s = await arm.mod.checkServos(), found = s.filter(x => x.found);
+    calSay(found.length ? `${found.length} of 6 servos answer: ` + s.map(x => x.found ? `${x.id} ${x.joint.replace('_', ' ')} (model ${x.model}, ${x.volts} V, ${x.tempC} °C, torque ${x.torque ? 'ON' : 'off'}${x.homing ? `, offset ${x.homing}` : ''})` : `${x.id} no answer`).join('; ') + (found.some(x => x.torque) ? '. Torque is on: hold the arm and press Release torque to move it by hand.' : '.')
+      : 'No servo answered. Is the arm powered (its own supply, not just USB) and is this its serial port?', !found.length);
+  } catch (e) { calSay(e.message || String(e), true); }
+});
+let torqueArm = 0;
+$('armTorque').addEventListener('click', async () => {
+  if (!arm.mod) return;
+  if (Date.now() - torqueArm > 5000) { torqueArm = Date.now(); $('armTorque').textContent = 'Holding it? Click again'; setTimeout(() => { $('armTorque').textContent = 'Release torque…'; }, 5000); calSay('The arm will go limp and fall if nothing holds it. Hold it, then click again within 5 s.'); return; }
+  torqueArm = 0; $('armTorque').textContent = 'Release torque…';
+  try { const ok = await arm.mod.releaseTorque(); calSay(`Torque off on ${ok.filter(Boolean).length} of 6 servos. Move the joints by hand now.`, !ok.every(Boolean)); } catch (e) { calSay(e.message || String(e), true); }
+});
+$('armMid').addEventListener('click', () => { if (!arm.mod) return; try { arm.mod.setMiddle(); calSay('Middle set. Now press 2 · Record range and move each joint to both ends.'); } catch (e) { calSay(e.message || String(e), true); } });
+$('armRange').addEventListener('click', () => {
+  if (!arm.mod) return;
+  try {
+    if (!arm.mod.recording()) { arm.mod.startRange(); calSay('Recording: move each joint slowly to both ends of its travel, then press Stop recording.'); }
+    else { const r = arm.mod.finishRange(); calSay(r.small.length ? `Saved, but ${r.small.join(', ')} moved less than 18°: record again moving them end to end.` : 'Calibrated and saved in this browser. If a joint turns the wrong way in 3D, tick Flip.', r.small.length > 0); }
+  } catch (e) { calSay(e.message || String(e), true); }
+});
+$('armCalDl').addEventListener('click', () => {
+  const c = arm.mod && arm.mod.lerobotCalibration(); if (!c) { calSay('Nothing to download yet: calibrate first.', true); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], { type: 'application/json' })); a.download = 'so101_follower_fast_eyes.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+$('armCalForget').addEventListener('click', () => { if (arm.mod) { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } });
 
 $('btnCam').addEventListener('click', () => startStream('cam'));
 $('btnScreen').addEventListener('click', () => startStream('screen'));
