@@ -26,6 +26,7 @@ const KP = ['nose', 'left eye', 'right eye', 'left ear', 'right ear', 'left shou
 const BONES = [[5, 7, 0.042], [7, 9, 0.036], [6, 8, 0.042], [8, 10, 0.036], [11, 13, 0.058], [13, 15, 0.046],
   [12, 14, 0.058], [14, 16, 0.046], [5, 6, 0.045], [11, 12, 0.055]];
 const TORSO = [5, 6, 11, 12];
+const ARMS = new Set([7, 8, 9, 10]);   // elbows and wrists: the only joints off the body's upright plane
 const ASSUMED_HFOV = 65;           // degrees, used only when no tag gives the focal length
 const ASSUMED_SCENE_Z = 2.5;       // metres, used only when neither a tag, a person nor a plane gives the scale
 // Body size, for the scale without a tag: adult averages. Eyes (pupil to pupil) about 63 mm (Dodgson 2004, mean 63 mm);
@@ -39,7 +40,7 @@ const now = () => performance.now();
 let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
-  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 3, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35] },
+  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 3, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true },
   objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
   K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
@@ -123,6 +124,7 @@ async function makeSession(m, warm) {
 export async function init(apiIn, elIn) {
   api = apiIn; el = elIn;
   setupScene();
+  el.hud.addEventListener('click', () => { S.hudFull = !S.hudFull; hud(); });
   api.status(`World view: downloading ${WORLD_MODELS.pose.name} (${(WORLD_MODELS.pose.bytes / 1e6).toFixed(1)} MB) and ${WORLD_MODELS.depth.name} (${(WORLD_MODELS.depth.bytes / 1e6).toFixed(1)} MB)…`);
   await api.ensureRuntime();
   const [pw, ph] = [WORLD_MODELS.pose.w, WORLD_MODELS.pose.h];
@@ -147,6 +149,7 @@ export function setOptions(o) {
   if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
   if (o.depthSize && o.depthSize !== before.depthSize) { S.disp = null; }
   zoneDirty = true;
+  if (cloud && !S.opt.cloud) cloud.visible = false;
 }
 export function resetCalibration() {
   S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
@@ -182,7 +185,7 @@ export async function frame(src, W, H, T, det) {
   if (S.depth && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
     t = now(); await runDepth(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
     S.depthRuns.push(now()); while (S.depthRuns.length && now() - S.depthRuns[0] > 3000) S.depthRuns.shift();
-    t = now(); fitDepth(W, H, ppl); T.wFit = now() - t;
+    t = now(); fitDepth(W, H, ppl); updateCloud(src, W, H, ppl); T.wFit = now() - t;
   }
   // 4. lift, filter, track
   t = now(); lift(ppl, W, H); T.wLift = now() - t + (T.wFit || 0); T.wFit = 0; rec('lift', T.wLift);
@@ -320,7 +323,7 @@ function lockTag(W, H) {
 function assumeCalibration(W, H) {
   S.K = intrinsics(W, H, null);
   S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: S.K.hfov, fSrc: S.K.src, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
-  S.sizeK = null; S.objK = null; S.objCue = null;
+  S.sizeK = null; S.objK = null; S.objCue = null; S.hHist = [];
   setPlaneFrame([0, -1, 0]);           // level camera until the depth shows a plane
   S.calib.plane = 'level (assumed)';
   resetView();
@@ -372,6 +375,41 @@ function fitDepth(W, H, ppl) {
   const ks = [];
   for (const p of ppl) { const zs = sizeZ(p), d = personDisp(p, W, H); if (isFinite(zs) && d > 0) ks.push(zs * d); }
   if (ks.length) { const kNow = median(ks); S.sizeK = S.sizeK ? Math.exp(0.75 * Math.log(S.sizeK) + 0.25 * Math.log(kNow)) : kNow; }
+  // better, when people's feet are in view: the floor in front of them. The camera level at height h above the floor
+  // (h from the feet, at the body-size scale) puts a floor pixel at row v at depth z = h f / (v - cy): hundreds of metric
+  // points, so the fit gets the depth map's offset as well as its scale and far walls stop running away. The people
+  // stay in the fit as anchors at their body-size distance. Used only if the fit holds together (median error < 12%).
+  // the camera's height straight from the image: a person's body-size distance and the row their ankles are on
+  // (h = z (v - cy) / f + 8 cm), so it does not wait on the depth fit it feeds
+  const hs = [];
+  for (const p of ppl) {
+    const zs = sizeZ(p), an = [15, 16].filter(j => p.kp[3 * j + 2] > 0.5).map(j => p.kp[3 * j + 1]);
+    if (isFinite(zs) && an.length) { const v = Math.max(...an); if (v > S.K.cy + 0.05 * H) hs.push(zs * (v - S.K.cy) / S.K.f + 0.08); }
+  }
+  if (hs.length) { (S.hHist = S.hHist || []).push(median(hs)); if (S.hHist.length > 40) S.hHist.shift(); }
+  // trusted only when steady (the last 40 depth maps agree within 15%); otherwise the typed (assumed) camera height
+  const hh = S.hHist || [], hq = hh.length >= 10 ? [quant(hh, 0.25), quant(hh, 0.5), quant(hh, 0.75)] : null;
+  const steady = hq && (hq[2] - hq[0]) / hq[1] < 0.15 && hq[1] > 0.3 && hq[1] < 4;
+  if (S.sizeK || steady) {
+    const h = steady ? hq[1] : S.opt.camH, K = S.K, fp = [];
+    { const c = S.calib; c.hEst = h; c.o = mul(c.nrm, -h); c.camHeight = h; c.hFrom = steady ? 'feet' : 'typed'; zoneDirty = true; }
+    const feet = ppl.flatMap(p => [15, 16].filter(j => p.kp[3 * j + 2] > 0.5).map(j => p.kp[3 * j + 1]));
+    const v0 = Math.max(K.cy + 0.06 * H, feet.length ? Math.min(...feet) - 0.02 * H : K.cy + 0.25 * H);
+    const boxes = [...ppl.map(p => p.box), ...S.objs.filter(o => o.box && now() / 1000 - o.lastSeen < 1).map(o => o.box)];
+    for (let v = v0; v < H - 2; v += H / 60) for (let u = W * 0.03; u < W * 0.97; u += W / 64) {
+      if (boxes.some(b => u > b[0] && u < b[2] && v > b[1] - 4 && v < b[3] + 4)) continue;
+      const z = h * K.f / (v - K.cy); if (!(z > 0.3 && z < 15)) continue;
+      const d = dispAt(u, v, W, H, 1); if (d > 0) fp.push([d, 1 / z, z]);
+    }
+    if (fp.length >= 40) {
+      for (const p of ppl) { const zs = sizeZ(p), d = personDisp(p, W, H); if (isFinite(zs) && d > 0) for (let i = 0; i < 8; i++) fp.push([d, 1 / zs, zs]); }
+      const f = fitAB(fp);
+      if (f && f.terms === 2 && f.err < 0.12) {
+        if (S.fit && S.fit.how === 'floor') { f.a = 0.8 * S.fit.a + 0.2 * f.a; f.b = 0.8 * S.fit.b + 0.2 * f.b; }   // smoothed: the scene does not breathe
+        S.fit = { ...f, how: 'floor', stale: false }; return;
+      }
+    }
+  }
   const n = S.calib.nrm;
   let k = NaN, how = '', hRel = NaN;
   if (S.plane.n && pts.length > 30) hRel = median(pts.map(p => -dot(n, p)).filter(x => x > 0));
@@ -402,6 +440,13 @@ function sizeZ(p) {
   if (vis(1) && vis(2) && px(1, 2) > 8) zs.push(f * EYE_M / px(1, 2));
   if (vis(5) && vis(6) && px(5, 6) > 24) zs.push(f * SHOULDER_M / px(5, 6));
   return zs.length ? Math.min(...zs) : NaN;
+}
+/* Body-size distance only when the eyes and the shoulders agree on it (within 25%), else null. */
+function sizeZBoth(p) {
+  const kp = p.kp, f = S.K.f, vis = j => kp[3 * j + 2] > 0.5, px = (a, b) => Math.hypot(kp[3 * a] - kp[3 * b], kp[3 * a + 1] - kp[3 * b + 1]);
+  if (!(vis(1) && vis(2) && vis(5) && vis(6)) || px(1, 2) < 8 || px(5, 6) < 24) return null;
+  const ze = f * EYE_M / px(1, 2), zs = f * SHOULDER_M / px(5, 6);
+  return Math.max(ze, zs) / Math.min(ze, zs) < 1.25 ? (ze + zs) / 2 : null;
 }
 function personDisp(p, W, H) {       // the depth map at the joints whose size was measured (eyes, nose, shoulders)
   const kp = p.kp, ds = [];
@@ -440,6 +485,46 @@ function ransacPlane(P) {
   return best && { n: best.n, inliers: best.cnt / P.length };
 }
 
+/* ---------- the scene: the depth map as coloured points ---------- */
+// Every 2nd depth pixel (about 31,000 points at 476x266) back-projected with the current depth fit and coloured from the
+// video, rebuilt on each depth map. People are left out (they are the mannequins); points nearer than 15 cm or
+// farther than 12 m are dropped.
+const CLOUD_STEP = 2, CLOUD_MAX_M = 12;
+let cloud = null, cloudCv = null, cloudCtx = null;
+const SRGB = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+function updateCloud(src, W, H, ppl) {
+  if (!S.opt.cloud || !S.disp || !S.fit || !S.calib || !S.calib.Rw) { if (cloud) cloud.visible = false; S.cloudN = 0; return; }
+  const gw = Math.floor(S.dW / CLOUD_STEP), gh = Math.floor(S.dH / CLOUD_STEP), n = gw * gh;
+  if (!cloud || cloud.userData.n !== n) {
+    if (cloud) { scene.remove(cloud); cloud.geometry.dispose(); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
+    cloud = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.04, vertexColors: true, sizeAttenuation: true }));
+    cloud.frustumCulled = false; cloud.userData.n = n; scene.add(cloud);
+  }
+  if (!cloudCv) { cloudCv = document.createElement('canvas'); cloudCtx = cloudCv.getContext('2d', { willReadFrequently: true }); }
+  if (cloudCv.width !== gw || cloudCv.height !== gh) { cloudCv.width = gw; cloudCv.height = gh; }
+  cloudCtx.drawImage(src, 0, 0, W, H, 0, 0, gw, gh);
+  const px = cloudCtx.getImageData(0, 0, gw, gh).data, pos = cloud.geometry.attributes.position.array, col = cloud.geometry.attributes.color.array;
+  const K = S.K, c = S.calib, boxes = ppl.map(p => p.box);
+  let k = 0;
+  for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+    const x = gx * CLOUD_STEP + 1, y = gy * CLOUD_STEP + 1, u = (x + 0.5) * W / S.dW, v = (y + 0.5) * H / S.dH;
+    if (boxes.some(b => u > b[0] && u < b[2] && v > b[1] && v < b[3])) continue;
+    const z = zFromDisp(S.disp[y * S.dW + x]);
+    if (!(z > 0.15 && z < CLOUD_MAX_M)) continue;
+    const q = [z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z], d = sub(q, c.o);
+    const wx = dot(c.Rw[0], d), wy = dot(c.Rw[1], d), wz = dot(c.Rw[2], d);
+    if (wz < -0.3) continue;                                    // below the floor: depth noise
+    pos[3 * k] = wx; pos[3 * k + 1] = wz; pos[3 * k + 2] = -wy;   // world -> three.js (as W3)
+    const i = 4 * (gy * gw + gx); col[3 * k] = SRGB[px[i]]; col[3 * k + 1] = SRGB[px[i + 1]]; col[3 * k + 2] = SRGB[px[i + 2]];
+    k++;
+  }
+  cloud.geometry.setDrawRange(0, k); cloud.geometry.attributes.position.needsUpdate = true; cloud.geometry.attributes.color.needsUpdate = true;
+  cloud.visible = true; S.cloudN = k; dirty = true;
+}
+
 /* ---------- lifting and tracking ---------- */
 function toWorld(p) { const c = S.calib, q = sub(p, c.o); return [dot(c.Rw[0], q), dot(c.Rw[1], q), dot(c.Rw[2], q)]; }
 const iou = (a, b) => { const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]), x2 = Math.min(a[2], b[2]), y2 = Math.min(a[3], b[3]); const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i + 1e-9); };
@@ -464,17 +549,49 @@ function lift(ppl, W, H) {
     for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) z[j] = flat ? zs : zFromDisp(dispAt(kp[3 * j], kp[3 * j + 1], W, H));
     let zp = median(TORSO.map(j => z[j]).filter(v => isFinite(v)));
     if (!isFinite(zp)) zp = median([...z].filter(v => isFinite(v)));
+    // No tag: where a person stands is better read off the floor than off the depth model (a white coat on a white wall
+    // blends into it). With the floor fitted and the camera level at height h, the row of the ankles gives the distance,
+    // z = (h - 8 cm) f / (v - cy); a seated person's hips are a thigh (0.42 m) behind their feet. Feet hidden: the body
+    // size, when the eyes and the shoulders agree on it (within 25%) and it disagrees with the depth by more than 25%.
+    const pxd = (a, b) => Math.hypot(kp[3 * a] - kp[3 * b], kp[3 * a + 1] - kp[3 * b + 1]);
+    const visj = j => kp[3 * j + 2] > VIS_MIN;
+    const sit = [11, 12, 13, 14, 15, 16].every(visj) && (pxd(11, 13) + pxd(12, 14)) < 0.55 * (pxd(13, 15) + pxd(14, 16));
+    p.zFrom = 'depth';
+    if (!flat && S.calib.mode !== 'tag' && isFinite(zp)) {
+      const an = [15, 16].filter(j => kp[3 * j + 2] > 0.5).map(j => kp[3 * j + 1]), h = S.calib.camHeight;
+      const vA = an.length ? Math.max(...an) : NaN;
+      if (S.fit && S.fit.how === 'floor' && h > 0.2 && vA > K.cy + 0.04 * H) { zp = (h - 0.08) * K.f / (vA - K.cy) + (sit ? 0.42 : 0); p.zFrom = 'feet'; }
+      else { const sz = sizeZBoth(p); if (sz && Math.abs(zp / sz - 1) > 0.25) { zp = sz; p.zFrom = 'body size'; } }
+    }
     p.z = zp;
     if (!isFinite(zp)) { p.q = null; continue; }
+    // Upright: the person is rebuilt on a vertical plane through where they stand, facing the camera. Each joint is where
+    // its pixel's ray meets that plane, so heights come straight from the image and depth errors cannot tip the body
+    // over (the depth model alone made people lean back by 15-20 degrees). Only the elbows and wrists take their depth
+    // from the depth map (an arm reaching forward), within 0.35 m of the body.
+    const up = S.calib.Rw[2], vis = j => kp[3 * j + 2] > VIS_MIN, ray = j => [(kp[3 * j] - K.cx) / K.f, (kp[3 * j + 1] - K.cy) / K.f, 1];
+    const anchor = [11, 12].every(vis) ? [11, 12] : [5, 6].every(vis) ? [5, 6] : [...Array(17).keys()].filter(vis);
+    const ar = mul(anchor.map(ray).reduce(add), 1 / anchor.length), P = mul(ar, zp);
+    const m = unit(sub(P, mul(up, dot(up, P)))), pd = dot(m, P);      // plane: points X with m·X = pd (m: level, camera to person)
     p.q = [];                        // camera-frame joints
     for (let j = 0; j < 17; j++) {
-      if (!(kp[3 * j + 2] > VIS_MIN)) { p.q.push(null); continue; }
-      const zj = Math.min(zp + 0.45, Math.max(zp - 0.45, isFinite(z[j]) ? z[j] : zp));
-      p.q.push([zj * (kp[3 * j] - K.cx) / K.f, zj * (kp[3 * j + 1] - K.cy) / K.f, zj]);
+      if (!vis(j)) { p.q.push(null); continue; }
+      const r = ray(j), den = dot(m, r);
+      if (!(den > 0.05)) { p.q.push(null); continue; }
+      let q = mul(r, pd / den);
+      if (ARMS.has(j) && !flat && isFinite(z[j])) q = add(q, mul(m, Math.max(-0.35, Math.min(0.35, z[j] - zp))));
+      p.q.push(q);
     }
+    // sitting (thighs pointing at the camera look short next to the shins): the knees and feet come forward by a
+    // thigh's length (0.42 m, towards the camera) instead of hanging under the hips
+    if (sit) for (const j of [13, 14, 15, 16]) if (p.q[j]) {
+      const r = ray(j), fwd = mul(m, -0.42), t = dot(m, add(mul(m, pd), fwd)) / dot(m, r);   // on the plane 0.42 m nearer
+      p.q[j] = mul(r, t);
+    }
+    p.sitting = sit;
   }
   // no tag: when someone's feet are in view, the floor is 8 cm below their ankles (that sets the camera's height above it)
-  if (S.calib.mode !== 'tag') {
+  if (S.calib.mode !== 'tag' && !(S.fit && S.fit.how === 'floor')) {
     const hs = [];
     for (const p of ppl) if (p.q) for (const j of [15, 16]) if (p.q[j] && p.kp[3 * j + 2] > 0.5) hs.push(0.08 - dot(S.calib.nrm, p.q[j]));
     if (hs.length) {
@@ -515,6 +632,9 @@ const SIZE_PRIOR = { cup: 0.10, mug: 0.10, wine: 0.20, bottle: 0.25, can: 0.12, 
   guitar: 1.0, umbrella: 0.9, toothbrush: 0.19, microwave: 0.50, toaster: 0.28 };
 const MAX_THING_M = 12;            // farther than this (a guessed scale runs away on the background): not placed
 const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 60;
+// depth noise grows with distance: still within 10 cm or 4% of the distance (whichever is larger); moved when 2.5 times that
+const stillM = p => Math.max(STILL_M, 0.04 * Math.hypot(p[0] - camPos()[0], p[1] - camPos()[1], p[2] - camPos()[2]));
+const camPos = () => S.calib && S.calib.Rw ? toWorld([0, 0, 0]) : [0, 0, 0];
 const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
 
 function liftObjects(det, W, H) {
@@ -540,7 +660,7 @@ function liftObjects(det, W, H) {
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), zs = pts.map(p => p[2]);
     const lo = [quant(xs, 0.1), quant(ys, 0.1), quant(zs, 0.1)], hi = [quant(xs, 0.9), quant(ys, 0.9), quant(zs, 0.9)];
     if (lo[2] < 0.06) lo[2] = 0;                        // touches the plane: stands on it
-    const foot = Math.max(0.05, hi[0] - lo[0], hi[1] - lo[1]);   // the camera sees one face: a square footprint
+    const foot = Math.max(0.05, Math.min(hi[0] - lo[0] + 0.05, (d.x2 - d.x1) * zm / K.f));   // one face seen: a square footprint as wide as the image box at its distance
     const size = [foot, foot, Math.max(0.03, hi[2] - lo[2])];
     obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2] + size[2] / 2], size, score: d.s, n: pts.length });
   }
@@ -566,14 +686,14 @@ function liftObjects(det, W, H) {
 function updateObj(tr, o, tS) {
   tr.box = o.box; tr.lastSeen = tS; tr.seenN++; tr.score = o.score;
   if (tr.static) {             // frozen in the map: not re-estimated, unless it is seen 20 cm away three times in a row
-    if (norm(sub(o.pos, tr.frozen)) > MOVE_M) { if (++tr.moveVotes >= 3) { tr.static = false; tr.pos = o.pos; tr.anchor = o.pos.slice(); tr.stillSince = tS; tr.hist = []; tr.moveVotes = 0; tr.unfrozen = (tr.unfrozen || 0) + 1; } }
+    if (norm(sub(o.pos, tr.frozen)) > Math.max(MOVE_M, 2.5 * stillM(tr.frozen))) { if (++tr.moveVotes >= 3) { tr.static = false; tr.pos = o.pos; tr.anchor = o.pos.slice(); tr.stillSince = tS; tr.hist = []; tr.moveVotes = 0; tr.unfrozen = (tr.unfrozen || 0) + 1; } }
     else tr.moveVotes = 0;
     return;
   }
   tr.pos = tr.pos.map((v, i) => v + 0.5 * (o.pos[i] - v)); tr.size = tr.size.map((v, i) => v + 0.3 * (o.size[i] - v));
   tr.hist.push([tS, tr.pos.slice()]); while (tr.hist.length && tS - tr.hist[0][0] > 1.0) tr.hist.shift();
   if (tr.hist.length >= 2 && tS - tr.hist[0][0] > 0.2) tr.vel = mul(sub(tr.pos, tr.hist[0][1]), 1 / (tS - tr.hist[0][0]));
-  if (norm(sub(tr.pos, tr.anchor)) > STILL_M) { tr.anchor = tr.pos.slice(); tr.stillSince = tS; }   // moved: the still clock restarts
+  if (norm(sub(tr.pos, tr.anchor)) > stillM(tr.anchor)) { tr.anchor = tr.pos.slice(); tr.stillSince = tS; }   // moved: the still clock restarts
   if (tS - tr.stillSince >= S.opt.staticS && tr.seenN >= 3) { tr.static = true; tr.frozen = tr.pos.slice(); tr.vel = [0, 0, 0]; tr.frozenAt = tS; }
 }
 function ageObjects() {
@@ -596,6 +716,7 @@ function hands(J) {           // a hand: 35% of the forearm beyond the wrist (CO
   return [[9, 7, 'left hand'], [10, 8, 'right hand']].filter(([w, e]) => J[w] && J[e]).map(([w, e, n]) => [add(J[w], mul(sub(J[w], J[e]), 0.35)), n]);
 }
 function zoneCheck() {
+  if (!S.opt.zoneShow) { S.zone = { ...S.zone, alert: false, hits: [] }; return; }   // the uncalibrated v2-form zone is off by default
   const hits = [];
   if (S.calib && S.calib.Rw) for (const tr of S.tracks) {
     tr.j.forEach((w, i) => { if (w && inZone(w)) hits.push(`person ${tr.id} ${KP[i]}`); });
@@ -642,7 +763,7 @@ function buildGraph() {
     calibration: { mode: c.mode, focal_px: Math.round(c.f), focal_measured: !!c.fMeasured, camera_height_m: Math.round((c.mode === 'tag' ? c.camHeight : S.opt.camH) * 1000) / 1000,
                    camera_height_assumed: c.mode !== 'tag', depth_fit_median_error: S.fit && isFinite(S.fit.err) ? Math.round(S.fit.err * 1000) / 1000 : null },
     stop_zone: { display_only: true, source: 'stop-zone v2 default form (image rectangle + height band); not calibrated to the real guard',
-                 rect: S.opt.zone, band_m: S.opt.band, alert: S.zone.alert, inside: S.zone.hits },
+                 shown: S.opt.zoneShow, rect: S.opt.zone, band_m: S.opt.band, alert: S.zone.alert, inside: S.zone.hits },
     people, objects,
     ...(S.arm ? { arm: S.arm.graph(KP) } : {}),
   };
@@ -694,14 +815,18 @@ export function draw2d(ctx, k = 1) {
   if (S.tof) S.tof.draw2d(ctx, k, S.K);            // the 8x8 sensor's zones on the video
   // tracked things: id and state at the top of their last box
   ctx.font = `600 ${11 * k}px ui-monospace, Menlo, monospace`;
+  const placed = [];                 // labels pushed down until they do not overlap
   for (const tr of S.objs) {
     if (!tr.box || now() / 1000 - tr.lastSeen > 0.5) continue;
-    const s = `${tr.name} ${tr.id} · ${tr.static ? 'static' : 'moving'}`, w = ctx.measureText(s).width + 8 * k;
-    ctx.fillStyle = tr.static ? 'rgba(51,78,104,.85)' : 'rgba(0,0,0,.6)'; ctx.fillRect(tr.box[0], tr.box[3], w, 16 * k);
-    ctx.fillStyle = '#fff'; ctx.fillText(s, tr.box[0] + 4 * k, tr.box[3] + 12 * k);
+    const s = `${tr.name} ${tr.id} · ${tr.static ? 'static' : 'moving'}`, w = ctx.measureText(s).width + 8 * k, x = tr.box[0];
+    let y = tr.box[3];
+    for (let guard = 0; guard < 8 && placed.some(r => x < r[0] + r[2] && x + w > r[0] && y < r[1] + 16 * k && y + 16 * k > r[1]); guard++) y += 17 * k;
+    placed.push([x, y, w]);
+    ctx.fillStyle = tr.static ? 'rgba(51,78,104,.85)' : 'rgba(0,0,0,.6)'; ctx.fillRect(x, y, w, 16 * k);
+    ctx.fillStyle = '#fff'; ctx.fillText(s, x + 4 * k, y + 12 * k);
   }
   // the stop zone's image rectangle (its height band is only visible in 3D)
-  if (S.calib) {
+  if (S.calib && S.opt.zoneShow) {
     const r = S.opt.zone, W = ctx.canvas.width, H = ctx.canvas.height, x = r[0] * W, y = r[1] * H, w = (r[2] - r[0]) * W, h = (r[3] - r[1]) * H;
     ctx.setLineDash([8 * k, 6 * k]); ctx.lineWidth = 2 * k; ctx.strokeStyle = S.zone.alert ? '#ef4444' : 'rgba(234,179,8,.95)'; ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
     if (S.zone.alert) { ctx.fillStyle = 'rgba(239,68,68,.16)'; ctx.fillRect(x, y, w, h); }
@@ -754,11 +879,17 @@ function project(w) {               // world point -> pixel of the analysed fram
   const q = toCam(w); if (!(q[2] > 0.05)) return null;
   return [S.K.f * q[0] / q[2] + S.K.cx, S.K.f * q[1] / q[2] + S.K.cy];
 }
-export function viewArm() {          // the 3D camera close to the arm, from the real camera's side
+/* Swing the 3D camera round the target about the vertical by deg (for recordings and a smooth look round). */
+export function swing(deg) {
+  const t = controls.target, p = cam3.position.clone().sub(t), a = deg * Math.PI / 180;
+  const x = p.x * Math.cos(a) - p.z * Math.sin(a), z = p.x * Math.sin(a) + p.z * Math.cos(a);
+  cam3.position.set(t.x + x, t.y + p.y, t.z + z); userMovedView = true; controls.update(); dirty = true;
+}
+export function viewArm(dist = 0.75) {   // the 3D camera close to the arm, from the real camera's side
   const ab = S.arm && S.arm.baseWorld(); if (!ab || !S.calib || !S.calib.Rw) return;
   const camW = toWorld([0, 0, 0]), d = unit([camW[0] - ab[0], camW[1] - ab[1], 0]), side = [-d[1], d[0], 0];
-  const eye = add(add([ab[0], ab[1], 0.45], mul(d, 0.75)), mul(side, 0.35));
-  userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3([ab[0], ab[1], 0.18])); controls.update(); dirty = true;
+  const eye = add(add([ab[0], ab[1], 0.45 * dist / 0.75], mul(d, dist)), mul(side, 0.35 * dist / 0.75));
+  userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3([ab[0], ab[1], Math.min(0.75, 0.18 + 0.28 * (dist - 0.75))])); controls.update(); dirty = true;
 }
 export function setTof(m) { S.tof = m; dirty = true; }
 export function dispProbe(u, v) { return S.K && S.disp ? dispAt(u, v, S.K.W, S.K.H, 2) : NaN; }   // for tests
@@ -775,17 +906,30 @@ function placeView() {
   let tz = 0.7;
   if (js.length) {                   // the first person: mid-hip, else the middle of the joints in view (a person at a desk)
     const m = mul(js.reduce(add), 1 / js.length);
-    tgt = tr.j[11] && tr.j[12] ? mul(add(tr.j[11], tr.j[12]), 0.5) : m; tz = Math.min(1.5, Math.max(0.3, m[2] - 0.1));
+    tgt = tr.j[11] && tr.j[12] ? mul(add(tr.j[11], tr.j[12]), 0.5) : m;
+    const zs = js.map(w => w[2]), lo = Math.min(0, ...zs), hi = Math.max(...zs); tz = (lo + hi) / 2; var extent = hi - lo;   // frame the whole body
   } else {                           // nobody in view: the middle of the things within 4 m (a tabletop scene)
     const near = S.objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 4);
     if (near.length) { tgt = [median(near.map(p => p[0])), median(near.map(p => p[1])), 0]; tz = Math.max(0.05, median(near.map(p => p[2]))); }
   }
+  // a room with several people or things: frame them all (their middle, far enough back for their spread)
+  const allPts = [...S.tracks.flatMap(t => t.j.filter(Boolean)), ...S.objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 7)];
+  let spreadAll = 0;
+  if (S.tracks.length + S.objs.length > 1 && allPts.length) {
+    const cx = median(allPts.map(p => p[0])), cy = median(allPts.map(p => p[1]));
+    spreadAll = Math.max(...allPts.map(p => Math.hypot(p[0] - cx, p[1] - cy))); tgt = [cx, cy, 0];
+    tz = Math.min(1.0, Math.max(0.4, median(allPts.map(p => p[2]))));
+  }
   const ab = S.arm && S.arm.baseWorld();     // with the arm on: between the person and the arm (or the arm alone)
-  if (ab) { if (js.length) { tgt = [(tgt[0] + ab[0]) / 2, (tgt[1] + ab[1]) / 2, 0]; tz = Math.min(tz, 0.6); } else { tgt = [ab[0], ab[1], 0]; tz = 0.2; } }
+  if (ab) { if (js.length) { tgt = [(tgt[0] + ab[0]) / 2, (tgt[1] + ab[1]) / 2, 0]; } else { tgt = [ab[0], ab[1], 0]; tz = 0.2; } }
   const flat = unit([fwd[0], fwd[1], 0]), side = [-flat[1], flat[0], 0];
   const spread = ab && js.length ? Math.hypot(ab[0] - tgt[0], ab[1] - tgt[1]) : 0;
-  const back = ab && !js.length ? 0.9 : ab ? Math.min(3.2, 1.2 + 1.6 * spread) : Math.min(2.9, Math.max(1.3, 0.8 * Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]) + 0.9));   // closer for a close person
-  const eye = add(add(add([tgt[0], tgt[1], 0], mul(flat, -back)), mul(side, -0.52 * back)), [0, 0, tz + 0.38 * back]);
+  // far enough back to fit the person's height (a 50 degree view) and the arm beside them; closer for a person at a desk
+  const back = spreadAll ? Math.min(4.2, Math.max(2.4, 1.2 * spreadAll + 1.3, 1.3 * (extent || 1.7) + 0.3)) : js.length ? Math.min(3.8, Math.max(1.3, 1.55 * (extent || 1.7) + 0.3 + 1.2 * spread)) : ab ? 0.9 : Math.min(2.9, Math.max(1.3, 0.8 * Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]) + 0.9));
+  // from just behind and above the real camera, a little to one side: the 3D view starts out looking like the video
+  const dCam = Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]);
+  const eye = dCam > 0.3 && dCam < 9 ? add(add([camW[0], camW[1], 0], mul(flat, -Math.min(1.6, 0.25 * back + 0.4))), add(mul(side, -0.12 * back), [0, 0, Math.max(camW[2], 0.5) + 0.35 + 0.12 * back]))
+    : add(add(add([tgt[0], tgt[1], 0], mul(flat, -back)), mul(side, -0.52 * back)), [0, 0, tz + 0.38 * back]);
   cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], tz])); controls.update();
   // grid centred under the scene; tag square; camera frustum
   grid.position.copy(W3([Math.round(tgt[0]), Math.round(tgt[1]), 0]));
@@ -830,7 +974,7 @@ class Mannequin {
    (cut at 8 m when a ray does not reach a plane). */
 function buildZone() {
   zoneDirty = false;
-  if (!S.calib || !S.calib.Rw) { zoneLines.visible = zoneFill.visible = false; return; }
+  if (!S.calib || !S.calib.Rw || !S.opt.zoneShow) { zoneLines.visible = zoneFill.visible = false; return; }
   const K = S.K, r = S.opt.zone, b = S.opt.band, C = toWorld([0, 0, 0]), Rw = S.calib.Rw;
   const at = (fu, fv, h) => {
     const d = [(fu * K.W - K.cx) / K.f, (fv * K.H - K.cy) / K.f, 1], D = unit([dot(Rw[0], d), dot(Rw[1], d), dot(Rw[2], d)]);
@@ -858,20 +1002,20 @@ function drawObjects() {
   for (const tr of S.objs) {
     let m = objMeshes.get(tr.id);
     if (!m) {
-      m = { box: new THREE.Mesh(BOXG, new THREE.MeshStandardMaterial({ color: 0xc7ccd3, roughness: 0.8, transparent: true, opacity: 0.9 })),
+      m = { box: new THREE.Mesh(BOXG, new THREE.MeshStandardMaterial({ color: 0xc7ccd3, roughness: 0.8, transparent: true, opacity: 0.12, depthWrite: false })),
             edges: new THREE.LineSegments(EDGEG, new THREE.LineBasicMaterial({ color: 0x9fb7cc })), label: makeLabel() };
       scene.add(m.box, m.edges, m.label); objMeshes.set(tr.id, m);
     }
     const pos = tr.static ? tr.frozen : tr.pos, unseen = tS - tr.lastSeen > 1;
     for (const o of [m.box, m.edges]) { o.position.copy(W3(pos)); o.scale.set(tr.size[0], tr.size[2], tr.size[1]); }
     m.box.material.color.setHex(tr.static ? 0x4f6d86 : 0xc7ccd3); m.box.material.opacity = unseen ? 0.3 : 0.9;
-    m.edges.visible = tr.static;
+    m.edges.visible = true; m.edges.material.color.setHex(tr.static ? 0x7fb2e5 : 0xe5e7eb);
     m.label.position.copy(W3([pos[0], pos[1], pos[2] + tr.size[2] / 2 + 0.12]));
     setLabel(m.label, `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : 'moving'}`, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
     live.add(tr.id);
   }
   for (const [id, m] of objMeshes) if (!live.has(id)) { scene.remove(m.box, m.edges, m.label); m.box.material.dispose(); m.label.material.map.dispose(); m.label.material.dispose(); objMeshes.delete(id); }
-  const red = S.zone.alert;
+  const red = S.zone.alert || !!(S.arm && S.arm.reachAlert());
   zoneLines.material.color.setHex(red ? 0xef4444 : 0xeab308); zoneFill.material.color.setHex(red ? 0xef4444 : 0xeab308); zoneFill.material.opacity = red ? 0.3 : 0.12;
   el.canvas.parentElement.classList.toggle('alert', red);
 }
@@ -908,7 +1052,7 @@ export function stats() {
            calib: S.calib && { ...S.calib, samples: S.calib.samples ? S.calib.samples.length : 0, Rw: undefined, o: undefined, corners: undefined, nrm: undefined },
            fit: S.fit, err: S.err, frames: S.frameN,
            objects: S.objs.length, staticN: S.objs.filter(o => o.static).length, objMs: med('objects'),
-           graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert };
+           graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert, cloudN: S.cloudN || 0 };
 }
 export function calibText() {
   const c = S.calib, fit = S.fit;
@@ -917,27 +1061,32 @@ export function calibText() {
   const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
     : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'tof' ? `depth scale and offset measured by the 8×8 depth sensor on ${fit.n} zones (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
+    : fit.how === 'floor' ? `depth scale and offset fitted on ${fit.n} floor pixels in front of people's feet (camera level, ASSUMED; its height from the feet at body-size scale), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'person' ? `depth scale from body size (eyes ${EYE_M * 1000} mm, shoulders ${SHOULDER_M * 100} cm apart: adult averages, assumed)`
     : fit.how === 'objects' ? `depth scale from the typical sizes of ${S.objN || 'the'} thing(s) in view (a cup 10 cm, a book 23 cm, a teddy 30 cm…: assumed)`
     : fit.how === 'plane' ? `depth scale from the assumed height above that plane` : `depth scale from an assumed scene depth of ${ASSUMED_SCENE_Z} m (no plane found, nobody in view yet)`;
   if (c.mode === 'tag') return `Tag 36h11 #${c.id}, side ${(c.side * 100).toFixed(1)} cm, seen in ${c.n} frames: focal ${c.f.toFixed(0)} px (HFOV ${c.hfov.toFixed(1)}°) ${c.fMeasured ? 'from the tag' : `assumed (the tag is too square-on to measure it; tilt ${c.tilt.toFixed(0)}°)`}; camera ${c.camHeight.toFixed(2)} m above the tag plane, ${c.dist.toFixed(2)} m from the tag; corner reprojection ≤ ${c.rpe.toFixed(1)} px. ${sc}.`;
   const fov = c.fSrc === 'assumed' ? `HFOV ${c.hfov}° (assumed: Apple publishes no field of view for its cameras; a tag calibration is remembered for this camera)` : `HFOV ${c.hfov}° (${c.fSrc})`;
   const noDepth = S.flat ? ' No depth map yet: people are drawn flat at the distance their size gives.' : '';
-  const ht = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m above the floor (the floor put 8 cm below a person's ankles)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m above the plane found in the depth (at that scale)` : `camera ${S.opt.camH.toFixed(2)} m above the floor (assumed; set when nobody's feet are in view)`;
+  const ht = c.hFrom === 'typed' ? `camera ${c.hEst.toFixed(2)} m above the floor (ASSUMED: the typed height; people's feet did not give a steady one)` : c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m above the floor (from people's size and where their feet are)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m above the plane found in the depth (at that scale)` : `camera ${S.opt.camH.toFixed(2)} m above the floor (assumed; set when nobody's feet are in view)`;
   return `No tag seen: ${fov}; ${ht}; plane ${c.plane}. ${sc}.${noDepth} A printed tag on the table makes all of this measured.`;
 }
 function hud() {
   const s = stats(), every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
-  el.hud.textContent = [
+  if (!S.hudFull) {                  // one line by default; a click on it shows every stage
+    el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}  ▸`,
+      ...(S.arm ? [S.arm.hudLine(KP)] : []), ...(S.tof ? [`tof    ${S.tof.status()}`] : []), ...(S.opt.zoneShow && S.zone.alert ? [`zone   ALERT: ${S.zone.hits[0]} (display only)`] : [])].join('\n');
+  } else el.hud.textContent = [
     `frame loop ${f1(s.fps)} fps`,
     `pose   ${f1(s.pose)} ms (${s.people} ${s.people === 1 ? 'person' : 'people'})`,
     `depth  ${f1(s.depth)} ms, ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}`,
     `masks  ${f1(s.masks)} ms (detector${s.depthEvery > 1 ? ', frames without depth' : ''})`,
     `lift   ${f1(s.lift)} ms · 3D render ${f1(s.render)} ms (CPU side)`,
     `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB`,
-    `zone   ${S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
+    `zone   ${!S.opt.zoneShow ? 'not shown' : S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
     ...(S.arm ? [S.arm.hudLine(KP)] : []),
     ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
+    `scene  ${S.cloudN || 0} points from the depth map (${S.opt.cloud ? 'on' : 'off'})  ▾`,
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
   if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
@@ -947,9 +1096,9 @@ function calibShort() {
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
   const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
-    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
-  const h = c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
+  const h = c.hFrom === 'typed' ? `camera ${c.hEst.toFixed(2)} m up ASSUMED` : c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
   return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : 'remembered'} · plane ${S.plane.n ? 'from depth' : 'level, ASSUMED'} · ${fs}`;
 }
 export function setVisible(v) { if (v) { dirty = true; } }

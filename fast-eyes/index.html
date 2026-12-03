@@ -38,9 +38,12 @@ header h1 { font: 800 clamp(26px, 4vw, 38px)/1.1 var(--f-head); margin: 0; lette
 header p { margin: 6px 0 0; color: var(--ink-2); max-width: 75ch; }
 header a { color: var(--accent); }
 /* Recordings at the top: what the page should look like, for when it does not run where the link is opened */
-.recs { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; margin: 14px 0 18px; }
+.recs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin: 14px 0 18px; }
+#recs > figure:first-child { grid-column: 1 / -1; }   /* the room, full width; the arm and the detector demo side by side below */
 .recs figure { margin: 0; min-width: 0; }
-.recs-col { display: grid; gap: 12px; min-width: 0; align-content: start; }
+.recs-col { display: contents; }
+.lede { margin: 12px 0 0; max-width: 95ch; color: var(--ink-2); }
+.lede b { color: var(--ink); }
 .recs video { display: block; width: 100%; height: auto; border-radius: 8px; background: var(--stage); }
 .recs figcaption { margin-top: 6px; }
 @media (max-width: 760px) { .recs { grid-template-columns: minmax(0, 1fr); } }
@@ -135,7 +138,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 .world { position: relative; background: #0e1013; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; width: 100%; min-width: 0; }
 #worldCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #worldHud { position: absolute; left: 8px; top: 8px; margin: 0; font: 11px/1.45 var(--f-mono); color: #d7dbe0; background: rgba(14, 16, 19, .74);
-  padding: 6px 8px; border-radius: 6px; white-space: pre; pointer-events: none; font-variant-numeric: tabular-nums; }
+  padding: 6px 8px; border-radius: 6px; white-space: pre; cursor: pointer; font-variant-numeric: tabular-nums; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; }
 #worldMsg { position: absolute; left: 8px; right: 8px; bottom: 8px; font: 11px/1.4 var(--f-mono); color: #c3c9d1; background: rgba(14, 16, 19, .74);
   padding: 6px 8px; border-radius: 6px; pointer-events: none; overflow-wrap: anywhere; }
 #worldOpts input[type="number"] { width: 86px; }
@@ -162,28 +165,35 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
       <a href="https://grassyhilltop.github.io/redbuttonbench/">RedButtonBench</a>'s super eyes.</p>
   </header>
 
+  <p class="lede" id="worldLede"><b>New: the world view.</b> An ordinary webcam and this tab, nothing else: no install, no cloud,
+    no depth camera. Three small models run on the laptop's GPU inside the page (YOLO26n-pose 12 MB, Depth Anything V2 Small
+    50 MB, YOLOE-26n 11 MB) and turn the video into a live 3D model of the room at about 28 frames a second (measured on an
+    M5 Max): people as upright 3D skeletons, things as tracked boxes that are remembered once they stop moving, the room
+    itself as points, a robot arm in the same frame, and a JSON scene graph (positions, speeds, who is near what) that a
+    robot or a safety guard can read. Without a printed tag it says what it assumes; with a tag, an 8×8 depth sensor or
+    the arm's own encoders the numbers become measured.</p>
   <div class="recs" id="recs" aria-label="Recordings of this page">
+    <figure>
+      <video id="worldVideo" src="media/fast-eyes-world-room.mp4?v=2026-12-03c" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-03c" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>A room, no setup</b> (recorded on this page on 3 Dec 2026, 27 fps): two people as upright
+        mannequins (one seated), the chair, the plant and a handbag as tracked boxes (marked static once still), the room as
+        24,000 points from the depth map, then a look round in 3D. No tag, so distances are approximate: the depth is fitted on
+        the floor in front of their feet with an assumed camera height of 1.2 m and an assumed 65° field of view. Clip: the
+        CDC's “The Timed Up and Go (TUG) Test” (public domain), 4 s with a still camera, played forward and back.</figcaption>
+    </figure>
     <div class="recs-col">
     <figure>
-      <video id="worldVideo" src="media/fast-eyes-world-view.mp4?v=2026-12-03b" poster="media/fast-eyes-world-view-poster.jpg?v=2026-12-03b" controls muted loop playsinline preload="metadata"></video>
-      <figcaption class="note"><b>World view (3D)</b>, recorded on this page on 3 Dec 2026 with no tag: the webcam on the left, the
-        live 3D guess on the right (the person as a grey mannequin from pose and depth, scaled by body size; the stop zone,
-        display only, red while she is in it), 26 fps. Tick "World view (3D)" below to run it on your camera. Test clip played as
-        the webcam: US Army conditioning drill, public domain (Wikimedia Commons).</figcaption>
+      <video id="armVideo" src="media/fast-eyes-world-arm.mp4?v=2026-12-03c" poster="media/fast-eyes-world-arm-poster.jpg?v=2026-12-03c" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>With a printed tag and the robot arm</b> (3 Dec 2026, 28 fps): the tag on the floor measures
+        the camera (focal length, height); the SO-101 is drawn from its URDF beside her with simulated angles, and its reach
+        ring turns red when one of her joints is inside it. Clip: US Army conditioning drill (public domain), tag added.</figcaption>
     </figure>
-    <figure>
-      <video id="armVideo" src="media/fast-eyes-world-view-arm.mp4?v=2026-12-03b" poster="media/fast-eyes-world-view-arm-poster.jpg?v=2026-12-03b" controls muted loop playsinline preload="metadata"></video>
-      <figcaption class="note"><b>With the robot arm</b> (stage 3, 3 Dec 2026): the SO-101 drawn from its URDF, placed by the AprilTag
-        on the floor (the green square), simulated angles, then angles from a local feed; the dashed amber line on the video is
-        where the 3D view puts the arm. 15 fps here because a training job shared the GPU. Same test clip.</figcaption>
-    </figure>
-    </div>
     <figure>
       <video id="demoVideo" src="media/fast-eyes-demo.mp4?v=2026-12-03b" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b>Buttons and dangerous controls</b> (version 1, detector only), recorded offline with the same UI
-        model file this page loads (1280×736 input, confidence ≥ 0.25): held-out HealthAdminBench screens, then the 21
-        synthetic RedButtonBench pages.</figcaption>
+        model file this page loads: held-out HealthAdminBench screens, then the 21 synthetic RedButtonBench pages.</figcaption>
     </figure>
+    </div>
   </div>
 
   <div class="main" id="main">
@@ -239,6 +249,8 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <div class="row"><button id="wRecal" type="button">Recalibrate</button><button id="wView" type="button">Reset 3D view</button><a href="world-tag.html" target="_blank" rel="noopener">Print a tag</a></div>
           <div class="status" id="worldCalib" aria-live="polite"></div>
           <div class="row" style="justify-content:space-between"><label for="wStatic" class="note">A thing still for this long is static (frozen into the map), s</label><input id="wStatic" type="number" min="0.5" max="120" step="0.5" value="3"></div>
+          <div class="check"><input id="wCloud" type="checkbox" checked><label for="wCloud">Scene points: the room from the depth map, in the video's colours</label></div>
+          <div class="check"><input id="wZoneOn" type="checkbox"><label for="wZoneOn">Show the stop zone (stop-zone v2's form; its defaults are not calibrated)</label></div>
           <div class="row" style="justify-content:space-between"><label for="wZone" class="note">Stop zone: image rectangle x0,y0,x1,y1 (0–1)</label><input id="wZone" type="text" value="0.35,0.35,0.65,0.95" style="width:170px"></div>
           <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
           <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
@@ -1580,7 +1592,7 @@ function worldOpts() {
   if (bad.length) status(`Stop zone: could not read the ${bad.join(' or the ')}; using the defaults.`, true);
   return { tagSide: Math.max(0.02, parseFloat($('wTag').value) / 100 || 0.16), camH: Math.max(0.1, parseFloat($('wCamH').value) || 1.2),
            depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value,
-           staticS: Math.max(0.5, parseFloat($('wStatic').value) || 3), zone, band };
+           staticS: Math.max(0.5, parseFloat($('wStatic').value) || 3), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked };
 }
 async function setWorld(on) {
   world.on = on; $('worldOn').checked = on;
@@ -1594,7 +1606,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03m').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-03u').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -1613,7 +1625,7 @@ async function setWorld(on) {
   }
 }
 $('worldOn').addEventListener('change', e => setWorld(e.target.checked));
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
 $('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
 $('wRec').addEventListener('click', () => {
   if (!world.mod || !world.ready || !running) { $('wRecStatus').textContent = 'Start the webcam with the world view on first.'; return; }
@@ -1636,7 +1648,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-03d').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-03f').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setVisible(true); world.mod.setArm(arm.mod); armSrcUi();

@@ -31,6 +31,10 @@ const A = {
   ws: null, wsUrl: '', note: '', chainW: [], nearest: null,
 };
 const MAT = new THREE.MeshStandardMaterial({ color: 0x8796a8, roughness: 0.55, metalness: 0.15 });
+// The arm's reach, drawn round its base: a cylinder 0.55 m in radius (the SO-101 reaches about 0.42 m, plus a margin)
+// and 0.9 m high. It turns red while any joint of a person is inside it. Display only.
+const REACH_M = 0.55, REACH_H = 0.9;
+const KPN = ['nose', 'left eye', 'right eye', 'left ear', 'right ear', 'left shoulder', 'right shoulder', 'left elbow', 'right elbow', 'left wrist', 'right wrist', 'left hip', 'right hip', 'left knee', 'right knee', 'left ankle', 'right ankle'];
 
 /* ---------- loading ---------- */
 export async function init(host, onStatus = () => {}) {
@@ -65,6 +69,11 @@ export async function init(host, onStatus = () => {}) {
   const lift = -box.min.y;
   A.root = new THREE.Group(); A.inner = new THREE.Group(); A.inner.position.y = lift;
   A.inner.add(robot); A.root.add(A.inner); host.scene.add(A.root);
+  A.reachMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.05, side: THREE.DoubleSide, depthWrite: false });
+  A.ringMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.8 });
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(REACH_M, REACH_M, REACH_H, 48, 1, true), A.reachMat); cyl.position.y = REACH_H / 2;
+  const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 64 }, (_, i) => new THREE.Vector3(REACH_M * Math.cos(i / 64 * 2 * Math.PI), 0.005, REACH_M * Math.sin(i / 64 * 2 * Math.PI)))), A.ringMat);
+  A.reachGroup = new THREE.Group(); A.reachGroup.add(cyl, ring); A.root.add(A.reachGroup); A.reach = { inside: [] };
   A.robot = robot; A.ready = true; A.size = box.getSize(new THREE.Vector3());
   setSource('sim');
   return { meshes: geoms.size, heightM: +(A.size.y).toFixed(3) };
@@ -341,14 +350,23 @@ export function tick(tS) {
     for (const c of A.chainW) { const d = Math.hypot(w[0] - c[0], w[1] - c[1], w[2] - c[2]); if (!best || d < best.d) best = { d, person: tr.id, joint: i }; }
   });
   A.nearest = best;
+  // the reach: any joint inside the cylinder round the base
+  const b = baseNow().b, inside = [];
+  for (const tr of A.host.tracks()) tr.j.forEach((w, i) => { if (w && Math.hypot(w[0] - b[0], w[1] - b[1]) < REACH_M && w[2] < REACH_H) inside.push(`person ${tr.id} ${KPN[i]}`); });
+  if (inside.length && !A.reach.inside.length) A.reach.entries = (A.reach.entries || 0) + 1;
+  A.reach.inside = inside;
+  const red = inside.length > 0;
+  A.reachMat.color.setHex(red ? 0xef4444 : 0xf59e0b); A.reachMat.opacity = red ? 0.1 : 0.05; A.ringMat.color.setHex(red ? 0xef4444 : 0xf59e0b);
 }
+export function reachAlert() { return A.ready && A.root.visible && A.reach && A.reach.inside.length > 0; }
 export function rate() { return A.times.length > 1 ? (A.times.length - 1) * 1000 / (A.times[A.times.length - 1] - A.times[0]) : 0; }
 const SRC_NAME = { sim: 'SIMULATED', usb: 'USB', feed: 'local feed', manual: 'manual (fixed)' };
 export function hudLine(KP) {
   if (!A.ready) return `arm    ${A.err || 'loading…'}`;
   const age = A.lastAt ? (now() - A.lastAt) / 1000 : Infinity, stale = A.src !== 'sim' && age > 1;
   const near = A.nearest ? ` · nearest person ${A.nearest.d.toFixed(2)} m (${KP[A.nearest.joint]})` : '';
-  return `arm    ${SRC_NAME[A.src]} angles${stale ? ` (none for ${isFinite(age) ? age.toFixed(0) + ' s' : 'ever'})` : `, ${rate().toFixed(0)}/s`} · placed by ${baseNow().by === 'tag' ? 'the tag' : 'ASSUMED spot'}${near}`;
+  const reach = A.reach && A.reach.inside.length ? ` · INSIDE THE ARM'S REACH: ${A.reach.inside[0]}` : '';
+  return `arm    ${SRC_NAME[A.src]} angles${stale ? ` (none for ${isFinite(age) ? age.toFixed(0) + ' s' : 'ever'})` : `, ${rate().toFixed(0)}/s`} · placed by ${baseNow().by === 'tag' ? 'the tag' : 'ASSUMED spot'}${reach || near}`;
 }
 export function statusText() {
   if (!A.ready) return A.err || 'Loading…';
@@ -365,7 +383,8 @@ export function graph(KP) {
            base: { x: b[0], y: b[1], yaw_deg: b[2] }, angles_source: SRC_NAME[A.src], angles_per_s: Math.round(rate() * 10) / 10,
            angles_deg: Object.fromEntries(JOINTS.map(j => [j, Math.round(A.rad[j] * 1800 / Math.PI) / 10])), raw: A.raw,
            gripper_position: r3(g), joints_position: A.chainW.map(r3),
-           nearest_person: A.nearest ? { target: `person ${A.nearest.person}`, joint: KP[A.nearest.joint], distance: Math.round(A.nearest.d * 100) / 100 } : null };
+           nearest_person: A.nearest ? { target: `person ${A.nearest.person}`, joint: KP[A.nearest.joint], distance: Math.round(A.nearest.d * 100) / 100 } : null,
+           reach: { display_only: true, radius_m: REACH_M, height_m: REACH_H, inside: A.reach ? A.reach.inside : [], entries: A.reach ? A.reach.entries || 0 : 0 } };
 }
 /* Where the 3D view puts the arm, drawn on the video (dashed): with the real arm in view this shows whether the placement holds. */
 export function draw2d(ctx, k, project) {
