@@ -65,6 +65,7 @@ button[disabled] { opacity: .5; cursor: default; }
 label.file { display: inline-flex; align-items: center; }
 label.file input { display: none; }
 select, input[type="text"] { width: 100%; }
+select { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* Safari: a long option otherwise widens the page on phones */
 input[type="range"] { width: 100%; accent-color: var(--accent); }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
 .kv dt { color: var(--ink-3); }
@@ -85,7 +86,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .note b { color: var(--ink); }
 .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
 .check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
-.tablewrap { overflow-x: auto; }
+.tablewrap { overflow-x: auto; min-width: 0; max-width: 100%; }   /* a grid item: without min-width 0, Safari sizes it to the table (sideways scroll on phones) */
 table.t { border-collapse: collapse; width: 100%; font-size: 13px; }
 table.t th, table.t td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 table.t th:first-child, table.t td:first-child { text-align: left; }
@@ -163,21 +164,21 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
   <div class="recs" id="recs" aria-label="Recordings of this page">
     <div class="recs-col">
     <figure>
-      <video id="worldVideo" src="media/fast-eyes-world-view.mp4" poster="media/fast-eyes-world-view-poster.jpg" controls muted loop playsinline preload="metadata"></video>
+      <video id="worldVideo" src="media/fast-eyes-world-view.mp4?v=2026-12-03b" poster="media/fast-eyes-world-view-poster.jpg?v=2026-12-03b" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b>World view (3D)</b>, recorded on this page on 3 Dec 2026 with no tag: the webcam on the left, the
         live 3D guess on the right (the person as a grey mannequin from pose and depth, scaled by body size; the stop zone,
         display only, red while she is in it), 26 fps. Tick "World view (3D)" below to run it on your camera. Test clip played as
         the webcam: US Army conditioning drill, public domain (Wikimedia Commons).</figcaption>
     </figure>
     <figure>
-      <video id="armVideo" src="media/fast-eyes-world-view-arm.mp4" poster="media/fast-eyes-world-view-arm-poster.jpg" controls muted loop playsinline preload="metadata"></video>
+      <video id="armVideo" src="media/fast-eyes-world-view-arm.mp4?v=2026-12-03b" poster="media/fast-eyes-world-view-arm-poster.jpg?v=2026-12-03b" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b>With the robot arm</b> (stage 3, 3 Dec 2026): the SO-101 drawn from its URDF, placed by the AprilTag
         on the floor (the green square), simulated angles, then angles from a local feed; the dashed amber line on the video is
         where the 3D view puts the arm. 15 fps here because a training job shared the GPU. Same test clip.</figcaption>
     </figure>
     </div>
     <figure>
-      <video id="demoVideo" src="media/fast-eyes-demo.mp4" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"></video>
+      <video id="demoVideo" src="media/fast-eyes-demo.mp4?v=2026-12-03b" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b>Buttons and dangerous controls</b> (version 1, detector only), recorded offline with the same UI
         model file this page loads (1280×736 input, confidence ≥ 0.25): held-out HealthAdminBench screens, then the 21
         synthetic RedButtonBench pages.</figcaption>
@@ -213,6 +214,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <label class="file"><input id="file" type="file" accept="image/*"><button id="btnFile" type="button">Image…</button></label>
           <button id="btnVideo" type="button" title="Plays the demo recording (screens) as a live source">Demo video</button>
           <button id="btnReplay" type="button" title="Feeds the accuracy-test screens as a live source, each held for 30 frames, as fast as the pipeline runs">Replay test screens</button>
+          <button id="btnSample" type="button" hidden title="Loads the UI model and the OCR (about 18 MB) and runs them on the sample page">Run on the sample</button>
           <button id="btnStop" disabled>Stop</button>
         </div>
         <div class="row" id="camRow" hidden>
@@ -506,6 +508,16 @@ function cssVar(v) { return getComputedStyle(document.documentElement).getProper
 /* Phones and tablets (every iPhone browser is WebKit): back camera first, and frames analysed at up to 960 px wide
    instead of 1280 (text detection and the change tests cost less; OCR crops still come from the full camera frame). */
 const MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+/* A recording that cannot play here says so and links the file, instead of leaving a broken player. */
+for (const v of document.querySelectorAll('#recs video')) {
+  v.addEventListener('error', () => {
+    if (v.dataset.failed) return; v.dataset.failed = '1';
+    const p = document.createElement('p'); p.className = 'note'; p.style.margin = '6px 0 0';
+    const code = v.error ? ` (media error ${v.error.code})` : '';
+    p.innerHTML = `This recording did not play in this browser${code}. <a href="${v.getAttribute('src')}">Open the video file</a>.`;
+    v.insertAdjacentElement('afterend', p);
+  });
+}
 const MAXW = MOBILE ? 960 : 1280;
 const GPU_TIMEOUT = 15000;   // WebGPU must create each session and finish its first run within this, else the tab moves to WASM
 const STALL_MS = 30000;      // a download that receives nothing for this long is reported as stalled
@@ -1943,6 +1955,21 @@ showStats(true);
 (async () => {
   if (typeof ort === 'undefined') { status('The ONNX runtime did not load (check the connection to cdn.jsdelivr.net).', true); return; }
   if (typeof FEOCR === 'undefined') { status('ocr.js did not load.', true); return; }
+  // On a phone nothing heavy loads until something is started: the models (about 18 MB) and their GPU or WASM memory
+  // would otherwise compete with the recordings above for the tab's memory, and phones close tabs that use too much.
+  if (MOBILE) {
+    try {
+      const r = await fetch('sample/redbutton-A1.png');
+      if (r.ok && !userStarted) { const b = await createImageBitmap(await r.blob()); view.width = b.width; view.height = b.height; vctx.drawImage(b, 0, 0); }
+    } catch (e) { /* the sample picture is optional */ }
+    if (!userStarted) status('On a phone the models load only when you start something: Webcam, Demo video, or Run on the sample (about 18 MB).');
+    $('btnSample').hidden = false;
+    $('btnSample').addEventListener('click', () => { $('btnSample').hidden = true; startSample(); });
+    return;
+  }
+  await startSample();
+})();
+async function startSample() {
   try {
     $('model').value = 'ui'; $('recModel').value = 'en';   // browsers restore form values on reload; keep the menus in step with the loaded models
     await loadModel('ui');
@@ -1955,7 +1982,7 @@ showStats(true);
     if (e.superseded || e.name === 'AbortError') return;  // the webcam (or another model) was chosen while this loaded
     status(`Could not start: ${e.message || e}`, true); console.error(e);
   }
-})();
+}
 </script>
 </body>
 </html>
