@@ -541,7 +541,10 @@ const ocrEp = () => backend === 'webgpu' && (!gpuFail || $('backend').value === 
 /* Model swaps wait for the frame in flight (a frame uses the model's input size and outputs throughout). */
 let frameBusy = 0;
 async function whenIdle() { const t = now(); while (frameBusy > 0 && now() - t < 5000) await new Promise(r => setTimeout(r, 4)); }
-function retire(sess, after) { if (sess) Promise.resolve(after).catch(() => {}).then(() => sess.release()).catch(() => {}); }
+function retire(sess, after) { if (sess) Promise.resolve(after).catch(() => {}).then(() => lock.run(() => sess.release())).catch(() => {}); }
+/* ONNX Runtime Web cannot compile or release a session while another call is inside it ("memory access out of bounds"):
+   every create, run and release goes through the one lock, so a model loaded while the webcam runs waits for the frame. */
+const lockedCreate = (buf, ep) => lock.run(() => ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' }));
 const once = (() => { const m = new Map(); return (k, fn) => { let p = m.get(k); if (!p) { p = fn().finally(() => m.delete(k)); m.set(k, p); } return p; }; })();
 const ep2name = ep => ep === 'webgpu' ? 'WebGPU' : 'WASM';
 const epName = ep => ep === 'webgpu' ? 'WebGPU' : `WASM, ${ort.env.wasm.numThreads} thread${ort.env.wasm.numThreads > 1 ? 's' : ''}`;
@@ -567,7 +570,7 @@ async function loadModel(key) {
   for (const ep of epOrder()) {
     try {
       status(`Compiling ${m.name} for ${ep2name(ep)}${ep === 'webgpu' ? ` (falls back to WASM if this takes over ${GPU_TIMEOUT / 1000} s)` : ''}…`);
-      sess = await gpuGuard(ep, ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' }), `creating the ${m.name} session`);
+      sess = (await gpuGuard(ep, lockedCreate(buf, ep), `creating the ${m.name} session`)).value;
       status(`First run of ${m.name} on ${ep2name(ep)}…`);
       for (let i = 0; i < 2; i++) await gpuGuard(ep, lock.run(() => sess.run(warmFeeds())), `first run of ${m.name}`);   // warm-up
       be = ep; break;
@@ -614,7 +617,7 @@ async function loadRec(key, ep) {
     const rec = new FEOCR.Recognizer();
     try {
       status(`Preparing the recognizer on ${ep2name(e)}…`);
-      await gpuGuard(e, rec.load(ort, bytes, dict, e), 'creating the recognizer session');
+      await gpuGuard(e, lock.run(() => rec.load(ort, bytes, dict, e)), 'creating the recognizer session');
       await gpuGuard(e, rec.read(warmCanvas(), [[0, 0, 64, 32]], lock, { H: 48 }), 'first run of the recognizer');
     } catch (err) { retire(rec.sess); if (e !== 'webgpu' || $('backend').value !== 'auto') throw err; noteGpuFail(err); continue; }
     await whenIdle();
@@ -629,7 +632,7 @@ async function loadDet(ep) {
     const det = new FEOCR.TextDetector();
     try {
       status(`Preparing the text detector on ${ep2name(e)}…`);
-      await gpuGuard(e, det.load(ort, bytes, e), 'creating the text detector session');
+      await gpuGuard(e, lock.run(() => det.load(ort, bytes, e)), 'creating the text detector session');
       await gpuGuard(e, det.detect(warmCanvas(), 320, 192, lock), 'first run of the text detector');
     } catch (err) { retire(det.sess); if (e !== 'webgpu' || $('backend').value !== 'auto') throw err; noteGpuFail(err); continue; }
     await whenIdle();
@@ -1517,7 +1520,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03b').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-03c').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
         return m;
@@ -1826,7 +1829,7 @@ async function ensureTextEncoder() {
   const [merges, buf] = await Promise.all([fetchText('models/clip-bpe-merges.txt'), fetchInto(files, 127110169, 'text encoder (MobileCLIP2-B)'), ensureRuntime()]);
   tokenizer = new ClipTokenizer(merges);
   status('Preparing the text encoder…');
-  textSess = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'] });
+  textSess = (await lock.run(() => ort.InferenceSession.create(buf, { executionProviders: ['wasm'] }))).value;
 }
 
 async function encodePrompts() {
@@ -1836,7 +1839,7 @@ async function encodePrompts() {
   status(`Encoding ${list.length} prompt${list.length > 1 ? 's' : ''}…`);
   const toks = new Int32Array(list.length * 77);
   list.forEach((p, i) => toks.set(tokenizer.tokenize(p), i * 77));
-  const out = await textSess.run({ tokens: new ort.Tensor('int32', toks, [list.length, 77]) });
+  const out = (await lock.run(() => textSess.run({ tokens: new ort.Tensor('int32', toks, [list.length, 77]) }))).value;
   const e = out.embedding.data;
   for (let k = 0; k < K; k++) { const j = k < list.length ? k : 0; tpe.set(e.subarray(j * D, j * D + D), k * D); }
   prompts = list;

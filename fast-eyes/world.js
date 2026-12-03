@@ -105,10 +105,12 @@ async function makeSession(m, warm) {
     let sess = null;
     try {
       api.status(`World view: compiling ${m.name} for ${api.ep2name(ep)}…`);
-      sess = await api.gpuGuard(ep, api.ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' }), `creating the ${m.name} session`);
+      // compiled under the page's lock: ONNX Runtime Web fails ("memory access out of bounds") if a session is created while
+      // the detector is running, which is the case when the world view is switched on with the webcam already going
+      sess = (await api.gpuGuard(ep, api.lock.run(() => api.ort.InferenceSession.create(buf, { executionProviders: [ep], graphOptimizationLevel: 'all' })), `creating the ${m.name} session`)).value;
       for (let i = 0; i < 2; i++) await api.gpuGuard(ep, api.lock.run(() => sess.run(warm())), `first run of ${m.name}`);
       return { sess, ep };
-    } catch (e) { lastErr = e; try { sess && sess.release(); } catch (_) { /* gone */ } }
+    } catch (e) { lastErr = e; if (sess) api.lock.run(() => sess.release()).catch(() => {}); }
   }
   throw lastErr || new Error('no backend');
 }
@@ -146,7 +148,7 @@ export function resetCalibration() {
   S.fit = null; S.tracks = []; S.objs = []; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
 }
 export function stop() { S.tracks = []; S.people = []; S.objs = []; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
-export function release() { for (const s of [S.pose, S.depth]) try { s && s.release(); } catch (_) { /* gone */ } S.pose = S.depth = null; S.loaded = false; }
+export function release() { for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.loaded = false; }
 
 /* ---------- per frame ---------- */
 const poseCanvas = document.createElement('canvas'), pctx = poseCanvas.getContext('2d', { willReadFrequently: true });
