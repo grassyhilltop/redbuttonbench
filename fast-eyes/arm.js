@@ -5,7 +5,8 @@
      - simulated (the default; labelled SIMULATED everywhere);
      - USB, read only: the page opens the arm's servo bus with Web Serial and asks each STS3215 servo for its present
        position (Feetech READ instruction, address 56). Only READ packets are ever written: there is no code path here
-       that writes a register, enables torque or moves a joint;
+       that writes a register, enables torque or moves a joint. Not while another program drives the arm: two programs
+       on one half-duplex bus can garble each other's packets (the OS may let both open the port);
      - a local feed: JSON over a WebSocket from any program that already has the arm open (LeRobot, the stop-zone loop).
    A visualisation only: the safety guard does not read it. */
 import * as THREE from 'three';
