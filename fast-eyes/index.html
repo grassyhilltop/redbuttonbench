@@ -132,6 +132,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
   padding: 6px 8px; border-radius: 6px; pointer-events: none; overflow-wrap: anywhere; }
 #worldOpts input[type="number"] { width: 86px; }
 #worldCard a { color: var(--accent); }
+.world.alert::after { content: ''; position: absolute; inset: 0; border: 3px solid #ef4444; border-radius: 10px; pointer-events: none; }
 .main.world-on #textCard { display: none; }     /* OCR is off while the world view runs */
 @media (max-width: 900px) { .main.world-on .duo { grid-template-columns: minmax(0, 1fr); } #duo { order: 0; } }
 </style>
@@ -201,6 +202,11 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
             <select id="wSize" style="width:auto"><option value="s">364×210</option><option value="m" selected>476×266</option><option value="l">644×364</option></select></div>
           <div class="row"><button id="wRecal" type="button">Recalibrate</button><button id="wView" type="button">Reset 3D view</button><a href="world-tag.html" target="_blank" rel="noopener">Print a tag</a></div>
           <div class="status" id="worldCalib" aria-live="polite"></div>
+          <div class="row" style="justify-content:space-between"><label for="wStatic" class="note">A thing still for this long is static (frozen into the map), s</label><input id="wStatic" type="number" min="0.5" max="120" step="0.5" value="3"></div>
+          <div class="row" style="justify-content:space-between"><label for="wZone" class="note">Stop zone: image rectangle x0,y0,x1,y1 (0–1)</label><input id="wZone" type="text" value="0.35,0.35,0.65,0.95" style="width:170px"></div>
+          <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
+          <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
+          <div class="row"><button id="wGraph" type="button">Scene graph (JSON)</button><button id="wRec" type="button">Record 10 s</button><span class="status" id="wRecStatus"></span></div>
         </div>
         <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small, scaled by a one-time AprilTag calibration (print a tag, lay it on the table, type its size) or, with no tag, an assumed camera height. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
@@ -402,6 +408,7 @@ const STAGES = [
   // world view only (rows shown while it is on)
   ['wTag', 'World: tag search (until calibrated)', '--s7', false, true], ['wPose', 'World: pose (YOLO26n-pose, incl. preprocess)', '--s3', false, true],
   ['wDepth', 'World: depth (Depth Anything V2 S, every Nth frame)', '--s6', false, true], ['wLift', 'World: depth fit + lift + filter', '--s4', false, true],
+  ['wObj', 'World: things, stop zone, scene graph', '--s5', false, true],
 ];
 const isBg = k => !!(STAGES.find(s => s[0] === k) || [])[3];
 const stagesShown = () => STAGES.filter(s => !s[4] || world.on);
@@ -440,6 +447,17 @@ const lock = new FEOCR.GpuLock();
    nothing of it is downloaded or run. */
 const world = { on: false, ready: false, mod: null, loading: null, prevMode: null };
 let lastDet = null;     // world view: the detector's last boxes, kept on the frames that run depth instead
+let maskSrc = null;     // world view: that run's mask prototypes and coefficients
+/* Is pixel (x, y) of the analysed frame inside detection d's mask? (32 multiply-adds; true when there are no masks) */
+function maskHit(d, x, y) {
+  if (!maskSrc || d.i == null) return true;
+  const { proto, coef, cbase, k4, lb, n } = maskSrc, P = PROTO * PROTO;
+  const xi = Math.floor((x * lb.r + lb.dx) / k4), yi = Math.floor((y * lb.r + lb.dy) / k4);
+  if (xi < 0 || yi < 0 || xi >= PROTO || yi >= PROTO) return false;
+  let v = 0; const p = yi * PROTO + xi;
+  for (let k = 0; k < 32; k++) v += coef[cbase + k * n + d.i] * proto[k * P + p];
+  return v > 0;
+}
 const ocr = { mode: 'C', recKey: 'en', tolerant: false, tolCache: [], rec: null, det: null, recFor: '', detFor: '', H: 48,
               cache: new FEOCR.LabelCache(4096), lineCache: new FEOCR.LabelCache(8192), tiles: new FEOCR.TileDiff(32),
               pageLines: [], bg: null, bgDone: [], native: new FEOCR.NativeRef(), nativeOn: false, nat: [], natAgree: [0, 0] };
@@ -1056,7 +1074,7 @@ function startBackgroundRead(frame, W, H, F) {
 async function processFrame(src, sw, sh) {
   const T = { capture: 0, detPre: 0, detInf: 0, boxPost: 0, cache: 0, crop: 0, rec: 0, textDet: 0, recPage: 0, draw: 0, wait: 0, total: 0,
               bgTextDet: 0, bgRec: 0, nRead: 0, batches: '', nPage: 0, pageBatches: '', nBoxes: 0, mode: ocr.mode, firstPaint: 0, gen: statsGen,
-              wTag: 0, wPose: 0, wDepth: 0, wLift: 0 };
+              wTag: 0, wPose: 0, wDepth: 0, wLift: 0, wObj: 0 };
   const t0 = now();
   const W = Math.min(MAXW, sw), H = Math.round(sh * W / sw), F = { hi: null, scale: 1 };
   if (snap.width !== W || snap.height !== H) { snap.width = W; snap.height = H; }
@@ -1080,9 +1098,10 @@ async function processFrame(src, sw, sh) {
       lb = letterbox(snap, W, H);
       T.detPre = now() - t;
       const kind = MODELS[modelKey].kind, wantMasks = (kind === 'pf' || kind === 'prompt') && disp.masks;
+      const needMasks = (kind === 'pf' || kind === 'prompt') && (disp.masks || worldNow);   // the world view samples depth inside each mask
       const fetches = kind === 'ui' || kind === 'prompt' ? ['output0'] : ['boxes', 'scores', 'classes'];
       if (kind === 'pf' && allowed && session.outputNames.includes('cls_scores')) fetches.push('cls_scores');
-      if (wantMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
+      if (needMasks) fetches.push(kind === 'prompt' ? 'output1' : 'mask_coeffs', ...(kind === 'prompt' ? [] : ['output1']));
       t = now();
       const r = await lock.run(() => session.run(feeds(), fetches));   // read back only what is drawn
       T.detInf = now() - t - r.waited; T.wait += r.waited;
@@ -1093,9 +1112,11 @@ async function processFrame(src, sw, sh) {
       vis = smoothDets(dets, disp.smooth && running && !replay);
       T.boxPost = now() - t; T.nBoxes = dets.length;
       lastDet = worldNow ? { lb, dets, vis } : null;
+      maskSrc = worldNow && needMasks && r.value.output1 ? { proto: r.value.output1.data, coef: kind === 'prompt' ? r.value.output0.data : r.value.mask_coeffs.data,
+                                                              cbase: kind === 'prompt' ? (4 + K) * N : 0, k4: IW / PROTO, lb, n: N } : null;
     }
 
-    if (worldNow) await world.mod.frame(snap, W, H, T);             // pose, depth, calibration, lift (times in T.w*)
+    if (worldNow) await world.mod.frame(snap, W, H, T, { dets, names, fresh: !skipDet, maskHit });   // pose, depth, calibration, lift, objects (times in T.w*)
     let toRead = [];
     if (ocr.mode !== 'off' && ocr.rec) toRead = await readControls(dets, T, frame);
     if (ocr.mode === 'B') for (const d of dets.slice(0, MAX_READ)) d.text = undefined;
@@ -1253,6 +1274,7 @@ async function report() {
     const s = world.mod.stats();
     lines.push(`World view: pose ${fmt(s.pose)} ms (inference ${fmt(s.poseInf)}) on ${ep2name(s.ep)}; depth ${fmt(s.depth)} ms (inference ${fmt(s.depthInf)}) at ${s.depthSize.join('x')} on ${s.depthEp === '-' ? 'none' : ep2name(s.depthEp)}, every ${s.depthEvery} frame(s), ${fmt(s.depthRate)} per s; masks (detector) ${fmt(s.masks)} ms; lift ${fmt(s.lift, 2)} ms; 3D render ${fmt(s.render, 2)} ms (CPU side); ${s.people} people`);
     lines.push(`World calibration: ${world.mod.calibText()}`);
+    lines.push(`World things: ${s.objects} tracked (${s.staticN} static), ${fmt(s.objMs, 2)} ms per frame; stop zone (display only) ${s.zoneAlert ? 'ALERT' : 'clear'}, ${s.zoneAlerts} alert(s) so far; scene graph ${s.graphKB} kB`);
   }
   lines.push('');
   lines.push(`${pad('Stage (ms)', 52)}${padl('frame', 9)}${padl('median', 9)}${padl('p99', 9)}${padl('worst', 9)}`);
@@ -1405,7 +1427,7 @@ async function startStream(kind) {
 function stopStream() {
   running = false; replay = null; startSeq++;   // also cancels a start that is still loading its model
   if (world.mod) world.mod.stop();
-  lastDet = null;
+  lastDet = null; maskSrc = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; video.pause(); video.srcObject = null; video.removeAttribute('src'); $('btnStop').disabled = true;
 }
@@ -1473,8 +1495,15 @@ function buildChips() {                                           // quick picks
 }
 
 function worldOpts() {
+  const nums = (id, n) => { const v = $(id).value.split(',').map(s => parseFloat(s)); return v.length === n && v.every(isFinite) ? v : null; };
+  let zone = nums('wZone', 4), band = nums('wBand', 2);
+  const bad = [];
+  if (!zone || !(zone[0] >= 0 && zone[1] >= 0 && zone[2] <= 1 && zone[3] <= 1 && zone[2] - zone[0] >= 0.05 && zone[3] - zone[1] >= 0.05)) { bad.push('rectangle (four numbers 0–1, x0 < x1, y0 < y1, sides ≥ 0.05)'); zone = [0.35, 0.35, 0.65, 0.95]; }
+  if (!band || !(band[1] > band[0])) { bad.push('height band (min,max in metres, min < max)'); band = [0, 0.35]; }
+  if (bad.length) status(`Stop zone: could not read the ${bad.join(' or the ')}; using the defaults.`, true);
   return { tagSide: Math.max(0.02, parseFloat($('wTag').value) / 100 || 0.16), camH: Math.max(0.1, parseFloat($('wCamH').value) || 1.2),
-           depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value };
+           depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value,
+           staticS: Math.max(0.5, parseFloat($('wStatic').value) || 3), zone, band };
 }
 async function setWorld(on) {
   world.on = on; $('worldOn').checked = on;
@@ -1488,7 +1517,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03a').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-03b').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
         return m;
@@ -1506,7 +1535,12 @@ async function setWorld(on) {
   }
 }
 $('worldOn').addEventListener('change', e => setWorld(e.target.checked));
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+$('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
+$('wRec').addEventListener('click', () => {
+  if (!world.mod || !world.ready || !running) { $('wRecStatus').textContent = 'Start the webcam with the world view on first.'; return; }
+  if (!world.mod.record(10, s => { $('wRecStatus').textContent = s; })) $('wRecStatus').textContent = 'Already recording.';
+});
 $('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration(); });
 $('wView').addEventListener('click', () => { if (world.mod) world.mod.resetView(); });
 

@@ -34,7 +34,8 @@ const now = () => performance.now();
 let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
-  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2 },
+  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 3, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35] },
+  objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
   K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
   fit: null, people: [], tracks: [], nextId: 1, hist: {}, lastHud: 0, err: '',
@@ -138,12 +139,13 @@ export function setOptions(o) {
   if (o.tagSide && o.tagSide !== before.tagSide && S.calib && S.calib.mode === 'tag') resetCalibration();
   if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
   if (o.depthSize && o.depthSize !== before.depthSize) { S.disp = null; }
+  zoneDirty = true;
 }
 export function resetCalibration() {
   S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
-  S.fit = null; S.tracks = []; userMovedView = false; for (const m of mannequins.values()) m.group.visible = false;
+  S.fit = null; S.tracks = []; S.objs = []; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
 }
-export function stop() { S.tracks = []; S.people = []; for (const m of mannequins.values()) m.group.visible = false; }
+export function stop() { S.tracks = []; S.people = []; S.objs = []; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
 export function release() { for (const s of [S.pose, S.depth]) try { s && s.release(); } catch (_) { /* gone */ } S.pose = S.depth = null; S.loaded = false; }
 
 /* ---------- per frame ---------- */
@@ -153,7 +155,7 @@ let poseIn = null, depthIn = null;
 
 function rec(k, v) { const h = S.hist[k] || (S.hist[k] = []); h.push(v); if (h.length > 90) h.shift(); }
 
-export async function frame(src, W, H, T) {
+export async function frame(src, W, H, T, det) {
   if (!S.loaded) return;
   S.frameN++;
   if (!S.K || S.K.W !== W || S.K.H !== H) { S.K = intrinsics(W, H, S.calib && S.calib.mode === 'tag' ? S.calib.f : null); }
@@ -179,6 +181,12 @@ export async function frame(src, W, H, T) {
   t = now(); lift(ppl, W, H); T.wLift = now() - t + (T.wFit || 0); T.wFit = 0; rec('lift', T.wLift);
   if (T.detInf > 0) rec('masks', T.detInf + (T.boxPost || 0));   // only frames where the detector ran (it skips depth frames)
   S.people = ppl;
+  // 5. things: each mask a box at its depth, tracked; still ones frozen into the map; stop zone; scene graph
+  t = now();
+  if (det && det.fresh) liftObjects(det, W, H);
+  ageObjects(); zoneCheck(); S.graph = buildGraph();
+  if (S.rec) recordFrame();
+  T.wObj = now() - t; rec('objects', T.wObj);
   dirty = true;
 }
 
@@ -401,8 +409,162 @@ function lift(ppl, W, H) {
     if (!best) { best = { id: S.nextId++, f: Array.from({ length: 17 }, () => [new OneEuro(), new OneEuro(), new OneEuro()]), j: new Array(17).fill(null), seen: 0 }; S.tracks.push(best); }
     used.add(best); best.box = p.box; best.seen = tS; p.track = best.id;
     for (let j = 0; j < 17; j++) best.j[j] = p.w[j] ? p.w[j].map((v, a) => best.f[j][a].f(v, tS)) : null;
+    const pel = best.j[11] && best.j[12] ? mul(add(best.j[11], best.j[12]), 0.5) : null;   // for the person's position and speed
+    if (pel) { (best.hist = best.hist || []).push([tS, pel]); while (tS - best.hist[0][0] > 0.5) best.hist.shift(); }
   }
   S.tracks = S.tracks.filter(tr => tS - tr.seen < 0.6);
+}
+
+/* ---------- things: masks to boxes, tracking, static memory ---------- */
+// Person-like classes are drawn as mannequins from the pose model, not as boxes.
+const PERSONISH = new Set(['person', 'man', 'woman', 'boy', 'girl', 'child', 'baby', 'people', 'human', 'lady', 'gentleman', 'kid']);
+const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 60;
+const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
+
+function liftObjects(det, W, H) {
+  if (!S.calib || !S.calib.Rw || !S.fit) return;
+  const K = S.K, tS = now() / 1000, obs = [];
+  for (const d of det.dets) {
+    const name = String(det.names[d.c] ?? d.c);
+    if (PERSONISH.has(name.toLowerCase())) continue;
+    const pts = [];                                    // world points of the mask, sampled on an 8 x 8 grid in its box
+    for (let gy = 1; gy < 9; gy++) for (let gx = 1; gx < 9; gx++) {
+      const u = d.x1 + (d.x2 - d.x1) * gx / 9, v = d.y1 + (d.y2 - d.y1) * gy / 9;
+      if (!det.maskHit(d, u, v)) continue;
+      const z = zFromDisp(dispAt(u, v, W, H, 1)); if (!isFinite(z)) continue;
+      pts.push(toWorld([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]));
+    }
+    if (pts.length < 4) continue;
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), zs = pts.map(p => p[2]);
+    const lo = [quant(xs, 0.1), quant(ys, 0.1), quant(zs, 0.1)], hi = [quant(xs, 0.9), quant(ys, 0.9), quant(zs, 0.9)];
+    if (lo[2] < 0.06) lo[2] = 0;                        // touches the plane: stands on it
+    const foot = Math.max(0.05, hi[0] - lo[0], hi[1] - lo[1]);   // the camera sees one face: a square footprint
+    const size = [foot, foot, Math.max(0.03, hi[2] - lo[2])];
+    obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2] + size[2] / 2], size, score: d.s, n: pts.length });
+  }
+  obs.sort((a, b) => b.score - a.score);
+  const used = new Set();
+  for (const o of obs) {
+    let best = null, bs = 0;
+    for (const tr of S.objs) {
+      if (used.has(tr) || tr.name !== o.name) continue;
+      const v = iou(o.box, tr.box), dist = norm(sub(o.pos, tr.static ? tr.frozen : tr.pos));
+      const s = Math.max(v, dist < 0.35 ? 1 - dist / 0.35 : 0);
+      if (s > bs && (v > 0.2 || dist < 0.35)) { bs = s; best = tr; }
+    }
+    if (!best) {
+      best = { id: S.nextObj++, name: o.name, pos: o.pos, size: o.size, vel: [0, 0, 0], hist: [], firstSeen: tS, lastSeen: tS,
+               stillSince: tS, anchor: o.pos.slice(), static: false, frozen: null, moveVotes: 0, seenN: 0 };
+      S.objs.push(best);
+    }
+    used.add(best); updateObj(best, o, tS);
+  }
+}
+function updateObj(tr, o, tS) {
+  tr.box = o.box; tr.lastSeen = tS; tr.seenN++; tr.score = o.score;
+  if (tr.static) {             // frozen in the map: not re-estimated, unless it is seen 20 cm away three times in a row
+    if (norm(sub(o.pos, tr.frozen)) > MOVE_M) { if (++tr.moveVotes >= 3) { tr.static = false; tr.pos = o.pos; tr.anchor = o.pos.slice(); tr.stillSince = tS; tr.hist = []; tr.moveVotes = 0; tr.unfrozen = (tr.unfrozen || 0) + 1; } }
+    else tr.moveVotes = 0;
+    return;
+  }
+  tr.pos = tr.pos.map((v, i) => v + 0.5 * (o.pos[i] - v)); tr.size = tr.size.map((v, i) => v + 0.3 * (o.size[i] - v));
+  tr.hist.push([tS, tr.pos.slice()]); while (tr.hist.length && tS - tr.hist[0][0] > 1.0) tr.hist.shift();
+  if (tr.hist.length >= 2 && tS - tr.hist[0][0] > 0.2) tr.vel = mul(sub(tr.pos, tr.hist[0][1]), 1 / (tS - tr.hist[0][0]));
+  if (norm(sub(tr.pos, tr.anchor)) > STILL_M) { tr.anchor = tr.pos.slice(); tr.stillSince = tS; }   // moved: the still clock restarts
+  if (tS - tr.stillSince >= S.opt.staticS && tr.seenN >= 3) { tr.static = true; tr.frozen = tr.pos.slice(); tr.vel = [0, 0, 0]; tr.frozenAt = tS; }
+}
+function ageObjects() {
+  const tS = now() / 1000;
+  S.objs = S.objs.filter(tr => tr.static ? tS - tr.lastSeen < FORGET_STATIC_S : tS - tr.lastSeen < LOST_MOVING_S);
+}
+
+/* ---------- stop zone (display only: it controls nothing) ----------
+   Same form as stop-zone v2: an image rectangle (fractions of the frame) and a height band above the plane. A point
+   is inside when it projects into the rectangle and its height is in the band. */
+function toCam(w) { const c = S.calib; return add(c.o, add(add(mul(c.Rw[0], w[0]), mul(c.Rw[1], w[1])), mul(c.Rw[2], w[2]))); }
+function inZone(w) {
+  const b = S.opt.band, r = S.opt.zone;
+  if (!(w[2] >= b[0] && w[2] <= b[1])) return false;
+  const p = toCam(w); if (p[2] <= 0.05) return false;
+  const K = S.K, u = (K.f * p[0] / p[2] + K.cx) / K.W, v = (K.f * p[1] / p[2] + K.cy) / K.H;
+  return u >= r[0] && u <= r[2] && v >= r[1] && v <= r[3];
+}
+function hands(J) {           // a hand: 35% of the forearm beyond the wrist (COCO has wrists, not hands)
+  return [[9, 7, 'left hand'], [10, 8, 'right hand']].filter(([w, e]) => J[w] && J[e]).map(([w, e, n]) => [add(J[w], mul(sub(J[w], J[e]), 0.35)), n]);
+}
+function zoneCheck() {
+  const hits = [];
+  if (S.calib && S.calib.Rw) for (const tr of S.tracks) {
+    tr.j.forEach((w, i) => { if (w && inZone(w)) hits.push(`person ${tr.id} ${KP[i]}`); });
+    for (const [w, n] of hands(tr.j)) if (inZone(w)) hits.push(`person ${tr.id} ${n}`);
+  }
+  if (hits.length && !S.zone.alert) S.zone.alerts = (S.zone.alerts || 0) + 1;
+  S.zone = { ...S.zone, alert: hits.length > 0, hits };
+}
+
+/* ---------- scene graph ---------- */
+const r3 = v => v.map(x => Math.round(x * 1000) / 1000);
+function personInfo(tr) {
+  const J = tr.j, pel = J[11] && J[12] ? mul(add(J[11], J[12]), 0.5) : null, h = tr.hist || [];
+  const vel = h.length > 1 && h[h.length - 1][0] - h[0][0] > 0.15 ? mul(sub(h[h.length - 1][1], h[0][1]), 1 / (h[h.length - 1][0] - h[0][0])) : [0, 0, 0];
+  return { pel, vel };
+}
+function buildGraph() {
+  const c = S.calib; if (!c) return null;
+  const tS = now() / 1000, plane = c.mode === 'tag' ? 'table (tag plane)' : 'floor or table (assumed plane)';
+  const people = S.tracks.map(tr => {
+    const { pel, vel } = personInfo(tr), rel = [];
+    if ([15, 16].some(i => tr.j[i] && tr.j[i][2] < 0.15)) rel.push({ type: 'on', target: plane });
+    const hit = S.zone.hits.filter(h => h.startsWith(`person ${tr.id} `)).map(h => h.slice(`person ${tr.id} `.length));
+    if (hit.length) rel.push({ type: 'inside', target: 'stop zone', parts: hit });
+    const joints = {}; tr.j.forEach((w, i) => { if (w) joints[KP[i]] = r3(w); });
+    return { id: `person ${tr.id}`, class: 'person', position: pel && r3(pel), velocity: r3(vel), speed: Math.round(norm(vel) * 1000) / 1000,
+             state: norm(vel) > 0.15 ? 'moving' : 'still', source: 'pose, every frame', joints, relations: rel };
+  });
+  const objects = S.objs.map(tr => {
+    const pos = tr.static ? tr.frozen : tr.pos, rel = [];
+    if (pos[2] - tr.size[2] / 2 < 0.08) rel.push({ type: 'on', target: plane });
+    if (inZone(pos)) rel.push({ type: 'inside', target: 'stop zone' });
+    let near = null;
+    for (const p of S.tracks) for (const w of p.j) if (w) { const dd = norm(sub(w, pos)); if (dd < 0.6 && (!near || dd < near.distance)) near = { type: 'near', target: `person ${p.id}`, distance: Math.round(dd * 100) / 100 }; }
+    if (near) rel.push(near);
+    return { id: `${tr.name} ${tr.id}`, class: tr.name, position: r3(pos), size: r3(tr.size), velocity: r3(tr.static ? [0, 0, 0] : tr.vel),
+             state: tr.static ? 'static' : 'moving', seen_s_ago: Math.round((tS - tr.lastSeen) * 10) / 10,
+             since_s: Math.round((tS - (tr.static ? tr.frozenAt : tr.firstSeen)) * 10) / 10, relations: rel };
+  });
+  return {
+    schema: 'fast-eyes-scene/1', time: new Date().toISOString(), frame: S.frameN,
+    frame_of_reference: c.mode === 'tag' ? 'origin at the tag centre; x right and y up the tag, z up from the table; metres'
+      : 'origin on the plane below the camera; z up; metres (the camera height is ASSUMED)',
+    calibration: { mode: c.mode, focal_px: Math.round(c.f), focal_measured: !!c.fMeasured, camera_height_m: Math.round((c.mode === 'tag' ? c.camHeight : S.opt.camH) * 1000) / 1000,
+                   camera_height_assumed: c.mode !== 'tag', depth_fit_median_error: S.fit && isFinite(S.fit.err) ? Math.round(S.fit.err * 1000) / 1000 : null },
+    stop_zone: { display_only: true, source: 'stop-zone v2 default form (image rectangle + height band); not calibrated to the real guard',
+                 rect: S.opt.zone, band_m: S.opt.band, alert: S.zone.alert, inside: S.zone.hits },
+    people, objects,
+  };
+}
+
+/* ---------- download and the 10-second recorder ---------- */
+function save(name, obj) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type: 'application/json' }));
+  a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+export function sceneGraph() { return S.graph; }
+export function downloadGraph() { if (!S.graph) return false; save(`fast-eyes-scene-${stamp()}.json`, S.graph); return true; }
+export function record(secs, onStatus) {
+  if (S.rec) return false;
+  S.rec = { secs, until: now() + secs * 1000, frames: [], started: new Date().toISOString(), onStatus, last: 0 };
+  onStatus(`Recording ${secs} s…`); return true;
+}
+function recordFrame() {
+  const r = S.rec; if (S.graph) r.frames.push(S.graph);
+  if (now() >= r.until) {
+    S.rec = null;
+    const fps = r.frames.length / r.secs;
+    save(`fast-eyes-scene-${r.secs}s-${stamp()}.json`, { schema: 'fast-eyes-scene-recording/1', started: r.started, seconds: r.secs, frames_n: r.frames.length, frames: r.frames });
+    r.onStatus(`Saved ${r.frames.length} scene graphs (${fps.toFixed(1)} per s).`);
+  } else if (now() - r.last > 250) { r.last = now(); r.onStatus(`Recording… ${((r.until - now()) / 1000).toFixed(1)} s left, ${r.frames.length} frames`); }
 }
 
 /* ---------- 2D overlay on the video (skeletons, the tag) ---------- */
@@ -424,11 +586,31 @@ export function draw2d(ctx, k = 1) {
   }
   const c = S.calib && S.calib.mode === 'tag' ? S.calib.corners : (S.tag.last && now() - S.tag.lastAt < 500 ? S.tag.last : null);
   if (c) { ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2 * k; ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath(); ctx.stroke(); }
+  // tracked things: id and state at the top of their last box
+  ctx.font = `600 ${11 * k}px ui-monospace, Menlo, monospace`;
+  for (const tr of S.objs) {
+    if (!tr.box || now() / 1000 - tr.lastSeen > 0.5) continue;
+    const s = `${tr.name} ${tr.id} · ${tr.static ? 'static' : 'moving'}`, w = ctx.measureText(s).width + 8 * k;
+    ctx.fillStyle = tr.static ? 'rgba(51,78,104,.85)' : 'rgba(0,0,0,.6)'; ctx.fillRect(tr.box[0], tr.box[3], w, 16 * k);
+    ctx.fillStyle = '#fff'; ctx.fillText(s, tr.box[0] + 4 * k, tr.box[3] + 12 * k);
+  }
+  // the stop zone's image rectangle (its height band is only visible in 3D)
+  if (S.calib) {
+    const r = S.opt.zone, W = ctx.canvas.width, H = ctx.canvas.height, x = r[0] * W, y = r[1] * H, w = (r[2] - r[0]) * W, h = (r[3] - r[1]) * H;
+    ctx.setLineDash([8 * k, 6 * k]); ctx.lineWidth = 2 * k; ctx.strokeStyle = S.zone.alert ? '#ef4444' : 'rgba(234,179,8,.95)'; ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+    if (S.zone.alert) { ctx.fillStyle = 'rgba(239,68,68,.16)'; ctx.fillRect(x, y, w, h); }
+    const s = S.zone.alert ? `STOP ZONE: ${S.zone.hits[0]}${S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : ''} (display only)` : 'stop zone (display only)';
+    ctx.font = `600 ${12 * k}px ui-monospace, Menlo, monospace`; const tw = ctx.measureText(s).width + 8 * k;
+    ctx.fillStyle = S.zone.alert ? 'rgba(185,28,28,.9)' : 'rgba(0,0,0,.55)'; ctx.fillRect(x, y, tw, 18 * k);
+    ctx.fillStyle = '#fff'; ctx.fillText(s, x + 4 * k, y + 13 * k);
+  }
   ctx.restore();
 }
 
 /* ---------- the 3D panel ---------- */
 let renderer = null, scene = null, cam3 = null, controls = null, grid = null, tagMesh = null, frustum = null, dirty = true, userMovedView = false, raf = 0, running3 = false;
+let zoneDirty = true, zoneLines = null, zoneFill = null;
+const objMeshes = new Map();
 const mannequins = new Map();
 const W3 = w => new THREE.Vector3(w[0], w[2], -w[1]);      // world (X, Y, Z up) -> three.js (x, y up, z)
 const GREY = new THREE.MeshStandardMaterial({ color: 0xa9aeb5, roughness: 0.75, metalness: 0.05 });
@@ -448,6 +630,8 @@ function setupScene() {
   tagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.35, side: THREE.DoubleSide }));
   tagMesh.rotation.x = -Math.PI / 2; tagMesh.position.y = 0.002; tagMesh.visible = false; scene.add(tagMesh);
   frustum = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x8aa4c8 })); scene.add(frustum);
+  zoneLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xeab308 })); scene.add(zoneLines);
+  zoneFill = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0xeab308, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false })); scene.add(zoneFill);
   controls = new OrbitControls(cam3, el.canvas); controls.enableDamping = true; controls.dampingFactor = 0.12;
   controls.addEventListener('start', () => { userMovedView = true; });
   controls.addEventListener('change', () => { dirty = true; });
@@ -455,7 +639,7 @@ function setupScene() {
   cam3.position.set(0, 2.2, 4.5); controls.target.set(0, 0.8, 0);
   running3 = true; raf = requestAnimationFrame(loop3);
 }
-export function resetView() { userMovedView = false; placeView(); dirty = true; }
+export function resetView() { userMovedView = false; zoneDirty = true; placeView(); dirty = true; }
 function placeView() {
   if (!S.calib || !S.calib.Rw) return;
   const c = S.calib, camW = toWorld([0, 0, 0]), fwd = sub(toWorld([0, 0, 1]), camW);
@@ -506,6 +690,56 @@ class Mannequin {
   }
 }
 
+/* The stop zone in 3D: the four rays through the rectangle's corners, cut by the planes at the band's two heights
+   (cut at 8 m when a ray does not reach a plane). */
+function buildZone() {
+  zoneDirty = false;
+  if (!S.calib || !S.calib.Rw) { zoneLines.visible = zoneFill.visible = false; return; }
+  const K = S.K, r = S.opt.zone, b = S.opt.band, C = toWorld([0, 0, 0]), Rw = S.calib.Rw;
+  const at = (fu, fv, h) => {
+    const d = [(fu * K.W - K.cx) / K.f, (fv * K.H - K.cy) / K.f, 1], D = unit([dot(Rw[0], d), dot(Rw[1], d), dot(Rw[2], d)]);
+    let t = (h - C[2]) / D[2]; if (!(t > 0) || t > 8) t = 8; return add(C, mul(D, t));
+  };
+  const cs = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]], lo = cs.map(([u, v]) => at(u, v, b[0])), hi = cs.map(([u, v]) => at(u, v, b[1]));
+  const L = []; for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; L.push(W3(lo[i]), W3(lo[j]), W3(hi[i]), W3(hi[j]), W3(lo[i]), W3(hi[i])); }
+  zoneLines.geometry.setFromPoints(L); zoneLines.visible = true;
+  zoneFill.geometry.setFromPoints([0, 1, 2, 0, 2, 3].map(i => W3(lo[i]))); zoneFill.visible = true;
+}
+const BOXG = new THREE.BoxGeometry(1, 1, 1), EDGEG = new THREE.EdgesGeometry(BOXG);
+function makeLabel() {
+  const c = document.createElement('canvas'); c.width = 320; c.height = 48;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
+  sp.scale.set(0.72, 0.108, 1); sp.renderOrder = 10; sp.userData = { c, text: '' }; return sp;
+}
+function setLabel(sp, text, bg) {
+  if (sp.userData.text === text) return;
+  const g = sp.userData.c.getContext('2d'); g.clearRect(0, 0, 320, 48); g.font = '600 26px ui-monospace, Menlo, monospace';
+  const w = Math.min(320, g.measureText(text).width + 20); g.fillStyle = bg; g.fillRect(0, 0, w, 48); g.fillStyle = '#fff'; g.fillText(text, 10, 33);
+  sp.material.map.needsUpdate = true; sp.userData.text = text;
+}
+function drawObjects() {
+  const tS = now() / 1000, live = new Set();
+  for (const tr of S.objs) {
+    let m = objMeshes.get(tr.id);
+    if (!m) {
+      m = { box: new THREE.Mesh(BOXG, new THREE.MeshStandardMaterial({ color: 0xc7ccd3, roughness: 0.8, transparent: true, opacity: 0.9 })),
+            edges: new THREE.LineSegments(EDGEG, new THREE.LineBasicMaterial({ color: 0x9fb7cc })), label: makeLabel() };
+      scene.add(m.box, m.edges, m.label); objMeshes.set(tr.id, m);
+    }
+    const pos = tr.static ? tr.frozen : tr.pos, unseen = tS - tr.lastSeen > 1;
+    for (const o of [m.box, m.edges]) { o.position.copy(W3(pos)); o.scale.set(tr.size[0], tr.size[2], tr.size[1]); }
+    m.box.material.color.setHex(tr.static ? 0x4f6d86 : 0xc7ccd3); m.box.material.opacity = unseen ? 0.3 : 0.9;
+    m.edges.visible = tr.static;
+    m.label.position.copy(W3([pos[0], pos[1], pos[2] + tr.size[2] / 2 + 0.12]));
+    setLabel(m.label, `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : 'moving'}`, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
+    live.add(tr.id);
+  }
+  for (const [id, m] of objMeshes) if (!live.has(id)) { scene.remove(m.box, m.edges, m.label); m.box.material.dispose(); m.label.material.map.dispose(); m.label.material.dispose(); objMeshes.delete(id); }
+  const red = S.zone.alert;
+  zoneLines.material.color.setHex(red ? 0xef4444 : 0xeab308); zoneFill.material.color.setHex(red ? 0xef4444 : 0xeab308); zoneFill.material.opacity = red ? 0.3 : 0.12;
+  el.canvas.parentElement.classList.toggle('alert', red);
+}
+
 function loop3() {
   if (!running3) return;
   raf = requestAnimationFrame(loop3);
@@ -517,6 +751,8 @@ function loop3() {
     m.update(tr.j); live.add(tr.id);
   }
   for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
+  if (zoneDirty) buildZone();
+  drawObjects();
   if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
   controls.update();
   renderer.render(scene, cam3);
@@ -533,7 +769,9 @@ export function stats() {
            depthRate: rate, depthSize: DEPTH_SIZES[S.opt.depthSize], masks: med('masks'), lift: med('lift'), render: med('render'),
            tag: med('tag'), fps: api ? api.fps() : NaN, people: S.people.length, tracks: S.tracks.length, ep: S.ep, depthEp: S.depthEp,
            calib: S.calib && { ...S.calib, samples: S.calib.samples ? S.calib.samples.length : 0, Rw: undefined, o: undefined, corners: undefined, nrm: undefined },
-           fit: S.fit, err: S.err, frames: S.frameN };
+           fit: S.fit, err: S.err, frames: S.frameN,
+           objects: S.objs.length, staticN: S.objs.filter(o => o.static).length, objMs: med('objects'),
+           graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert };
 }
 export function calibText() {
   const c = S.calib, fit = S.fit;
@@ -553,6 +791,8 @@ function hud() {
     `depth  ${f1(s.depth)} ms, ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}`,
     `masks  ${f1(s.masks)} ms (detector${s.depthEvery > 1 ? ', frames without depth' : ''})`,
     `lift   ${f1(s.lift)} ms · 3D render ${f1(s.render)} ms (CPU side)`,
+    `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB`,
+    `zone   ${S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
   if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
