@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import URDFLoader from 'urdf-loader';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 
-export const ARM_FILES = { urdf: 'arm/so101/so101_new_calib.urdf', meshes: 13, bytes: 16129292,
+export const ARM_FILES = { urdf: 'arm/so101/so101_new_calib_camera.urdf', meshes: 15, bytes: 16432110,   // the arm with its wrist camera and mount
   source: 'TheRobotStudio/SO-ARM100 @141aea7, Simulation/SO101 (Apache-2.0)' };
 export const JOINTS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper'];
 const IDS = [1, 2, 3, 4, 5, 6];                      // LeRobot's SO-101 follower: servo ids in joint order
@@ -25,12 +25,14 @@ const r3 = v => v && v.map(x => Math.round(x * 1000) / 1000);
 
 const A = {
   host: null, root: null, robot: null, ready: false, err: '',
-  src: 'sim', base: null, limits: {}, rad: {}, raw: null, lastAt: 0, times: [], cal: null, calName: '',
+  src: 'sim', base: null, limits: {}, rad: {}, raw: null, lastAt: 0, times: [], cal: null, calName: '', wristHfov: 90,
   port: null, reader: null, writer: null, rx: [], busy: false, baud: 1000000, sent: null, reads: 0, misses: 0, jobs: [],
-  pcal: null, servos: null, calWork: null, calRec: false,
+  pcal: null, servos: null, calWork: null, calRec: false, servoErr: [0, 0, 0, 0, 0, 0], caps: [], capK: 0,
+  motion: { allowed: false, armed: false, arming: false, target: null, maxDegPerS: 15, reason: '', mode: null, armedAt: 0, lastT: 0, script: null, log: [] },
   ws: null, wsUrl: '', note: '', chainW: [], nearest: null,
 };
-const MAT = new THREE.MeshStandardMaterial({ color: 0x8796a8, roughness: 0.55, metalness: 0.15 });
+const MAT = new THREE.MeshStandardMaterial({ color: 0xf1ede4, roughness: 0.6, metalness: 0.0 });     // the printed parts: white PLA
+const SERVO = new THREE.MeshStandardMaterial({ color: 0x1b1c1f, roughness: 0.45, metalness: 0.1 });  // STS3215 servos: black
 // The arm's reach, drawn round its base: a cylinder 0.55 m in radius (the SO-101 reaches about 0.42 m, plus a margin)
 // and 0.9 m high. It turns red while any joint of a person is inside it. Display only.
 const REACH_M = 0.55, REACH_H = 0.9;
@@ -50,7 +52,8 @@ export async function init(host, onStatus = () => {}) {
       p = new Promise((res, rej) => new STLLoader(manager).load(path, g => { g.computeVertexNormals(); loaded++; onStatus(`Arm: ${loaded} of ${ARM_FILES.meshes} meshes…`); res(g); }, undefined, rej));
       geoms.set(path, p);
     }
-    p.then(g => done(new THREE.Mesh(g, MAT)), e => done(null, e));
+    const dark = /sts3215|wrist_camera_so101/i.test(path);   // servos and the camera board are black
+    p.then(g => { const m = new THREE.Mesh(g, dark ? SERVO : MAT); m.userData.servo = dark; done(m); }, e => done(null, e));
   };
   onStatus(`Arm: loading the SO-101 description (${(ARM_FILES.bytes / 1e6).toFixed(1)} MB of meshes)…`);
   const robot = await new Promise((res, rej) => {
@@ -59,8 +62,12 @@ export async function init(host, onStatus = () => {}) {
     mgr.onError = url => rej(new Error(`could not load ${String(url).split('/').slice(-2).join('/')}`));
     loader.load(ARM_FILES.urdf, r => { robot = r; if (!geoms.size) res(r); });
   });
-  robot.traverse(o => { if (o.isMesh) { o.material = MAT; o.castShadow = false; } });
+  robot.traverse(o => { if (o.isMesh) { o.material = o.userData.servo ? SERVO : MAT; o.castShadow = false; } });
   for (const j of JOINTS) { const jt = robot.joints[j]; A.limits[j] = [jt.limit.lower, jt.limit.upper]; A.rad[j] = 0; }
+  // a private copy for forward kinematics (motion checks the gripper stays above the desk), in the URDF's own z-up frame;
+  // its base underside is the desk
+  A.fk = robot.clone(); A.fk.updateMatrixWorld(true);
+  { const bb = new THREE.Box3(), base = A.fk.links.base_link; base.children.filter(c => !c.isURDFJoint).forEach(c => bb.expandByObject(c)); A.fkBase = isFinite(bb.min.z) ? bb.min.z : 0; }
   loadCal();
   // the URDF is z-up like the page's world frame; three.js is y-up: the same turn as the page's W3()
   robot.rotation.x = -Math.PI / 2;
@@ -75,8 +82,41 @@ export async function init(host, onStatus = () => {}) {
   const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 64 }, (_, i) => new THREE.Vector3(REACH_M * Math.cos(i / 64 * 2 * Math.PI), 0.005, REACH_M * Math.sin(i / 64 * 2 * Math.PI)))), A.ringMat);
   A.reachGroup = new THREE.Group(); A.reachGroup.add(cyl, ring); A.root.add(A.reachGroup); A.reach = { inside: [] };
   A.robot = robot; A.ready = true; A.size = box.getSize(new THREE.Vector3());
+  // the wrist camera's view (OpenCV frame: z forward, x right, y down) and the 8x8 sensor's beside it, as frustums that
+  // ride on the camera link
+  const camLink = robot.links.wrist_camera_link;
+  if (camLink) {
+    A.camFrustum = frustumLines(A.wristHfov, 16 / 9, 0.14, 0x38bdf8); camLink.add(A.camFrustum);
+    A.tofFrustum = frustumLines(60, 1, 0.10, 0xf59e0b); A.tofFrustum.position.set(0.028, 0, 0); camLink.add(A.tofFrustum);
+  }
   setSource('sim');
   return { meshes: geoms.size, heightM: +(A.size.y).toFixed(3) };
+}
+
+function frustumLines(hfovDeg, aspect, len, color) {
+  const tx = Math.tan(hfovDeg * Math.PI / 360) * len, ty = tx / aspect, c = [[-tx, -ty], [tx, -ty], [tx, ty], [-tx, ty]].map(([x, y]) => new THREE.Vector3(x, y, len));
+  const o = new THREE.Vector3(), pts = [];
+  for (let i = 0; i < 4; i++) pts.push(o, c[i], c[i], c[(i + 1) % 4]);
+  return new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 }));
+}
+export function setWristHfov(deg) {
+  A.wristHfov = deg;
+  if (A.camFrustum) { const p = A.camFrustum.parent; p.remove(A.camFrustum); A.camFrustum = frustumLines(deg, 16 / 9, 0.14, 0x38bdf8); p.add(A.camFrustum); }
+}
+/* The wrist camera's pose in the world frame (x, y on the plane, z up): position and the camera's axes (x right,
+   y down, z forward), from the arm's joint angles. Null until the arm is drawn. */
+/* A world point in the gripper's own frame (gripper_link), to tell readings that hit the gripper itself. */
+export function gripperLocal(p) {
+  const link = A.ready && A.robot.links.gripper_link; if (!link) return null;
+  link.updateWorldMatrix(true, false);
+  const v = new THREE.Vector3(p[0], p[2], -p[1]).applyMatrix4(new THREE.Matrix4().copy(link.matrixWorld).invert());
+  return [v.x, v.y, v.z];
+}
+export function wristPose() {
+  const link = A.ready && A.robot.links.wrist_camera_link; if (!link || !A.root.visible) return null;
+  link.updateWorldMatrix(true, false);
+  const e = link.matrixWorld.elements, w = (x, y, z) => [x, -z, y];   // three.js (y up) -> world (z up)
+  return { pos: w(e[12], e[13], e[14]), x: w(e[0], e[1], e[2]), y: w(e[4], e[5], e[6]), z: w(e[8], e[9], e[10]), live: A.src === 'usb' || A.src === 'feed' || A.src === 'manual' };
 }
 
 /* ---------- options ---------- */
@@ -84,15 +124,19 @@ export async function init(host, onStatus = () => {}) {
 // the way the arm faces, counter-clockwise from x (default -90: from 25 cm beyond the tag's top edge, facing the tag).
 // Without a tag the origin is the point on the plane below the camera (y straight ahead).
 export function setBase(b) { A.base = b; place(); }
+// Without a tag the default is a laptop on a desk: the arm clamped to the desk on the person's left (the camera's
+// right), level with the laptop, its front towards the person, on the desk top 25 cm below the camera.
 function baseNow() {
-  const c = A.host.calib();
-  if (A.base) return { b: A.base, by: c && c.mode === 'tag' ? 'tag' : 'assumed' };
-  return c && c.mode === 'tag' ? { b: [0, 0.25, -90], by: 'tag' } : { b: [0, 0.8, -90], by: 'assumed' };
+  const c = A.host.calib(), tag = c && c.mode === 'tag';
+  const deskZ = !tag && c && c.camHeight > 0.4 ? c.camHeight - 0.25 : 0;
+  let b = A.base ? A.base.slice() : tag ? [0, 0.25, -90] : [0.38, 0.12, 90];
+  if (b.length === 3) b = [b[0], b[1], b[2], A.base ? (tag ? 0 : deskZ) : deskZ];   // x, y, yaw, height of the surface it stands on
+  return { b, by: tag ? 'tag' : 'assumed' };
 }
 function place() {
   if (!A.ready) return;
   const { b } = baseNow();
-  A.root.position.copy(A.host.W3([b[0], b[1], 0]));
+  A.root.position.copy(A.host.W3([b[0], b[1], b[3] || 0]));
   A.root.rotation.set(0, b[2] * Math.PI / 180, 0);
   A.root.visible = !!A.host.calib();
   A.host.markDirty();
@@ -101,6 +145,7 @@ function place() {
    turned into the page's own form. When the servos were checked, their Homing_Offset registers say whether LeRobot has
    already written the offset into them; otherwise it is assumed it has. */
 export function setCalibration(json, name) {
+  calUnlocked();
   const c = typeof json === 'string' ? JSON.parse(json) : json;
   for (const j of JOINTS) if (!c[j] || !isFinite(c[j].range_min) || !isFinite(c[j].range_max)) throw new Error(`no range for ${j}`);
   const joints = {};
@@ -114,14 +159,33 @@ export function setCalibration(json, name) {
   saveCal();
 }
 
+/* Reopen the arm's port this site was already allowed to use (no chooser): the last-used calibration is already in
+   this browser (localStorage), so a plugged-in arm comes back as it was. */
+export async function autoConnect() {
+  if (!('serial' in navigator) || A.src === 'usb') return false;
+  let auto = false; try { auto = localStorage.getItem('fasteyes.arm.auto') === '1'; } catch (_) { /* storage blocked */ }
+  if (!auto) return false;
+  const ports = (await navigator.serial.getPorts()).filter(p => [0x1A86, 0x0403, 0x10C4].includes(p.getInfo().usbVendorId || 0));
+  for (const p of ports) { try { await setSource('usb', p); return true; } catch (e) { A.err = `USB: ${e.message || e}`; } }
+  return false;
+}
+export function forgetPort() { try { localStorage.removeItem('fasteyes.arm.auto'); } catch (_) { /* storage blocked */ } }
 export async function setSource(src, arg) {
+  if (A.motion.armed || A.motion.arming || A.motion.pending) throw new Error('the arm is armed: press STOP, then Release (torque off) or untick Allow motion first');
   stopSource();
   A.src = src; A.note = ''; A.times = []; A.lastAt = 0; A.raw = null;
   if (src === 'usb') {
     if (!('serial' in navigator)) { A.src = 'sim'; throw new Error('this browser has no Web Serial (Chrome or Edge on a desktop has it)'); }
-    A.port = arg || await navigator.serial.requestPort();       // the browser's port chooser (needs the click)
-    await A.port.open({ baudRate: A.baud });
-    usbLoop().catch(e => { A.err = `USB: ${e.message || e}`; A.src = 'sim'; stopSource(); });
+    A.port = arg || await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x1A86 }, { usbVendorId: 0x0403 }, { usbVendorId: 0x10C4 }] });   // servo bus adapters (WCH, FTDI, SiLabs)
+    try { await A.port.open({ baudRate: A.baud }); } catch (e) { A.port = null; A.src = 'sim'; throw e; }
+    try { localStorage.setItem('fasteyes.arm.auto', '1'); } catch (_) { /* storage blocked */ }
+    const port = A.port;
+    usbLoop().catch(e => {
+      if (A.port !== port) return;                     // an old connection's loop: leave the new one alone
+      A.err = `USB: ${e.message || e}`;
+      if (A.motion.armed || A.motion.arming) { A.motion.armed = A.motion.arming = false; A.motion.mode = null; mlog('USB lost while armed: the servos keep their last goal with torque on; reconnect and Release, or switch their power off'); }
+      A.src = 'sim'; stopSource();
+    });
   } else if (src === 'feed') {
     A.wsUrl = arg || 'ws://127.0.0.1:8765';
     openFeed();
@@ -137,8 +201,9 @@ function stopSource() {
 
 /* ---------- USB (Feetech STS3215 protocol) ---------- */
 // Packet: FF FF id len instr params... checksum, len = params + 2, checksum = ~(id + len + instr + params) & FF.
-// The page sends PING (1) and READ (2), and one WRITE (3): Torque_Enable (address 40) = 0, torque off, when the user
-// asks for it during calibration. Nothing else: no torque on, no goal position, no EEPROM (offsets, limits, ids).
+// The page sends PING (1), READ (2) and torque off (WRITE Torque_Enable = 0) at any time. Only while armed for a live
+// test (Motion, below) does it also write Torque_Enable = 1, Acceleration, Torque_Limit (at most 50 %) and goal
+// positions (SYNC WRITE). Never the EEPROM (offsets, limits, ids): allowedPacket() refuses everything else.
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function packet(id, instr, params) {
   const len = params.length + 2, p = [0xFF, 0xFF, id, len, instr, ...params];
@@ -148,10 +213,22 @@ function packet(id, instr, params) {
 export function readPacket(id, addr, n) { return packet(id, 0x02, [addr, n]); }
 export function pingPacket(id) { return packet(id, 0x01, []); }
 export function torqueOffPacket(id) { return packet(id, 0x03, [40, 0]); }
-export function allowedPacket(p) {                     // the only packets this page will put on the bus
+export function allowedPacket(p, armed = A.motion.armed || A.motion.arming) {   // the only packets this page will put on the bus
   const instr = p[4];
-  if (instr === 0x01 || instr === 0x02) return true;
-  return instr === 0x03 && p[3] === 4 && p[5] === 40 && p[6] === 0;
+  if (instr === 0x01 || instr === 0x02) return true;                                // PING, READ
+  if (instr === 0x03 && p[3] === 4 && p[5] === 40 && p[6] === 0) return true;      // torque off: always allowed
+  if (!armed) return false;
+  // armed for a live test (SRAM only, never EEPROM): torque on, acceleration, torque limit, and goal positions
+  if (instr === 0x03 && p[3] === 4 && p[5] === 40 && p[6] === 1) return true;      // Torque_Enable = 1
+  if (instr === 0x03 && p[3] === 4 && p[5] === 41) return true;                   // Acceleration
+  if (instr === 0x03 && p[3] === 5 && p[5] === 48 && (p[6] | (p[7] << 8)) <= 500) return true;   // Torque_Limit, at most 50 %
+  if (instr === 0x83 && p[2] === 0xFE && p[5] === 42 && p[6] === 2) return true;  // SYNC WRITE Goal_Position, 2 bytes each
+  return false;
+}
+export function writePacket(id, addr, bytes) { return packet(id, 0x03, [addr, ...bytes]); }
+export function syncWriteGoalsPacket(ids, raws) {             // SYNC WRITE to 0xFE: [42, 2, id, lo, hi, id, lo, hi, ...]
+  const params = [42, 2]; ids.forEach((id, k) => params.push(id, raws[k] & 0xFF, (raws[k] >> 8) & 0x0F));
+  return packet(0xFE, 0x83, params);
 }
 // Pull complete status packets out of a byte list; drops our own request if the adapter echoes it.
 export function parsePackets(bytes, sent) {
@@ -174,40 +251,61 @@ export function parsePackets(bytes, sent) {
 }
 const u16 = p => p.data[0] | (p.data[1] << 8);
 const sm11 = v => (v & 0x800) ? -(v & 0x7FF) : (v & 0x7FF);   // Homing_Offset: sign and magnitude, sign bit 11
+const pos15 = p => { const v = u16(p); return (v & 0x8000) ? -(v & 0x7FFF) : v; };   // Present_Position: sign and magnitude, sign bit 15 (as LeRobot reads it)
 export const wrap = x => ((((x + 2048) % 4096) + 4096) % 4096) - 2048;   // signed counts, -2048..2047
 async function txrx(pkt, id, nData, timeout = 25) {
   if (!allowedPacket(pkt)) throw new Error('refusing to send that packet');
+  if (!A.writer) throw new Error('disconnected');
   A.sent = pkt; A.rx.length = 0;
   await A.writer.write(pkt); A.reads++;
-  const end = now() + timeout;
-  while (now() < end) {
-    await sleep(1);
-    const { packets } = parsePackets(A.rx, A.sent);
-    const p = packets.find(q => q.id === id && q.data.length === nData);
-    if (p) return p;
-  }
+  if (id === 0xFE) return true;                         // broadcast (sync write): no status packet comes back
+  const end = now() + timeout, find = () => parsePackets(A.rx, A.sent).packets.find(q => q.id === id && q.data.length === nData);
+  while (now() < end) { await sleep(1); const p = find(); if (p) return p; }
+  await sleep(2); const late = find(); if (late) return late;   // a busy page can run the timer before the read that carries it
   A.misses++; return null;
 }
 function job(fn) {                                    // runs between position sweeps
-  if (A.src !== 'usb' || !A.port) return Promise.reject(new Error('connect the arm over USB first'));
+  if (A.src !== 'usb' || !A.port || !A.writer) return Promise.reject(new Error('connect the arm over USB first'));
   return new Promise((ok, no) => A.jobs.push({ fn, ok, no }));
 }
 async function usbLoop() {
   const port = A.port;
-  A.writer = port.writable.getWriter(); A.reader = port.readable.getReader();
-  (async () => {                                      // reader: append every byte that arrives
-    try { for (;;) { const { value, done } = await A.reader.read(); if (done) break; if (value) for (const b of value) A.rx.push(b); if (A.rx.length > 4096) A.rx.splice(0, A.rx.length - 4096); } }
-    catch (_) { /* port closed */ }
+  A.writer = port.writable.getWriter();
+  (async () => {                                      // reader: append every byte that arrives; after a non-fatal error
+    while (A.port === port && port.readable) {       // (break, framing, overrun) Web Serial gives a new stream: read on
+      let r; try { r = A.reader = port.readable.getReader(); } catch (_) { break; }
+      try { for (;;) { const { value, done } = await r.read(); if (done) break; if (value) for (const b of value) A.rx.push(b); if (A.rx.length > 4096) A.rx.splice(0, A.rx.length - 4096); } }
+      catch (e) { if (A.port === port) A.note = `serial ${e.name || 'error'}: reading again`; }
+      finally { try { r.releaseLock(); } catch (_) { /* already released */ } }
+      if (A.port !== port) break;
+      await sleep(20);
+    }
   })();
   while (A.src === 'usb' && A.port === port) {
     if (A.jobs.length) { const j = A.jobs.shift(); try { j.ok(await j.fn()); } catch (e) { j.no(e); } continue; }
     const t0 = now(), raw = new Array(6).fill(null);
-    for (let k = 0; k < 6; k++) { const p = await txrx(readPacket(IDS[k], 56, 2), IDS[k], 2); if (p) raw[k] = u16(p) & 0x0FFF; }
+    // While armed, each read also brings the servo's torque, acceleration and torque cap (addresses 40-57): these live
+    // in SRAM, and a servo that browns out and restarts comes back with torque off and its cap at 100 %, which the next
+    // goal would switch on. Checked on every sweep, before any goal is written.
+    const full = A.motion.armed;
+    for (let k = 0; k < 6; k++) {
+      const p = full ? await txrx(readPacket(IDS[k], 40, 18), IDS[k], 18) : await txrx(readPacket(IDS[k], 56, 2), IDS[k], 2); if (A.port !== port) break;
+      if (!p) continue;
+      A.servoErr[k] = p.err;
+      const v = full ? (d => { const x = d[16] | (d[17] << 8); return (x & 0x8000) ? -(x & 0x7FFF) : x; })(p.data) : pos15(p);
+      if (full) A.caps[k] = { torque: p.data[0], accel: p.data[1], limit: p.data[8] | (p.data[9] << 8) };
+      if (v >= 0 && v <= 4095) raw[k] = v; else A.err = `servo ${IDS[k]} reads ${v}, outside 0-4095: power-cycle it`;
+    }
+    if (A.port !== port) break;
     if (raw.some(v => v != null)) {
       A.raw = raw;
       JOINTS.forEach((j, k) => { if (raw[k] != null) A.rad[j] = rawToRad(j, raw[k]); });
       if (A.calRec) raw.forEach((r, k) => { if (r == null) return; const d = wrap(r - A.calWork.mid[k]); if (d < A.calWork.dmin[k]) A.calWork.dmin[k] = d; if (d > A.calWork.dmax[k]) A.calWork.dmax[k] = d; });
       tickRate();
+    }
+    if (A.motion.armed && A.port === port) {
+      try { await motionTick(raw); }
+      catch (e) { A.motion.armed = false; A.motion.mode = null; A.motion.reason = `motion stopped: ${e.message || e}`; mlog(`${A.motion.reason} (torque may still be on, holding the last goal)`); }
     }
     const wait = 33 - (now() - t0); if (wait > 0) await sleep(wait);
   }
@@ -245,21 +343,41 @@ export function checkServos() {
       if (!ping) { out.push({ joint: JOINTS[k], id, found: false }); continue; }
       const rd = async (a, n) => { const p = await txrx(readPacket(id, a, n), id, n); return p ? (n === 2 ? u16(p) : p.data[0]) : null; };
       const model = await rd(3, 2), torque = await rd(40, 1), homing = await rd(31, 2), volts = await rd(62, 1), temp = await rd(63, 1);
-      out.push({ joint: JOINTS[k], id, found: true, status: ping.err, model, torque, homing: homing == null ? null : sm11(homing), volts: volts == null ? null : volts / 10, tempC: temp });
+      const mn = await rd(9, 2), mx = await rd(11, 2);
+      out.push({ joint: JOINTS[k], id, found: true, status: ping.err, model, torque, homing: homing == null ? null : sm11(homing), volts: volts == null ? null : volts / 10, tempC: temp, min: mn, max: mx });
     }
     A.servos = out;
+    // LeRobot writes its calibration into the servos (homing offset, min and max limits): when every joint has real
+    // limits and the page has no calibration yet, the arm's own memory becomes the calibration, so a calibrated arm
+    // needs no file and no steps here
+    const mem = memoryCalibration(out);
+    if (mem) { A.memCal = mem; if (!A.pcal) { A.pcal = mem; saveCal(); } }
     return out;
   });
 }
-export function releaseTorque() { return job(async () => { const ok = []; for (const id of IDS) ok.push(!!await txrx(torqueOffPacket(id), id, 0, 30)); if (A.servos) A.servos.forEach((s, k) => { if (ok[k]) s.torque = 0; }); return ok; }); }
+function memoryCalibration(servos) {
+  if (!servos || servos.length !== 6 || !servos.every(s => s.found && s.min != null && s.max != null && s.max > s.min && !(s.min === 0 && s.max === 4095 && s.joint !== 'wrist_roll'))) return null;
+  const joints = {};
+  servos.forEach(s => { const mid = (s.min + s.max) / 2; joints[s.joint] = { id: s.id, mid: Math.round(mid), center: Math.round(mid), dmin: s.min - Math.round(mid), dmax: s.max - Math.round(mid), flip: !!(A.pcal && A.pcal.joints[s.joint] && A.pcal.joints[s.joint].flip) }; });
+  return { joints, at: new Date().toISOString().slice(0, 16).replace('T', ' '), from: "the arm's own memory (its LeRobot calibration)" };
+}
+export function useMemoryCalibration() { calUnlocked(); if (!A.memCal) return false; A.pcal = A.memCal; saveCal(); return true; }
+export function releaseTorque() {
+  stopGoals('torque off');
+  return job(async () => { stopGoals('torque off'); const ok = []; for (const id of IDS) ok.push(!!await txrx(torqueOffPacket(id), id, 0, 30)); if (A.servos) A.servos.forEach((s, k) => { if (ok[k]) s.torque = 0; }); A.motion.torqueOn = !ok.every(Boolean) && !!A.motion.torqueOn; return ok; });
+}
+function calUnlocked() { if (A.motion.armed || A.motion.arming || A.motion.pending) throw new Error('the arm is armed: press STOP, then Release (torque off) or untick Allow motion before changing the calibration'); }
+function stopGoals(why) { const m = A.motion; if (m.arming || m.pending) m.abort = why; if (m.armed) { m.armed = false; m.mode = null; m.script = null; m.need = null; mlog(`${why}: goals stopped`); } }
 export function setMiddle() {
+  calUnlocked();
   if (!A.raw || A.raw.some(v => v == null)) throw new Error('no position from every servo yet');
   const flip = A.pcal ? JOINTS.map(j => !!A.pcal.joints[j].flip) : new Array(6).fill(false);
   A.calWork = { mid: A.raw.slice(), dmin: new Array(6).fill(0), dmax: new Array(6).fill(0), flip };
 }
-export function startRange() { if (!A.calWork) throw new Error('set the middle first'); A.calWork.dmin.fill(0); A.calWork.dmax.fill(0); A.calRec = true; }
+export function startRange() { calUnlocked(); if (!A.calWork) throw new Error('set the middle first'); A.calWork.dmin.fill(0); A.calWork.dmax.fill(0); A.calRec = true; }
 export function recording() { return !!A.calRec; }
 export function finishRange() {
+  calUnlocked();
   if (!A.calWork) throw new Error('set the middle first');
   A.calRec = false;
   const w = A.calWork, joints = {}, small = [];
@@ -271,8 +389,8 @@ export function finishRange() {
   saveCal();
   return { small };
 }
-export function setFlip(j, v) { if (A.pcal && A.pcal.joints[j]) { A.pcal.joints[j].flip = !!v; saveCal(); } else if (A.calWork) A.calWork.flip[JOINTS.indexOf(j)] = !!v; }
-export function forgetCalibration() { A.pcal = null; A.calWork = null; A.calRec = false; saveCal(); }
+export function setFlip(j, v) { calUnlocked(); if (A.pcal && A.pcal.joints[j]) { A.pcal.joints[j].flip = !!v; saveCal(); } else if (A.calWork) A.calWork.flip[JOINTS.indexOf(j)] = !!v; }
+export function forgetCalibration() { calUnlocked(); A.pcal = null; A.calWork = null; A.calRec = false; saveCal(); }
 export function calibration() { return A.pcal; }
 export function servos() { return A.servos; }
 // LeRobot's format, in the homed counts LeRobot uses (the middle of the range reads 2047): not yet checked with LeRobot.
@@ -291,6 +409,264 @@ export function calRows() {                          // for the page's table
     const span = A.calRec && w ? w.dmax[k] - w.dmin[k] : c ? c.dmax - c.dmin : null;
     return { joint: j, id: IDS[k], raw, deg: raw == null ? null : A.rad[j] * 180 / Math.PI, rangeDeg: span == null ? null : span * 360 / 4096, flip: c ? !!c.flip : w ? !!w.flip[k] : false };
   });
+}
+
+/* ---------- motion (live tests only) ----------
+   Off unless the user ticks "Allow motion" and arms it. Arming: every servo answers and reads a sane position inside
+   its calibrated range, torque capped at 30 % and acceleration low, goals set to the measured positions, then torque on
+   (a goal write alone would switch torque on), then 0.3 s of watching that nothing moved by itself.
+   Each cycle (about 30 Hz) the COMMANDED pose moves towards the target by at most speed x cycle time, within soft
+   limits (the calibrated range and the URDF limits, 5 % in from each end), and never so that the gripper, the wrist or
+   the wrist camera goes lower (forward kinematics on the URDF) once it is under the desk margin. The servo sees the
+   error it needs to hold the arm up; a joint that falls more than 12° behind its goal is blocked or overloaded and
+   the arm holds. Holding = the commanded pose stops where it is (torque stays on).
+   The arm holds when: STOP, Space or Esc; the page loses focus or is hidden; a hand within 35 cm of the gripper;
+   anything within 10 cm of the 8x8 sensor (or the sensor covered); a person inside the arm's reach; a servo not
+   answering or reading nonsense; a stop that was working when the mode started stops reporting. Scripted modes need
+   the 8x8 sensor on the wrist and reporting. Disarms after 10 minutes. Release turns the torque off (the arm drops:
+   hold it). Never writes the servos' memory (EEPROM). */
+const TORQUE_LIMIT = 300, ACCEL = 30, SOFT = 0.05, ARM_MINUTES = 10;
+const TRACK_DEG = { shoulder_pan: 12, shoulder_lift: 12, elbow_flex: 12, wrist_flex: 12, wrist_roll: 15, gripper: 30 };
+const DESK_MARGIN = 0.03;                             // metres above the base's underside that the gripper may not go below
+const WATCH_COUNTS = 60;
+const RELIEF = 3 * Math.PI / 180;                     // after a blocked joint, its goal stays at most this far from it                              // about 5°: more than this right after torque on = something is wrong
+// Goal counts for an angle, in the servo's own 0-4095 counts and never wrapped round: a joint whose range crosses the
+// 0/4095 seam is refused at arming (the servo would take the long way round), so every goal inside the range is a
+// plain number in 0..4095.
+const seamMid = c => ((c.mid % 4096) + 4096) % 4096;
+function crossesSeam(c) { const m0 = seamMid(c); return m0 + c.dmin < 0 || m0 + c.dmax > 4095; }
+function angleToRaw(j, rad, cal = A.pcal) {
+  const c = cal.joints[j], shift = seamMid(c) - c.mid;
+  if (j === 'gripper' && c.dmax - c.dmin > 20) {
+    const [lo, hi] = A.limits.gripper; let f = (rad - lo) / (hi - lo); if (c.flip) f = 1 - f;
+    return Math.round(seamMid(c) + c.dmin + Math.max(0, Math.min(1, f)) * (c.dmax - c.dmin));
+  }
+  return Math.round(c.center + shift + (c.flip ? -1 : 1) * rad * 4096 / (2 * Math.PI));
+}
+function softLimits(j) {
+  const [ulo, uhi] = A.limits[j], c = A.pcal && A.pcal.joints[j];
+  let lo = ulo, hi = uhi;
+  if (c && j !== 'gripper') {                          // the calibrated range, as angles about the zero
+    const a = rawToRad(j, c.mid + c.dmin), b = rawToRad(j, c.mid + c.dmax);
+    lo = Math.max(lo, Math.min(a, b)); hi = Math.min(hi, Math.max(a, b));
+  }
+  const m = (hi - lo) * SOFT; return [lo + m, hi - m];
+}
+/* The lowest of the wrist, the gripper, its tool point and the wrist camera for a pose, in metres above the underside
+   of the base (forward kinematics on a private copy of the URDF, so the drawn arm is not touched). */
+const FK_LINKS = ['lower_arm_link', 'wrist_link', 'gripper_link', 'moving_jaw_so101_v1_link', 'wrist_camera_mount_link', 'wrist_camera_link'];
+function fkSetup() {                                   // each link's mesh box corners, in the link's own frame (at zero pose)
+  A.fkPts = {};
+  for (const j of JOINTS) A.fk.setJointValue(j, 0);
+  A.fk.updateMatrixWorld(true);
+  for (const n of FK_LINKS) {
+    const l = A.fk.links[n]; if (!l) continue;
+    const bb = new THREE.Box3(); l.children.filter(c => !c.isURDFJoint && !c.isURDFLink).forEach(c => bb.expandByObject(c));
+    if (!isFinite(bb.min.x)) continue;
+    const inv = new THREE.Matrix4().copy(l.matrixWorld).invert(), pts = [];
+    for (const x of [bb.min.x, bb.max.x]) for (const y of [bb.min.y, bb.max.y]) for (const z of [bb.min.z, bb.max.z]) pts.push(new THREE.Vector3(x, y, z).applyMatrix4(inv));
+    A.fkPts[n] = pts;
+  }
+}
+export function lowestPoint(pose) {
+  if (!A.fk) return NaN;
+  if (!A.fkPts) fkSetup();
+  for (const j of JOINTS) { const [lo, hi] = A.limits[j]; A.fk.setJointValue(j, Math.min(hi, Math.max(lo, pose[j]))); }
+  A.fk.updateMatrixWorld(true);
+  let z = Infinity; const v = new THREE.Vector3();
+  for (const n in A.fkPts) { const l = A.fk.links[n]; for (const p of A.fkPts[n]) { v.copy(p).applyMatrix4(l.matrixWorld); z = Math.min(z, v.z); } }
+  const tip = A.fk.links.gripper_frame_link; if (tip) { tip.getWorldPosition(v); z = Math.min(z, v.z); }
+  return z - A.fkBase;
+}
+function servoError(e) {                               // STS status byte
+  const n = [[1, 'low or high voltage'], [2, 'an angle sensor fault'], [4, 'overheating'], [8, 'overcurrent'], [32, 'overload']].filter(([b]) => e & b).map(([, t]) => t);
+  return n.length ? n.join(', ') : `error 0x${e.toString(16)}`;
+}
+function mlog(s) { const m = A.motion; m.log.push(`${new Date().toLocaleTimeString()} ${s}`); if (m.log.length > 20) m.log.shift(); }
+export function allowMotion(on) { A.motion.allowed = !!on; if (!on && (A.motion.arming || A.motion.pending)) A.motion.abort = 'Allow motion unticked'; if (!on && A.motion.armed) disarm('motion not allowed any more'); }
+async function readPositions() {                      // one sweep, sign-magnitude decoded; throws on a missing or odd reading
+  const raw = [];
+  for (let k = 0; k < 6; k++) {
+    const p = await txrx(readPacket(IDS[k], 56, 2), IDS[k], 2); if (!p) throw new Error(`servo ${IDS[k]} (${JOINTS[k]}) does not answer`);
+    const v = pos15(p); if (!(v >= 0 && v <= 4095)) throw new Error(`servo ${IDS[k]} (${JOINTS[k]}) reads ${v}, outside 0-4095: power-cycle it before moving`);
+    raw.push(v);
+  }
+  return raw;
+}
+export function armMotion() {
+  const m = A.motion;
+  if (!m.allowed) return Promise.reject(new Error('tick "Allow motion" first'));
+  if (A.src !== 'usb' || !A.port) return Promise.reject(new Error('connect the arm over USB first'));
+  if (!A.pcal) return Promise.reject(new Error('the arm needs a calibration first (Check servos reads it from the arm)'));
+  if (m.armed || m.arming || m.pending) return Promise.reject(new Error('already armed or arming'));
+  for (const j of JOINTS) if (crossesSeam(A.pcal.joints[j])) return Promise.reject(new Error(`${j}'s range crosses the servo's 0/4095 seam, so a goal could send it the long way round: calibrate with LeRobot first (it centres each range with a homing offset)`));
+  m.abort = null; m.pending = true;
+  return job(async () => { try {
+    if (m.abort || !m.allowed) throw new Error(`arming cancelled: ${m.abort || 'Allow motion unticked'}`);
+    const raw = await readPositions(), prevTq = [];
+    JOINTS.forEach((j, k) => {                        // inside the calibrated range (with 3 % slack), or refuse
+      const c = A.pcal.joints[j], d = wrap(raw[k] - c.mid), slack = 0.03 * (c.dmax - c.dmin);
+      if (j !== 'wrist_roll' && (d < c.dmin - slack || d > c.dmax + slack)) throw new Error(`${j} reads ${raw[k]}, outside its calibrated range: recalibrate or power-cycle before moving`);
+    });
+    for (let k = 0; k < 6; k++) {                     // each servo's torque and cap now (to put back if arming fails), its error bits
+      const p = await txrx(readPacket(IDS[k], 40, 10), IDS[k], 10); if (!p) throw new Error(`servo ${IDS[k]} (${JOINTS[k]}) does not answer`);
+      if (p.err) throw new Error(`servo ${IDS[k]} (${JOINTS[k]}) reports ${servoError(p.err)}: fix that before moving`);
+      const lim = p.data[8] | (p.data[9] << 8);
+      // holding already at a higher cap: lowering it to 30 % could let the arm sag, then drop. Release first.
+      if (p.data[0] && lim > TORQUE_LIMIT) throw new Error(`servo ${IDS[k]} (${JOINTS[k]}) is already holding with torque on at a cap of ${Math.round(lim / 10)} %: hold the arm, Release (torque off), then arm`);
+      prevTq.push(p.data[0] ? 1 : 0);
+    }
+    const write = async (id, addr, bytes, what) => { for (let t = 0; t < 2; t++) if (await txrx(writePacket(id, addr, bytes), id, 0, 30)) return; throw new Error(`servo ${id}: ${what} not confirmed`); };
+    const cancelled = () => { if (m.abort) throw new Error(`arming cancelled: ${m.abort}`); };
+    m.arming = true; let fault = 0;
+    try {
+      for (const id of IDS) { await write(id, 48, [TORQUE_LIMIT & 0xFF, TORQUE_LIMIT >> 8], 'torque limit'); await write(id, 41, [ACCEL], 'acceleration'); }
+      cancelled();
+      for (let t = 0; ; t++) {                        // goal = where it is (no jump), read back before torque on
+        await txrx(syncWriteGoalsPacket(IDS, raw), 0xFE, 0);
+        const g = []; for (let k = 0; k < 6; k++) { const p = await txrx(readPacket(IDS[k], 42, 2), IDS[k], 2); g.push(p ? u16(p) & 0x0FFF : null); }
+        if (g.every((v, k) => v === raw[k])) break;
+        if (t >= 1) throw new Error(`goal not confirmed by servo ${IDS[g.findIndex((v, k) => v !== raw[k])]} before torque on`);
+      }
+      cancelled();
+      for (const id of IDS) await write(id, 40, [1], 'torque on');
+      for (let s = 0; s < 3; s++) {                   // watch: with goal = measured, nothing should move by itself
+        await sleep(100); cancelled(); const r = await readPositions();
+        const k = r.findIndex((v, i) => Math.abs(wrap(v - raw[i])) > WATCH_COUNTS);
+        if (k >= 0) { fault = k + 1; throw new Error(`${JOINTS[k]} moved ${Math.abs(wrap(r[k] - raw[k]))} counts by itself after torque on: torque is off again on it and on every servo that was off before`); }
+      }
+      cancelled();
+    } catch (e) {
+      // put each servo back as it was (one that was holding keeps holding where it is); the joint that moved, off too
+      m.arming = false;
+      const unconf = [];
+      for (let k = 0; k < 6; k++) if (!prevTq[k] || fault === k + 1) { if (!await txrx(torqueOffPacket(IDS[k]), IDS[k], 0, 30).catch(() => null)) unconf.push(IDS[k]); }
+      m.torqueOn = prevTq.some(Boolean) || unconf.length > 0;
+      throw new Error(`${e.message}${!fault && prevTq.some(Boolean) ? ' (servos that had torque on before keep holding)' : ''}${unconf.length ? `; torque off NOT confirmed by servo(s) ${unconf.join(', ')}: switch the arm's power off` : ''}`);
+    }
+    m.arming = false; m.armed = true; m.torqueOn = true; A.caps = []; A.servoErr.fill(0); m.armedAt = now(); m.reason = ''; m.mode = null; m.script = null; m.lastT = 0; m.missed = 0; m.need = null;
+    m.cmd = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])]));
+    m.target = { ...m.cmd };
+    if (A.host.tofBaseline) A.host.tofBaseline();
+    mlog('armed: holding the measured pose'); return true;
+  } finally { m.pending = false; } }).finally(() => { m.pending = false; });   // also when the job never ran (disconnected)
+}
+export function hold(reason = 'stop') {             // the commanded pose stops where it is; torque stays on
+  const m = A.motion; if (!m.armed) return;
+  m.mode = null; m.script = null; m.need = null; m.reason = reason;
+  m.target = m.cmd ? { ...m.cmd } : { ...A.rad };
+  mlog(`hold: ${reason}`);
+}
+export function disarm(reason = 'disarmed') { const m = A.motion; if (!m.armed) return; hold(reason); m.armed = false; mlog(`${reason} (torque stays on, holding the last pose)`); }
+// Torque off on every servo. Goals stop first (a goal write would switch torque back on). Returns which servos confirmed.
+export async function releaseMotion() { const m = A.motion; m.armed = false; m.mode = null; m.script = null; m.need = null; const ok = await releaseTorque(); mlog(ok.every(Boolean) ? 'released: torque off' : `release NOT confirmed by servo(s) ${IDS.filter((_, k) => !ok[k]).join(', ')}`); return ok; }
+export function cancelArming(why = 'stopped') { const m = A.motion; if (m.arming || m.pending) m.abort = why; }
+export function setSpeed(degPerS) { A.motion.maxDegPerS = Math.max(3, Math.min(45, degPerS)); }
+function safetyNow() { return testSafety || (A.host.safety ? A.host.safety() : {}); }
+export function startMode(mode) {
+  const m = A.motion; if (!m.armed) throw new Error('arm first');
+  const sf = safetyNow();
+  if (sf.hidden || sf.focused === false) throw new Error('the page must be in front and focused (so Space and Esc reach it)');
+  if (!sf.tofLive) throw new Error(`the 8x8 sensor on the wrist must be reporting: it is the close-range stop${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`);
+  if (mode === 'follow' && !sf.handTargetLive) throw new Error('Follow needs the webcam running with hands on');
+  if (A.host.tofBaseline) A.host.tofBaseline();     // what the sensor sees of the gripper itself right now
+  const g = safetyNow();
+  if (g.tofMasked != null && g.tofMasked > 16) throw new Error(`something is within 14 cm of the 8x8 sensor in ${g.tofMasked} zones (more than the gripper): clear it, then start`);
+  if (g.tofSeen != null && g.tofSeen < 8) throw new Error(`the 8x8 sensor sees almost nothing (${g.tofSeen} zones): is it covered? Point it at the room, then start`);
+  m.need = { hands: !!sf.handLive, people: !!sf.peopleLive };   // stops working now must keep working
+  m.mode = mode; m.reason = ''; m.script = { i: 0, t0: now(), start: { ...m.cmd } };
+  mlog(`start: ${mode} (stops: 8x8 sensor${m.need.hands ? ', hands at the wrist' : ''}${m.need.people ? ', people in reach' : ''})`);
+}
+/* For tests: override what the host reports to motion (null to restore). */
+let testSafety = null;
+export function testSetSafety(v) { testSafety = v; }
+export function motionState() {
+  const m = A.motion;
+  return { allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, reason: m.reason, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need };
+}
+// scripted targets: offsets in degrees from the pose when the mode started
+const LOOK = [{ shoulder_pan: -35, wrist_flex: 10 }, { shoulder_pan: -35, wrist_flex: -15 }, { shoulder_pan: 0, wrist_flex: -15 }, { shoulder_pan: 35, wrist_flex: -15 }, { shoulder_pan: 35, wrist_flex: 10 }, { shoulder_pan: 0, wrist_flex: 0 }];
+function scriptTarget(present, sf) {
+  const m = A.motion, s = m.script, deg = Math.PI / 180, reached = () => JOINTS.every(j => Math.abs(present[j] - m.target[j]) < 2.5 * deg);
+  if (m.mode === 'look') {
+    if (s.i >= LOOK.length) { hold('look around done'); return; }
+    const w = LOOK[s.i], tgt = { ...s.start }; for (const j in w) tgt[j] = s.start[j] + w[j] * deg;
+    m.target = tgt; if (reached() || now() - s.t0 > 6000) { s.i++; s.t0 = now(); }
+  } else if (m.mode === 'explore') {
+    // a new random target near the start pose when the last is reached; something within 15 cm sends it back to the
+    // start pose, and if it gets closer still while going back, it holds
+    const near = sf.tofNear;
+    if (near != null && near < 0.15) {
+      if (!s.back) { s.back = true; s.backNear = near; m.target = { ...s.start }; s.t0 = now(); mlog(`obstacle ${near.toFixed(2)} m ahead: back to the start pose`); return; }
+      if (near < s.backNear - 0.02) { hold(`still closing in while backing off (${near.toFixed(2)} m)`); return; }
+      s.backNear = Math.min(s.backNear, near); return;
+    }
+    if (reached() || now() - s.t0 > 7000) {
+      s.back = false; s.t0 = now(); const r = () => (Math.random() * 2 - 1);
+      m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + r() * 40 * deg, shoulder_lift: s.start.shoulder_lift + r() * 12 * deg, elbow_flex: s.start.elbow_flex + r() * 12 * deg, wrist_flex: s.start.wrist_flex + r() * 25 * deg };
+    }
+  } else if (m.mode === 'follow') {
+    const h = A.host.handTarget && A.host.handTarget();   // from the webcam: x -> pan, y -> lift, pinch -> gripper
+    if (!h) { m.target = { ...m.cmd }; return; }         // no hand: stop where it is
+    m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg,
+      gripper: h.pinch != null ? A.limits.gripper[0] + h.pinch * (A.limits.gripper[1] - A.limits.gripper[0]) * 0.8 : s.start.gripper };   // pinch (0) closes, open fingers (1) open
+  }
+}
+function holdReason(sf) {
+  const m = A.motion;
+  if (sf.hidden) return 'the tab is hidden';
+  if (sf.focused === false) return 'the page lost focus (Space and Esc would not reach it)';
+  if (sf.hand != null) return `a hand ${sf.hand.toFixed(2)} m from the gripper`;
+  if (sf.tofNear != null && sf.tofNear < 0.10) return sf.tofNear <= 0.03 ? 'the 8x8 sensor is covered or touching something' : `something ${sf.tofNear.toFixed(2)} m in front of the gripper`;
+  if (sf.personInReach) return `a person inside the arm's reach (${sf.personInReach})`;
+  if (m.mode && !sf.tofLive) return `the 8x8 sensor stopped reporting${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`;
+  if (m.mode && sf.tofSeen != null && sf.tofSeen < 4) return `the 8x8 sensor sees almost nothing (${sf.tofSeen} zones): covered?`;
+  if (m.need && m.need.hands && !sf.handLive) return 'the wrist camera\'s hand check stopped';
+  if (m.need && m.need.people && !sf.peopleLive) return 'the webcam\'s people check stopped';
+  return '';
+}
+async function motionTick(raw) {
+  const m = A.motion;
+  if (raw.some(v => v == null)) { hold('a servo did not answer'); m.missed = (m.missed || 0) + 1; if (m.missed > 5) disarm('servos not answering'); return; }
+  m.missed = 0;
+  if ((now() - m.armedAt) / 60000 > ARM_MINUTES) { disarm(`armed for ${ARM_MINUTES} minutes: arm again to continue`); return; }
+  const ek = A.servoErr.findIndex(e => e);
+  if (ek >= 0) { stopGoals(`servo ${IDS[ek]} (${JOINTS[ek]}) reports ${servoError(A.servoErr[ek])}`); m.reason = `servo ${IDS[ek]} reports ${servoError(A.servoErr[ek])}: goals stopped`; return; }
+  const ck = A.caps.findIndex(c => c && (c.torque !== 1 || c.accel !== ACCEL || c.limit !== TORQUE_LIMIT));
+  if (ck >= 0) { const c = A.caps[ck]; stopGoals(`servo ${IDS[ck]} restarted or changed`); m.reason = `servo ${IDS[ck]} (${JOINTS[ck]}) reads torque ${c.torque}, acceleration ${c.accel}, torque cap ${c.limit} (it restarted?): goals stopped, the others hold. Release, then arm again`; return; }
+  const present = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])]));
+  const sf = safetyNow(), why = holdReason(sf);
+  if (why) { if (m.mode || m.reason !== why) hold(why); }
+  else if (m.mode) scriptTarget(present, sf);
+  if (!m.armed) return;
+  const dt = Math.min(0.05, Math.max(0.01, (now() - (m.lastT || now())) / 1000)); m.lastT = now();
+  const maxStep = m.maxDegPerS * Math.PI / 180 * dt, next = {};
+  let lag = null;
+  for (const j of JOINTS) {                          // the commanded pose moves at most maxStep towards the target
+    const [lo, hi] = softLimits(j), t = Math.max(Math.min(lo, m.cmd[j]), Math.min(Math.max(hi, m.cmd[j]), m.target[j]));   // outside its soft limits a joint may stay, never go further out
+    next[j] = m.cmd[j] + Math.max(-maxStep, Math.min(maxStep, t - m.cmd[j]));
+    if (Math.abs(next[j] - present[j]) > TRACK_DEG[j] * Math.PI / 180 && Math.abs(next[j] - present[j]) > Math.abs(m.cmd[j] - present[j])) {
+      // blocked or too heavy: bring the goal to within 3° of where the joint is (once), so it neither keeps pushing
+      // nor springs back when let go; then hold there
+      next[j] = present[j] + Math.max(-RELIEF, Math.min(RELIEF, m.cmd[j] - present[j])); lag = lag || j;
+    }
+  }
+  const zNext = lowestPoint(next), zNow = lowestPoint(m.cmd);
+  if (zNext < DESK_MARGIN && !(zNext >= zNow)) {     // would go (further) below the desk margin: stay
+    for (const j of JOINTS) next[j] = m.cmd[j];
+    if (m.mode) hold(`the next step would take the gripper ${(zNext * 100).toFixed(0)} cm from the desk`);
+  }
+  // last check before the bus: whole counts in 0..4095, and no further from the measured position than the lag
+  // allowed above plus a margin (anything else is a bug: stop sending goals)
+  const goals = JOINTS.map(j => angleToRaw(j, next[j]));
+  const bad = goals.findIndex((g, k) => !Number.isInteger(g) || g < 0 || g > 4095 || Math.abs(g - raw[k]) > (TRACK_DEG[JOINTS[k]] + 4) * 4096 / 360);
+  if (bad >= 0) {                                    // pushed far off: goal = where each joint is now (no spring-back), then stop
+    if (raw.every(v => Number.isInteger(v) && v >= 0 && v <= 4095)) await txrx(syncWriteGoalsPacket(IDS, raw), 0xFE, 0);
+    stopGoals('goal check'); m.reason = `${JOINTS[bad]}: goal ${goals[bad]} but it reads ${raw[bad]} (pushed, blocked or overloaded): goals stopped, holding where it is`; mlog(m.reason); return;
+  }
+  m.cmd = next;
+  await txrx(syncWriteGoalsPacket(IDS, goals), 0xFE, 0);
+  if (lag) hold(`${lag.replace('_', ' ')} fell more than ${TRACK_DEG[lag]}° behind its goal: blocked or too heavy`);
 }
 
 /* ---------- a local feed (WebSocket, JSON) ---------- */
@@ -352,12 +728,13 @@ export function tick(tS) {
   A.nearest = best;
   // the reach: any joint inside the cylinder round the base
   const b = baseNow().b, inside = [];
-  for (const tr of A.host.tracks()) tr.j.forEach((w, i) => { if (w && Math.hypot(w[0] - b[0], w[1] - b[1]) < REACH_M && w[2] < REACH_H) inside.push(`person ${tr.id} ${KPN[i]}`); });
+  for (const tr of A.host.tracks()) tr.j.forEach((w, i) => { if (w && Math.hypot(w[0] - b[0], w[1] - b[1]) < REACH_M && w[2] - (b[3] || 0) < REACH_H && w[2] > (b[3] || 0) - 0.15) inside.push(`person ${tr.id} ${KPN[i]}`); });
   if (inside.length && !A.reach.inside.length) A.reach.entries = (A.reach.entries || 0) + 1;
   A.reach.inside = inside;
   const red = inside.length > 0;
-  A.reachMat.color.setHex(red ? 0xef4444 : 0xf59e0b); A.reachMat.opacity = red ? 0.1 : 0.05; A.ringMat.color.setHex(red ? 0xef4444 : 0xf59e0b);
+  A.reachMat.color.setHex(red ? 0xef4444 : 0xf59e0b); A.reachMat.opacity = red ? 0.12 : 0; A.reachMat.visible = red; A.ringMat.color.setHex(red ? 0xef4444 : 0xf59e0b);   // walls only while something is inside
 }
+export function reachLive() { return !!(A.ready && A.root.visible); }
 export function reachAlert() { return A.ready && A.root.visible && A.reach && A.reach.inside.length > 0; }
 export function rate() { return A.times.length > 1 ? (A.times.length - 1) * 1000 / (A.times[A.times.length - 1] - A.times[0]) : 0; }
 const SRC_NAME = { sim: 'SIMULATED', usb: 'USB', feed: 'local feed', manual: 'manual (fixed)' };
@@ -407,7 +784,10 @@ export function draw2d(ctx, k, project) {
 }
 /* Fixed angles in degrees (for tests and a future slider panel): source 'manual'. */
 export function setManual(deg) { stopSource(); A.src = 'manual'; for (const j of JOINTS) if (deg[j] != null) A.rad[j] = deg[j] * Math.PI / 180; tickRate(); }
-export function baseWorld() { return A.ready ? baseNow().b : null; }
+export function baseWorld() { return A.ready ? baseNow().b : null; }   // [x, y, yaw degrees, surface height]
 export function setVisible(v) { if (A.root) A.root.visible = v; }
-export function stop() { stopSource(); }
+export function stop() {
+  if (A.motion.armed || A.motion.arming || A.motion.pending) throw new Error('the arm is armed: press STOP, then Release (torque off) or untick Allow motion first');
+  stopSource(); A.src = 'sim';
+}
 export function stats() { return { ready: A.ready, src: A.src, rate: rate(), reads: A.reads, misses: A.misses, raw: A.raw, err: A.err, nearest: A.nearest && A.nearest.d, chain: A.chainW.length, base: baseNow() }; }

@@ -132,6 +132,13 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 /* World view: video and the 3D panel side by side across the full width; the controls flow below in columns. */
 .duo { display: grid; gap: 14px; min-width: 0; align-items: start; }
+/* Robot dashboard (wrist camera or depth sensor on): two rows, the webcam and the 3D scene on top, the wrist camera and
+   the 8x8 depth below, like a Foxglove / RViz layout */
+.dpanel { position: relative; background: #0e1013; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; width: 100%; min-width: 0; }
+.dpanel canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ptitle { position: absolute; left: 8px; bottom: 6px; font: 600 11px/1.4 var(--f-mono); color: #e5e7eb; background: rgba(14,16,19,.7); padding: 2px 6px; border-radius: 4px; }
+.pstat { position: absolute; right: 8px; top: 6px; font: 11px/1.4 var(--f-mono); color: #c3c9d1; background: rgba(14,16,19,.7); padding: 2px 6px; border-radius: 4px; max-width: 70%; }
+.dpanel.alert::after { content: ''; position: absolute; inset: 0; border: 3px solid #ef4444; border-radius: 10px; pointer-events: none; }
 .main.world-on { grid-template-columns: minmax(0, 1fr); }
 .main.world-on .duo { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .main.world-on .panel { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
@@ -142,10 +149,20 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 #worldMsg { position: absolute; left: 8px; right: 8px; bottom: 8px; font: 11px/1.4 var(--f-mono); color: #c3c9d1; background: rgba(14, 16, 19, .74);
   padding: 6px 8px; border-radius: 6px; pointer-events: none; overflow-wrap: anywhere; }
 #worldOpts input[type="number"] { width: 86px; }
+.motion { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: grid; gap: 8px; }
+button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-weight: 700; }
+.motion.armed { border-color: #b91c1c; box-shadow: 0 0 0 2px rgba(185,28,28,.25); }
+#armedBar { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center; background: #7f1d1d; color: #fff; padding: 8px 10px 8px 14px; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-weight: 600; max-width: calc(100vw - 32px); }
+#armedBar[hidden] { display: none; }
+#armedBar button { background: #fff; color: #7f1d1d; border-color: #fff; font-weight: 800; }
 #worldCard a { color: var(--accent); }
 .world.alert::after { content: ''; position: absolute; inset: 0; border: 3px solid #ef4444; border-radius: 10px; pointer-events: none; }
 .main.world-on #textCard { display: none; }     /* OCR is off while the world view runs */
-@media (max-width: 900px) { .main.world-on .duo { grid-template-columns: minmax(0, 1fr); } #duo { order: 0; } }
+.main.dash .duo { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); grid-template-areas: "w3d wrist" "w3d cam" "w3d tof"; align-items: stretch; }
+.main.dash #world { grid-area: w3d; aspect-ratio: auto; min-height: 420px; }
+.main.dash #wristPanel { grid-area: wrist; } .main.dash #stage { grid-area: cam; } .main.dash #tofPanel { grid-area: tof; }
+#stage .ptitle { display: none; } .main.dash #stage .ptitle { display: block; }
+@media (max-width: 900px) { .main.world-on .duo, .main.dash .duo { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; } .main.dash #world { grid-area: auto; aspect-ratio: 16 / 9; min-height: 0; } .main.dash #wristPanel, .main.dash #stage, .main.dash #tofPanel { grid-area: auto; } #duo { order: 0; } }
 </style>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
@@ -156,6 +173,7 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 <script src="ocr.js?v=2026-12-02d"></script>
 </head>
 <body>
+<div id="armedBar" hidden role="alert"><span id="armedText">ARMED</span><button id="armedStop" type="button">STOP</button></div>
 <div class="wrap">
   <header>
     <h1>Fast Eyes</h1>
@@ -202,11 +220,20 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
         <div class="stage" id="stage">
           <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them; hover or tap a box for its label"></canvas>
           <div id="drop">Drop an image to run the detector on it</div>
+          <div class="ptitle">laptop webcam</div>
         </div>
         <div class="world" id="world" hidden>
           <canvas id="worldCanvas" aria-label="3D view of the scene: people as grey mannequins on the floor or table grid; drag to orbit, scroll to zoom"></canvas>
           <pre id="worldHud"></pre>
           <div id="worldMsg">Loading the world view…</div>
+        </div>
+        <div class="dpanel" id="wristPanel" hidden>
+          <canvas id="wristCanvas" width="1280" height="720" aria-label="The second camera (on the arm's wrist) with its detections"></canvas>
+          <div class="ptitle">wrist camera</div><div class="pstat" id="wristStat"></div>
+        </div>
+        <div class="dpanel" id="tofPanel" hidden>
+          <canvas id="tofBig" width="640" height="360" aria-label="The 8x8 depth sensor as a heat map, metres"></canvas>
+          <div class="ptitle">8×8 depth (time of flight)</div><div class="pstat" id="tofStat"></div>
         </div>
       </div>
       <div class="card" id="textCard">
@@ -227,6 +254,11 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <button id="btnReplay" type="button" title="Feeds the accuracy-test screens as a live source, each held for 30 frames, as fast as the pipeline runs">Replay test screens</button>
           <button id="btnSample" type="button" hidden title="Loads the UI model and the OCR (about 18 MB) and runs them on the sample page">Run on the sample</button>
           <button id="btnStop" disabled>Stop</button>
+        </div>
+        <p class="note" style="margin:0">Mac: switch Portrait, Center Stage, Studio Light and Reactions off for Chrome in the menu bar's green camera icon (the page cannot; Portrait's blur spoils detection, Center Stage moves the view).</p>
+        <div class="row" id="cam2Row">
+          <select id="cam2Sel" aria-label="Second camera (the arm's wrist)" style="flex:1;width:auto;min-width:0"><option value="">Second camera (the arm's wrist): off</option></select>
+          <button id="btnCam2" type="button" title="Start or stop the second camera">Wrist cam</button>
         </div>
         <div class="row" id="camRow" hidden>
           <select id="camSel" aria-label="Camera" style="flex:1;width:auto;min-width:0"></select>
@@ -249,7 +281,13 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
           <div class="row"><button id="wRecal" type="button">Recalibrate</button><button id="wView" type="button">Reset 3D view</button><a href="world-tag.html" target="_blank" rel="noopener">Print a tag</a></div>
           <div class="status" id="worldCalib" aria-live="polite"></div>
           <div class="row" style="justify-content:space-between"><label for="wStatic" class="note">A thing still for this long is static (frozen into the map), s</label><input id="wStatic" type="number" min="0.5" max="120" step="0.5" value="3"></div>
-          <div class="check"><input id="wCloud" type="checkbox" checked><label for="wCloud">Scene points: the room from the depth map, in the video's colours</label></div>
+          <div class="check"><input id="wHands" type="checkbox" checked><label for="wHands">Hands with fingers (MediaPipe, 22 MB, loaded with the world view)</label></div>
+          <div class="check"><input id="wDepth" type="checkbox"><label for="wDepth">Depth model (Depth Anything V2, 50 MB, loaded when ticked): things at their depth, the room as points</label></div>
+          <div class="check"><input id="wCloud" type="checkbox" checked><label for="wCloud">Scene points (needs the depth model): the room in the video's colours</label></div>
+          <div class="row" style="justify-content:space-between"><label for="wViewMode" class="note">3D view</label>
+            <select id="wViewMode" style="width:auto"><option value="camera" selected>from the webcam</option><option value="behind">from behind and above</option><option value="top">from above</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wLabels" class="note">Labels in 3D</label>
+            <select id="wLabels" style="width:auto"><option value="hover" selected>on hover</option><option value="always">always</option><option value="off">off</option></select></div>
           <div class="check"><input id="wZoneOn" type="checkbox"><label for="wZoneOn">Show the stop zone (stop-zone v2's form; its defaults are not calibrated)</label></div>
           <div class="row" style="justify-content:space-between"><label for="wZone" class="note">Stop zone: image rectangle x0,y0,x1,y1 (0–1)</label><input id="wZone" type="text" value="0.35,0.35,0.65,0.95" style="width:170px"></div>
           <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
@@ -262,12 +300,17 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
             <div class="status" id="scanStatus" aria-live="polite"></div>
             <p class="note" style="margin:0">Drawn with Spark (MIT; 3 MB, loaded when first used). Your own scan (Scaniverse, Polycam, Luma…: .ply, .spz, .splat, .ksplat or .sog) is read in this browser and never uploaded; line it up with the fields above (x, y on the floor, z up, from the tag centre or, without a tag, from the point below the camera). The sample is a made-up room (43,711 splats, 1.4 MB), not a scan. Display only.</p>
           </div>
-          <div class="check"><input id="tofOn" type="checkbox"><label for="tofOn">8×8 depth sensor (DFRobot SEN0628) next to the camera</label></div>
+          <div class="check"><input id="tofOn" type="checkbox"><label for="tofOn">8×8 depth sensor (DFRobot SEN0628)</label></div>
           <div id="tofOpts" hidden style="display:grid;gap:8px">
             <div class="row"><button id="tofConnect" type="button">Connect the sensor (USB)…</button>
-              <select id="tofOrient" style="width:auto" aria-label="Sensor orientation"><option value="upright">upright, USB port down</option><option value="rot90">turned 90°</option><option value="rot180">upside down</option><option value="rot270">turned 270°</option></select>
+              <select id="tofOrient" style="width:auto" aria-label="Sensor orientation"><option value="upright">upright, USB port down</option><option value="rot90" selected>turned 90° (USB port to the side)</option><option value="rot180">upside down</option><option value="rot270">turned 270°</option></select>
               <span class="check" style="margin:0"><input id="tofMirror" type="checkbox"><label for="tofMirror">mirror</label></span></div>
             <div class="row" style="justify-content:space-between"><label for="tofFov" class="note">Its field of view, ° (VL53L7CX: 60)</label><input id="tofFov" type="number" min="20" max="90" step="1" value="60"></div>
+            <div class="row" style="justify-content:space-between"><label for="tofWhere" class="note">Mounted</label>
+              <select id="tofWhere" style="width:auto"><option value="wrist" selected>on the arm's wrist, beside its camera</option><option value="webcam">next to the webcam</option></select></div>
+            <div class="row"><span class="check" style="margin:0"><input id="wMap" type="checkbox" checked><label for="wMap">Map the room from the wrist sensor (with the arm's real angles)</label></span><button id="wMapClear" type="button">Clear map</button></div>
+            <div class="row" style="justify-content:space-between"><label for="wWristFov" class="note">Wrist camera field of view, ° (assumed until measured)</label><input id="wWristFov" type="number" min="40" max="150" step="1" value="90"></div>
+            <canvas id="tofHeat" width="240" height="240" style="width:240px;max-width:100%;border-radius:8px;background:#0e1013" aria-label="The 8x8 depth sensor as a heat map"></canvas>
             <div class="status" id="tofStatus" aria-live="polite"></div>
             <p class="note" style="margin:0">Tape it next to the webcam, facing the same way. The dots on the video are its 64 zones (warm near, cool far): wave a hand on one side and check the dots there change, else change the orientation. While it sends readings the depth's scale and offset are measured from its distances instead of assumed: no tag needed. It only reads (stock firmware, or the airqual firmware's JSON).</p>
           </div>
@@ -282,11 +325,21 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
               <div class="row"><button id="armMid" type="button">1 · Set middle</button><button id="armRange" type="button">2 · Record range</button><button id="armCalDl" type="button">Download calibration</button><button id="armCalForget" type="button">Forget</button></div>
               <div class="tablewrap"><table class="t" id="armCalTable"></table></div>
               <div class="status" id="armCalStatus" aria-live="polite"></div>
+              <div class="motion" id="motionBox">
+                <div class="check"><input id="mAllow" type="checkbox"><label for="mAllow"><b>Allow motion</b>: live tests only, the arm will move</label></div>
+                <div class="row"><button id="mArm" type="button" disabled>Arm…</button><button id="mStop" type="button" class="danger" disabled>STOP (hold)</button></div>
+                <div class="row"><button id="mLook" type="button" disabled>Look around</button><button id="mExplore" type="button" disabled>Explore</button><button id="mFollow" type="button" disabled>Follow my hand</button></div>
+                <div class="row" style="justify-content:space-between"><label for="mSpeed" class="note">Top speed, °/s</label><input id="mSpeed" type="range" min="5" max="45" step="1" value="15" style="flex:1"><span class="mono" id="mSpeedV">15</span></div>
+                <div class="status" id="mStatus"></div>
+                <div class="row" style="justify-content:flex-end"><button id="mRelease" type="button" disabled>Release (torque off)…</button></div>
+                <p class="note" style="margin:0">Space or Esc stops (hold), as does the red bar at the bottom while armed. It holds by itself when the page loses focus or is hidden, on a hand within 35 cm of the gripper (wrist camera), anything within 10 cm of the 8x8 sensor or the sensor covered, a person inside the arm's reach ring, a joint more than 12° behind its goal (blocked), a step that would take the gripper towards the desk, or a servo not answering; it disarms after 10 minutes. The scripts need the 8x8 sensor on the wrist and reporting, and hold if a stop that was working when they started goes quiet. Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. Explore backs off when the sensor sees something within 15 cm; Follow my hand uses your hand in the webcam (left/right turns, up/down raises, pinch closes the gripper).</p>
+              </div>
               <div class="row"><label class="note" for="armCal">Or load a LeRobot calibration (.json)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"></div>
-              <p class="note" style="margin:0"><b>Calibrate a fresh arm here:</b> connect, Check servos (finds ids 1–6, model, voltage, torque); if the torque is on, hold the arm and Release torque (it goes limp); move every joint to the middle of its travel (upright, gripper half open) and press 1 · Set middle; press 2 · Record range and move each joint slowly to both ends, then press it again to stop. If a joint turns the wrong way in 3D, tick it. The calibration stays in this browser; Download gives it in LeRobot's format (not yet checked with LeRobot). The page never turns torque on, never moves the arm and never writes the servos' memory.</p>
+              <p class="note" style="margin:0"><b>Calibrate a fresh arm here:</b> connect, Check servos (finds ids 1–6, model, voltage, torque); if the torque is on, hold the arm and Release torque (it goes limp); move every joint to the middle of its travel (upright, gripper half open) and press 1 · Set middle; press 2 · Record range and move each joint slowly to both ends, then press it again to stop. If a joint turns the wrong way in 3D, tick it. The calibration stays in this browser; Download gives it in LeRobot's format (not yet checked with LeRobot). Calibrating never turns torque on and never writes the servos' memory. Moving the arm is separate (Motion, below): off until you tick Allow and press Arm twice, and the servos' memory is never written.</p>
             </div>
             <div class="row" id="armFeedRow" hidden style="justify-content:space-between"><label for="armWs" class="note">Feed URL</label><input id="armWs" type="text" value="ws://127.0.0.1:8765" style="width:200px"></div>
             <div class="status" id="armStatus" aria-live="polite"></div>
+            <div class="note" id="armCalKept"></div>
             <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, 0.8 m ahead of the camera, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6); apart from reads it sends only torque off, when you ask: no torque on, no motion. <b>Do not connect over USB while another program (LeRobot, the stop-zone loop) is driving the arm</b>: two programs on one servo bus can garble each other's packets, including that program's motor commands. Use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
           </div>
         </div>
@@ -1205,10 +1258,15 @@ async function processFrame(src, sw, sh) {
     }
 
     if (worldNow) await world.mod.frame(snap, W, H, T, { dets, names, fresh: !skipDet, maskHit });   // pose, depth, calibration, lift, objects (times in T.w*)
+    if (worldNow && hands.mod && $('wHands').checked && world.mod.stats().people > 0 && (++hands.tick % 3 === 0)) {   // fingers: every 3rd frame, only with a person in view
+      t = now(); try { hands.lastMain = hands.mod.detect(snap, W, H); world.mod.setHands(hands.lastMain); } catch (e) { hands.err = e.message || String(e); } T.wHands = now() - t;
+    }
     let toRead = [];
     if (ocr.mode !== 'off' && ocr.rec) toRead = await readControls(dets, T, frame);
     if (ocr.mode === 'B') for (const d of dets.slice(0, MAX_READ)) d.text = undefined;
-    t = now(); paint(vis, lb); if (worldNow) world.mod.draw2d(vctx, view.width / Math.max(1, view.clientWidth)); T.draw += now() - t; T.firstPaint = now() - t0;
+    t = now(); paint(vis, lb); if (worldNow) world.mod.draw2d(vctx, view.width / Math.max(1, view.clientWidth));
+    if (worldNow && hands.mod && $('wHands').checked && hands.lastMain) hands.mod.draw2d(vctx, hands.lastMain, view.width / Math.max(1, view.clientWidth));
+    T.draw += now() - t; T.firstPaint = now() - t0;
 
     if ((ocr.mode === 'A' || ocr.mode === 'C') && ocr.rec) {
       await recognize(toRead, T, F); T.nRead = toRead.length;
@@ -1448,6 +1506,93 @@ async function openCamera() {
     return navigator.mediaDevices.getUserMedia(camConstraints());
   }
 }
+/* Second camera (the arm's wrist): its own video, shown in the dashboard with the detector's boxes. It has its own
+   input buffer, and each run waits in the GPU lock like everything else, at most every 66 ms. */
+const cam2 = { stream: null, video: null, dets: [], ms: NaN, times: [], buf: new Float32Array(3 * 1280 * 1280), cv: document.createElement('canvas'), loop: false, lb: null, htick: 0, hands: null };
+cam2.ctx = cam2.cv.getContext('2d', { willReadFrequently: true });
+async function listCam2() {
+  let devs = []; try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); } catch (_) { return; }
+  const sel = $('cam2Sel'), keep = lsGet('fasteyes.cam2') || sel.value;
+  sel.textContent = ''; const off = document.createElement('option'); off.value = ''; off.textContent = 'Second camera (the arm\'s wrist): off'; sel.appendChild(off);
+  devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = (d.label && !/[\\/]/.test(d.label) ? d.label : `Camera ${i + 1}`); sel.appendChild(o); });
+  if (keep && devs.some(d => d.deviceId === keep)) sel.value = keep;
+  else {   // the wrist camera by its label: Chrome on macOS adds (vid:pid); skip phones and virtual cameras
+    const skip = /iPhone|Desk View|Camo|OBS|Virtual|Continuity/i;
+    const usb = devs.find(d => /\(1e45:8022\)/i.test(d.label)) || devs.find(d => /usb|hd camera|uvc/i.test(d.label) && !/facetime|macbook/i.test(d.label) && !skip.test(d.label));
+    if (usb) sel.value = usb.deviceId;
+  }
+}
+async function startCam2() {
+  const id = $('cam2Sel').value; if (!id) { stopCam2(); status('Choose the second camera first (the arm\'s wrist camera).'); return; }
+  stopCam2();
+  try { cam2.stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false }); }
+  catch (e) { status(`Second camera: ${e.name === 'NotAllowedError' ? 'permission refused' : e.message || e.name}`, true); return; }
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = cam2.stream; await v.play().catch(() => {});
+  cam2.video = v; lsSet('fasteyes.cam2', id); remember('cam2', true); if (world.mod && world.mod.setWristVideo) world.mod.setWristVideo(v);
+  $('wristPanel').hidden = false; $('main').classList.add('dash'); $('btnCam2').textContent = 'Stop wrist cam';
+  requestAnimationFrame(drawCam2);
+  if (!cam2.loop) { cam2.loop = true; cam2Loop(); }
+}
+function stopCam2() {
+  if (cam2.stream) cam2.stream.getTracks().forEach(t => t.stop());
+  cam2.stream = null; cam2.video = null; cam2.dets = []; $('wristPanel').hidden = true; if (world.mod && world.mod.setWristVideo) world.mod.setWristVideo(null); $('btnCam2').textContent = 'Wrist cam';
+  $('main').classList.toggle('dash', !$('tofPanel').hidden);
+}
+function letterbox2(src, sw, sh) {
+  if (cam2.cv.width !== IW || cam2.cv.height !== IH) { cam2.cv.width = IW; cam2.cv.height = IH; }
+  const r = Math.min(IW / sw, IH / sh), nw = Math.round(sw * r), nh = Math.round(sh * r), dx = Math.floor((IW - nw) / 2), dy = Math.floor((IH - nh) / 2);
+  cam2.ctx.fillStyle = 'rgb(114,114,114)'; cam2.ctx.fillRect(0, 0, IW, IH); cam2.ctx.drawImage(src, 0, 0, sw, sh, dx, dy, nw, nh);
+  const d = cam2.ctx.getImageData(0, 0, IW, IH).data, A = IW * IH, b = cam2.buf;
+  for (let i = 0, j = 0; i < A; i++, j += 4) { b[i] = d[j] / 255; b[i + A] = d[j + 1] / 255; b[i + 2 * A] = d[j + 2] / 255; }
+  return { r, dx, dy };
+}
+async function cam2Loop() {
+  while (cam2.video) {
+    const t0 = now(), v = cam2.video;
+    if (session && v.videoWidth && MODELS[modelKey].kind !== 'prompt') {
+      try {
+        const lb = letterbox2(v, v.videoWidth, v.videoHeight), kind = MODELS[modelKey].kind;
+        const fetches = kind === 'ui' ? ['output0'] : ['boxes', 'scores', 'classes'];
+        const r = await lock.run(() => session.run({ images: new ort.Tensor('float32', cam2.buf.subarray(0, 3 * IW * IH), [1, 3, IH, IW]) }, fetches));
+        cam2.dets = decode(r.value, lb, parseFloat($('conf').value)).slice(0, disp.top);
+        cam2.ms = now() - t0 - r.waited; cam2.times.push(now()); while (cam2.times.length && now() - cam2.times[0] > 2000) cam2.times.shift();
+        if (world.mod && world.mod.setWristDets) world.mod.setWristDets(cam2.dets, names, v.videoWidth, v.videoHeight);
+        // hands at the wrist, every 2nd pass: while the arm is armed always; otherwise only when the 8x8 sensor sees
+        // something within 60 cm (or there is no sensor). A pass counts as watching only on a new frame from a live track.
+        const tn = tof.mod && tof.mod.connected() ? tof.mod.nearest() : 0, armedNow = !!(arm.mod && (arm.mod.motionState().armed || arm.mod.motionState().arming));
+        const tr = cam2.stream && cam2.stream.getVideoTracks()[0], fresh = tr && tr.readyState === 'live' && !tr.muted && v.currentTime !== cam2.lastT; cam2.lastT = v.currentTime;
+        if (hands.mod && $('wHands').checked && fresh && (++cam2.htick % 2 === 0)) {
+          if (armedNow || !(tn > 0) || tn < 0.6) { cam2.hands = hands.mod.detect(v, v.videoWidth, v.videoHeight, 'wrist'); if (world.mod.setWristHands) world.mod.setWristHands(cam2.hands, v.videoWidth, v.videoHeight); }
+          else { cam2.hands = null; if (world.mod.setWristHands) world.mod.setWristHands([], v.videoWidth, v.videoHeight); }
+        }
+      } catch (e) { cam2.err = e.message || String(e); }
+    }
+    await new Promise(r => setTimeout(r, Math.max(5, 66 - (now() - t0))));
+  }
+  cam2.loop = false;
+}
+function drawCam2() {
+  const v = cam2.video; if (!v) return;
+  const cv = $('wristCanvas'), ctx = cv.getContext('2d');
+  if (v.videoWidth && (cv.width !== v.videoWidth || cv.height !== v.videoHeight)) { cv.width = v.videoWidth; cv.height = v.videoHeight; }
+  if (v.videoWidth) ctx.drawImage(v, 0, 0, cv.width, cv.height);
+  const k = cv.width / Math.max(1, cv.clientWidth);
+  ctx.lineWidth = 2 * k; ctx.font = `600 ${12 * k}px ui-monospace, Menlo, monospace`;
+  for (const d of cam2.dets) {
+    ctx.strokeStyle = '#38bdf8'; ctx.strokeRect(d.x1, d.y1, d.x2 - d.x1, d.y2 - d.y1);
+    const s = `${names[d.c] ?? d.c} ${d.s.toFixed(2)}`, w = ctx.measureText(s).width + 8 * k;
+    ctx.fillStyle = 'rgba(14,16,19,.75)'; ctx.fillRect(d.x1, Math.max(0, d.y1 - 18 * k), w, 18 * k); ctx.fillStyle = '#e0f2fe'; ctx.fillText(s, d.x1 + 4 * k, Math.max(13 * k, d.y1 - 5 * k));
+  }
+  if (world.mod && world.mod.drawWrist2d) world.mod.drawWrist2d(ctx, k, cv.width, cv.height);
+  if (hands.mod && $('wHands').checked && cam2.hands) hands.mod.draw2d(ctx, cam2.hands, k);
+  const hn = world.mod && world.mod.handNearGripper && world.mod.handNearGripper(); $('wristPanel').classList.toggle('alert', !!hn);
+  const fps = cam2.times.length > 1 ? (cam2.times.length - 1) * 1000 / (cam2.times[cam2.times.length - 1] - cam2.times[0]) : 0;
+  $('wristStat').textContent = `${v.videoWidth}×${v.videoHeight} · detector ${isFinite(cam2.ms) ? cam2.ms.toFixed(1) : '–'} ms · ${fps.toFixed(0)}/s · ${cam2.dets.length} things` + (cam2.hands && cam2.hands.length ? ` · ${cam2.hands.length} hand${cam2.hands.length > 1 ? 's' : ''}` : '') + (hn ? ` · HAND ${hn.toFixed(2)} m FROM THE GRIPPER` : '');
+  requestAnimationFrame(drawCam2);
+}
+$('btnCam2').addEventListener('click', () => { if (cam2.video) { remember('cam2', false); stopCam2(); } else startCam2(); });
+$('cam2Sel').addEventListener('change', () => { if (cam2.video) startCam2(); });
+if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) { listCam2(); navigator.mediaDevices.addEventListener('devicechange', listCam2); }
 async function refreshCams() {
   let devs = [];
   try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); }
@@ -1592,7 +1737,8 @@ function worldOpts() {
   if (bad.length) status(`Stop zone: could not read the ${bad.join(' or the ')}; using the defaults.`, true);
   return { tagSide: Math.max(0.02, parseFloat($('wTag').value) / 100 || 0.16), camH: Math.max(0.1, parseFloat($('wCamH').value) || 1.2),
            depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value,
-           staticS: Math.max(0.5, parseFloat($('wStatic').value) || 3), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked };
+           staticS: Math.max(0.5, parseFloat($('wStatic').value) || 3), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked,
+           depthOn: $('wDepth').checked, view: $('wViewMode').value, labels: $('wLabels').value, mapOn: $('wMap').checked, wristHfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)) };
 }
 async function setWorld(on) {
   world.on = on; $('worldOn').checked = on;
@@ -1606,7 +1752,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-03u').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-04h').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -1615,17 +1761,18 @@ async function setWorld(on) {
       world.mod = await world.loading;
     }
     world.mod.setOptions(worldOpts());
+    ensureHands();
     if (!world.on) return;                                         // switched off while it loaded
     world.ready = true; resetStats('world view on'); showStats(true);
     const s = world.mod.stats();
-    status(`World view ready: pose on ${ep2name(s.ep)}, depth on ${s.depthEp === '-' ? 'nothing (it did not load)' : ep2name(s.depthEp)}.` + (running && !replay ? '' : ' Start the webcam to see people in 3D.') + (s.err ? ' ' + s.err : ''), !!s.err);
+    status(`World view ready: pose on ${ep2name(s.ep)}, depth ${!s.depthEp || s.depthEp === '-' ? 'model off (tick “Depth model” to load it)' : 'on ' + ep2name(s.depthEp)}.` + (running && !replay ? '' : ' Start the webcam to see people in 3D.') + (s.err ? ' ' + s.err : ''), !!s.err);
   } catch (e) {
     world.loading = null; world.ready = false;
     status(`World view could not start: ${e.message || e}`, true); $('worldMsg').textContent = `Could not start: ${e.message || e}`;
   }
 }
-$('worldOn').addEventListener('change', e => setWorld(e.target.checked));
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+$('worldOn').addEventListener('change', e => { remember('world', e.target.checked); setWorld(e.target.checked); });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
 $('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
 $('wRec').addEventListener('click', () => {
   if (!world.mod || !world.ready || !running) { $('wRecStatus').textContent = 'Start the webcam with the world view on first.'; return; }
@@ -1634,6 +1781,18 @@ $('wRec').addEventListener('click', () => {
 $('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration(); });
 $('wView').addEventListener('click', () => { if (world.mod) world.mod.resetView(); });
 
+/* Hands with fingers (hands.js, MediaPipe), loaded with the world view when ticked. */
+const hands = { mod: null, tick: 0, lastMain: null, loading: null };
+async function ensureHands() {
+  if (hands.mod || !$('wHands').checked) return;
+  hands.loading = hands.loading || import('./hands.js?v=2026-12-04c').then(async m => { await m.init(s => status(s)); return m; });
+  try { hands.mod = await hands.loading; status(`Hands ready (MediaPipe on ${hands.mod.stats().delegate === 'GPU' ? 'WebGL' : 'CPU'}).`); }
+  catch (e) { hands.loading = null; status(`Hands did not load: ${e.message || e}`, true); }
+}
+$('wHands').addEventListener('change', () => { if ($('wHands').checked) ensureHands(); });
+/* What was on last time (world view, arm, sensor) comes back on load, in this browser only. */
+function remember(k, v) { try { const r = JSON.parse(localStorage.getItem('fasteyes.restore') || '{}'); r[k] = v; localStorage.setItem('fasteyes.restore', JSON.stringify(r)); } catch (_) { /* storage blocked */ } }
+function remembered() { try { return JSON.parse(localStorage.getItem('fasteyes.restore') || '{}'); } catch (_) { return {}; } }
 /* Stage 3: the SO-101 arm (arm.js, loaded on first use). Display only; over USB it reads, and sends torque off on request. */
 const arm = { mod: null, loading: null, timer: 0 };
 function armBaseOpt() {
@@ -1644,15 +1803,19 @@ function armBaseOpt() {
 function armSrcUi() { const s = $('armSrc').value; $('armUsbRow').hidden = s !== 'usb'; $('armFeedRow').hidden = s !== 'feed'; }
 async function setArmOn(on) {
   $('armOpts').hidden = !on; clearInterval(arm.timer);
-  if (!on) { if (arm.mod) { arm.mod.setVisible(false); arm.mod.stop(); $('armSrc').value = 'sim'; armSrcUi(); } if (world.mod) world.mod.setArm(null); return; }
+  if (!on) {
+    if (arm.mod && (arm.mod.motionState().armed || arm.mod.motionState().arming || arm.mod.motionState().pending)) { $('armOn').checked = true; $('armOpts').hidden = false; calSay('The arm is armed: press STOP, then Release (torque off) or untick Allow motion before turning it off.', true); return; }
+    remember('arm', false); if (arm.mod) { arm.mod.setVisible(false); arm.mod.stop(); $('armSrc').value = 'sim'; armSrcUi(); } if (world.mod) world.mod.setArm(null); return;
+  }
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-03f').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-04g').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
-    arm.mod.setBase(armBaseOpt()); arm.mod.setVisible(true); world.mod.setArm(arm.mod); armSrcUi();
-    arm.timer = setInterval(() => { if (arm.mod) $('armStatus').textContent = arm.mod.statusText(); }, 500);
+    arm.mod.setBase(armBaseOpt()); arm.mod.setVisible(true); world.mod.setArm(arm.mod); armSrcUi(); remember('arm', true);
+    if (await arm.mod.autoConnect().catch(() => false)) { $('armSrc').value = 'usb'; armSrcUi(); }
+    arm.timer = setInterval(() => { if (!arm.mod) return; $('armStatus').textContent = arm.mod.statusText(); const c = arm.mod.calibration(); $('armCalKept').textContent = c ? `Calibration: ${c.from}, ${c.at}, remembered in this browser (loaded automatically).` : 'No calibration yet: calibrate below or load a LeRobot file.'; }, 500);
   } catch (e) { arm.loading = null; $('armStatus').textContent = `The arm could not load: ${e.message || e}`; $('armOn').checked = false; }
 }
 $('armOn').addEventListener('change', e => setArmOn(e.target.checked));
@@ -1661,6 +1824,7 @@ $('armBase').addEventListener('change', () => { if (arm.mod) arm.mod.setBase(arm
 $('armSrc').addEventListener('change', async () => {
   armSrcUi(); if (!arm.mod) return;
   const s = $('armSrc').value;
+  if (arm.mod.motionState().armed || arm.mod.motionState().arming || arm.mod.motionState().pending) { $('armSrc').value = 'usb'; armSrcUi(); calSay('The arm is armed: press STOP, then Release (torque off) or untick Allow motion before changing the source.', true); return; }
   try { if (s === 'sim') await arm.mod.setSource('sim'); else if (s === 'feed') await arm.mod.setSource('feed', $('armWs').value.trim()); else $('armStatus').textContent = 'Click "Connect the arm (USB)" and choose the arm\'s serial port.'; }
   catch (e) { $('armStatus').textContent = e.message || String(e); }
 });
@@ -1668,11 +1832,15 @@ $('armWs').addEventListener('change', () => { if (arm.mod && $('armSrc').value =
 $('armConnect').addEventListener('click', async () => {
   if (!arm.mod) return;
   try { await arm.mod.setSource('usb'); }
-  catch (e) { $('armStatus').textContent = `USB: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`; $('armSrc').value = 'sim'; armSrcUi(); arm.mod.setSource('sim'); }
+  catch (e) {
+    $('armStatus').textContent = `USB: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`;
+    if (armBusy()) return;                            // armed: the connection stays as it is
+    $('armSrc').value = 'sim'; armSrcUi(); arm.mod.setSource('sim').catch(() => {});
+  }
 });
 $('armCal').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f || !arm.mod) return;
-  try { arm.mod.setCalibration(await f.text(), f.name); calSay(`Loaded ${f.name}.`); } catch (err) { calSay(`That calibration file was not understood: ${err.message || err}`, true); }
+  try { arm.mod.setCalibration(await f.text(), f.name); calSay(`Loaded ${f.name}.`); } catch (err) { calSay(/armed/.test(err.message) ? err.message : `That calibration file was not understood: ${err.message || err}`, true); }
 });
 /* The room scan (scan.js with Spark, loaded on first use). */
 const scan = { mod: null };
@@ -1694,21 +1862,25 @@ $('scanPlace').addEventListener('change', () => { if (scan.mod && !scan.mod.setP
 
 /* The 8x8 depth sensor (tof.js, loaded on first use). */
 const tof = { mod: null, timer: 0 };
-function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)) }; }
+function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)), where: $('tofWhere').value }; }
 async function setTofOn(on) {
   $('tofOpts').hidden = !on; clearInterval(tof.timer);
-  if (!on) { if (tof.mod) await tof.mod.disconnect(); if (world.mod) world.mod.setTof(null); return; }
+  if (!on) { remember('tof', false); if (tof.mod) await tof.mod.disconnect(true); if (world.mod) world.mod.setTof(null); $('tofPanel').hidden = true; $('main').classList.toggle('dash', !!cam2.video); return; }
   if (!world.mod) { $('tofStatus').textContent = 'The world view is still loading; try again in a moment.'; $('tofOn').checked = false; $('tofOpts').hidden = true; return; }
-  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-03a'); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
+  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-04e'); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
   catch (e) { $('tofStatus').textContent = `The sensor code did not load: ${e.message || e}`; return; }
-  tof.timer = setInterval(() => { $('tofStatus').textContent = tof.mod.status(); }, 500);
+  remember('tof', true); tof.mod.autoConnect().catch(() => {});
+  $('tofPanel').hidden = false; $('main').classList.add('dash');
+  tof.timer = setInterval(() => { $('tofStatus').textContent = tof.mod.status(); tof.mod.drawHeat($('tofHeat')); tof.mod.drawHeat($('tofBig')); const n = tof.mod.nearest(); $('tofStat').textContent = isFinite(n) ? `nearest ${n.toFixed(2)} m` : ''; $('tofPanel').classList.toggle('alert', isFinite(n) && n < 0.12); }, 100);
 }
 $('tofOn').addEventListener('change', e => setTofOn(e.target.checked));
+$('wMapClear').addEventListener('click', () => { if (world.mod) world.mod.clearMap(); });
+$('wWristFov').addEventListener('change', () => { if (arm.mod) arm.mod.setWristHfov(Math.min(150, Math.max(40, +$('wWristFov').value || 90))); });
 $('tofConnect').addEventListener('click', async () => {
   if (!tof.mod) return;
   try { await tof.mod.connect(); } catch (e) { $('tofStatus').textContent = `Sensor: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`; }
 });
-for (const id of ['tofOrient', 'tofMirror', 'tofFov']) $(id).addEventListener('change', () => { if (tof.mod) tof.mod.setOptions(tofOpts()); });
+for (const id of ['tofOrient', 'tofMirror', 'tofFov', 'tofWhere']) $(id).addEventListener('change', () => { if (tof.mod) tof.mod.setOptions(tofOpts()); });
 function calSay(t, bad) { $('armCalStatus').textContent = t; $('armCalStatus').classList.toggle('err', !!bad); }
 function calTable() {
   if (!arm.mod || $('armUsbRow').hidden) return;
@@ -1719,7 +1891,7 @@ function calTable() {
     for (const r of rows) {
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${r.joint.replace('_', ' ')}</td><td>${r.id}</td><td></td><td></td><td></td><td><input type="checkbox" aria-label="${r.joint} turns the other way"></td>`;
-      tr.querySelector('input').addEventListener('change', e => arm.mod.setFlip(r.joint, e.target.checked));
+      tr.querySelector('input').addEventListener('change', e => { try { arm.mod.setFlip(r.joint, e.target.checked); } catch (err) { e.target.checked = !e.target.checked; calSay(err.message || String(err), true); } });
       t.tBodies[0].appendChild(tr);
     }
   }
@@ -1737,9 +1909,10 @@ $('armCheck').addEventListener('click', async () => {
   } catch (e) { calSay(e.message || String(e), true); }
 });
 let torqueArm = 0;
-$('armTorque').addEventListener('click', async () => {
+$('armTorque').addEventListener('click', async e => {
   if (!arm.mod) return;
-  if (Date.now() - torqueArm > 5000) { torqueArm = Date.now(); $('armTorque').textContent = 'Holding it? Click again'; setTimeout(() => { $('armTorque').textContent = 'Release torque…'; }, 5000); calSay('The arm will go limp and fall if nothing holds it. Hold it, then click again within 5 s.'); return; }
+  if (!e || e.detail !== 1) return;                  // one pointer click at a time (not a double-click or a held key)
+  if (Date.now() - torqueArm > 5000 || Date.now() - torqueArm < 700) { if (Date.now() - torqueArm < 700) return; torqueArm = Date.now(); $('armTorque').textContent = 'Holding it? Click again'; setTimeout(() => { $('armTorque').textContent = 'Release torque…'; }, 5000); calSay('The arm will go limp and fall if nothing holds it. Hold it, then click again within 5 s.'); return; }
   torqueArm = 0; $('armTorque').textContent = 'Release torque…';
   try { const ok = await arm.mod.releaseTorque(); calSay(`Torque off on ${ok.filter(Boolean).length} of 6 servos. Move the joints by hand now.`, !ok.every(Boolean)); } catch (e) { calSay(e.message || String(e), true); }
 });
@@ -1755,13 +1928,70 @@ $('armCalDl').addEventListener('click', () => {
   const c = arm.mod && arm.mod.lerobotCalibration(); if (!c) { calSay('Nothing to download yet: calibrate first.', true); return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], { type: 'application/json' })); a.download = 'so101_follower_fast_eyes.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
-$('armCalForget').addEventListener('click', () => { if (arm.mod) { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } });
+/* Motion controls (live tests only). */
+let armConfirm = 0, relConfirm = 0;
+const armed = () => !!(arm.mod && arm.mod.motionState().armed);
+const armBusy = () => { if (!arm.mod) return false; const s = arm.mod.motionState(); return s.armed || s.arming || s.pending; };
+function stopNow(why) { if (!arm.mod) return; const s = arm.mod.motionState(); if (s.armed) arm.mod.hold(why); else if (s.arming || s.pending) arm.mod.cancelArming(why); else return; motionUi(); }
+// a second click must come 0.7-5 s after the first (a double-click is not a confirmation)
+function confirmed(e, t) { const dt = Date.now() - t; return !!e && e.detail === 1 && dt >= 700 && dt <= 5000; }
+function motionUi() {
+  if (!arm.mod) return;
+  const s = arm.mod.motionState(), usb = $('armSrc').value === 'usb';
+  $('mArm').disabled = !s.allowed || s.armed || s.arming || !usb; $('mStop').disabled = !s.armed; $('mRelease').disabled = !usb;
+  for (const id of ['mLook', 'mExplore', 'mFollow']) $(id).disabled = !s.armed;
+  $('motionBox').classList.toggle('armed', s.armed);
+  const sf = world.mod && world.mod.armHost ? world.mod.armHost().safety() : {};
+  const live = `stops working: 8x8 sensor ${sf.tofLive ? `yes (${sf.tofSeen} zones see something${sf.tofMasked ? `, ${sf.tofMasked} on the gripper` : ''})` : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '')}, hands at the wrist ${sf.handLive ? 'yes' : 'no'}, people ${sf.peopleLive ? 'yes' : 'no'}`;
+  $('mStatus').textContent = !s.allowed ? 'Motion off.' : s.arming ? 'Arming…' : !s.armed ? `Not armed.${s.reason ? ' Last: ' + s.reason : ''} · ${live}` :
+    `ARMED${s.mode ? ', ' + s.mode : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''} · ${live}`;
+  // the bar stays while torque is on (after goals stopped the servos still hold their last goal): Release makes it limp
+  $('armedBar').hidden = !(s.armed || s.arming || s.torqueOn); $('armedStop').hidden = !(s.armed || s.arming);
+  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + s.mode : ', holding'}${s.reason ? ' · ' + s.reason : ''} · Space or Esc stops`;
+  else if (s.torqueOn) $('armedText').textContent = `Not moving, torque still on (holding)${s.reason ? ' · ' + s.reason : ''} · Release (torque off) makes it limp`;
+  const t = document.title.replace(/^(ARMED|TORQUE ON) · /, ''); document.title = s.armed || s.arming ? `ARMED · ${t}` : s.torqueOn ? `TORQUE ON · ${t}` : t;
+}
+setInterval(motionUi, 250);
+$('mAllow').addEventListener('change', e => { if (arm.mod) arm.mod.allowMotion(e.target.checked); motionUi(); });
+$('mArm').addEventListener('click', async e => {
+  if (!arm.mod) return;
+  if (!confirmed(e, armConfirm)) {
+    if (e.detail !== 1 || Date.now() - armConfirm < 700) return;
+    armConfirm = Date.now(); $('mArm').textContent = 'Clear around it? Click again'; setTimeout(() => { $('mArm').textContent = 'Arm…'; }, 5000); return;
+  }
+  armConfirm = 0; $('mArm').textContent = 'Arm…';
+  try { await arm.mod.armMotion(); calSay('Armed: holding where it is. Start a script, or STOP / Space / Esc to hold.'); } catch (err) { calSay(err.message || String(err), true); }
+  motionUi();
+});
+$('mStop').addEventListener('click', () => stopNow('STOP pressed'));
+$('armedStop').addEventListener('click', () => stopNow('STOP pressed (bar)'));
+$('mRelease').addEventListener('click', async e => {
+  if (!arm.mod) return;
+  if (!confirmed(e, relConfirm)) {
+    if (e.detail !== 1 || Date.now() - relConfirm < 700) return;
+    stopNow('Release pressed'); relConfirm = Date.now(); $('mRelease').textContent = 'Holding it? Click again';
+    setTimeout(() => { $('mRelease').textContent = 'Release (torque off)…'; }, 5000);
+    calSay('The arm will go limp and fall if nothing holds it. Hold it, then click again within 5 s.'); return;
+  }
+  relConfirm = 0; $('mRelease').textContent = 'Release (torque off)…';
+  try { const ok = await arm.mod.releaseMotion(); calSay(ok.every(Boolean) ? 'Torque off on all 6 servos.' : `Torque off NOT confirmed by servo(s) ${ok.map((v, k) => v ? null : k + 1).filter(Boolean).join(', ')}: try again, or switch the arm's power off.`, !ok.every(Boolean)); }
+  catch (err) { calSay(`Release failed: ${err.message || err}. Switch the arm's power off if it is still stiff.`, true); }
+  motionUi();
+});
+for (const [id, mode] of [['mLook', 'look'], ['mExplore', 'explore'], ['mFollow', 'follow']]) $(id).addEventListener('click', () => { try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); } motionUi(); });
+$('mSpeed').addEventListener('input', () => { $('mSpeedV').textContent = $('mSpeed').value; if (arm.mod) arm.mod.setSpeed(+$('mSpeed').value); });
+window.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Escape') && armBusy()) { e.preventDefault(); stopNow(`${e.key === ' ' ? 'Space' : 'Esc'} pressed`); } }, true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopNow('the tab is hidden'); });
+window.addEventListener('blur', () => stopNow('the page lost focus'));
+// controls that open a chooser or a file dialog take the keyboard away: hold first
+document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select, input[type=file], #tofConnect, #armConnect, #btnScreen, #btnFile, #btnCam, #btnCam2, #wRecal')) stopNow('a menu or chooser was opened'); }, true);
+$('armCalForget').addEventListener('click', () => { if (arm.mod) { try { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } catch (err) { calSay(err.message || String(err), true); } } });
 
-$('btnCam').addEventListener('click', () => startStream('cam'));
+$('btnCam').addEventListener('click', () => { remember('cam', true); startStream('cam'); });
 $('btnScreen').addEventListener('click', () => startStream('screen'));
 $('btnVideo').addEventListener('click', () => startStream('video'));
 $('btnReplay').addEventListener('click', startReplay);
-$('btnStop').addEventListener('click', () => { stopStream(); status('Stopped.'); });
+$('btnStop').addEventListener('click', () => { remember('cam', false); stopStream(); status('Stopped.'); });
 $('btnFile').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) runStill(await createImageBitmap(f), f.name); });
 $('model').addEventListener('change', switchModel);
@@ -2086,7 +2316,19 @@ showStats(true);
     return;
   }
   await startSample();
+  restoreSession().catch(e => console.error(e));
 })();
+/* Bring back what was on last time in this browser: the world view, the sensor, the arm (its port and calibration
+   reconnect themselves), and the webcam. Nothing is restored for a first visit. */
+async function restoreSession() {
+  const r = remembered(); if (!r.world || MOBILE) return;
+  $('worldOn').checked = true; await setWorld(true);
+  if (!world.mod) return;
+  if (r.tof) { $('tofOn').checked = true; await setTofOn(true); }
+  if (r.arm) { $('armOn').checked = true; await setArmOn(true); }
+  if (r.cam && !running) startStream('cam');
+  if (r.cam2) { await listCam2(); if ($('cam2Sel').value) startCam2(); }
+}
 async function startSample() {
   try {
     $('model').value = 'ui'; $('recModel').value = 'en';   // browsers restore form values on reload; keep the menus in step with the loaded models

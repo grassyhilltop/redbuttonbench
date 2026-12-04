@@ -12,6 +12,7 @@
    A visualisation only: the safety guard is the tested deterministic code and does not read anything from here. */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VoxelMap } from './map.js?v=2026-12-04a';
 
 export const WORLD_MODELS = {
   pose: { name: 'YOLO26n-pose, 640×384', files: ['models/yolo26n-pose-640x384.onnx'], bytes: 12018579, w: 640, h: 384 },
@@ -40,7 +41,7 @@ const now = () => performance.now();
 let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
-  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 3, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true },
+  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 3, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90 },
   objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
   K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
@@ -130,11 +131,7 @@ export async function init(apiIn, elIn) {
   const [pw, ph] = [WORLD_MODELS.pose.w, WORLD_MODELS.pose.h];
   const pose = await makeSession(WORLD_MODELS.pose, () => ({ images: new api.ort.Tensor('float32', new Float32Array(3 * pw * ph), [1, 3, ph, pw]) }));
   S.pose = pose.sess; S.ep = pose.ep;
-  const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
-  try {
-    const depth = await makeSession(WORLD_MODELS.depth, () => ({ pixel_values: new api.ort.Tensor('float32', new Float32Array(3 * dw * dh), [1, 3, dh, dw]) }));
-    S.depth = depth.sess; S.depthEp = depth.ep;
-  } catch (e) { S.err = `Depth model did not load (${e.message || e}); people are drawn at the tag plane's depth only when a tag is calibrated.`; }
+  if (S.opt.depthOn) await loadDepth();         // otherwise loaded when switched on (people are placed by body size and feet)
   try { for (const u of ARUCO) await loadScript(u); S.detector = new AR.Detector({ dictionaryName: 'APRILTAG_36h11' }); }
   catch (e) { S.err = (S.err ? S.err + ' ' : '') + `Tag detector did not load (${e.message || e}); using the assumed camera height.`; }
   S.loaded = true;
@@ -149,7 +146,21 @@ export function setOptions(o) {
   if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
   if (o.depthSize && o.depthSize !== before.depthSize) { S.disp = null; }
   zoneDirty = true;
-  if (cloud && !S.opt.cloud) cloud.visible = false;
+  if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = false; S.cloudN = 0; }
+  if (o.view && o.view !== before.view && renderer) { userMovedView = false; placeView(); }
+  if (S.opt.depthOn && !S.depth && !S.depthLoading && S.loaded) loadDepth();
+  if (!S.opt.depthOn && before.depthOn) { S.disp = null; S.fit = S.calib && S.calib.mode === 'tag' ? S.fit : null; }
+}
+/* The depth model (50 MB) loads only when it is switched on. */
+async function loadDepth() {
+  S.depthLoading = true;
+  const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
+  try {
+    const depth = await makeSession(WORLD_MODELS.depth, () => ({ pixel_values: new api.ort.Tensor('float32', new Float32Array(3 * dw * dh), [1, 3, dh, dw]) }));
+    S.depth = depth.sess; S.depthEp = depth.ep; S.err = '';
+    api.status(`World view: depth model ready on ${api.ep2name(depth.ep)}.`);
+  } catch (e) { S.err = `Depth model did not load (${e.message || e}).`; }
+  S.depthLoading = false;
 }
 export function resetCalibration() {
   S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
@@ -182,7 +193,7 @@ export async function frame(src, W, H, T, det) {
   T.wPose = now() - t; rec('pose', T.wPose); rec('poseInf', T.wPoseInf);
   // 3. depth, every Nth frame
   T.wDepth = 0;
-  if (S.depth && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
+  if (S.depth && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
     t = now(); await runDepth(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
     S.depthRuns.push(now()); while (S.depthRuns.length && now() - S.depthRuns[0] > 3000) S.depthRuns.shift();
     t = now(); fitDepth(W, H, ppl); updateCloud(src, W, H, ppl); T.wFit = now() - t;
@@ -190,7 +201,7 @@ export async function frame(src, W, H, T, det) {
   // 4. lift, filter, track
   t = now(); lift(ppl, W, H); T.wLift = now() - t + (T.wFit || 0); T.wFit = 0; rec('lift', T.wLift);
   if (T.detInf > 0) rec('masks', T.detInf + (T.boxPost || 0));   // only frames where the detector ran (it skips depth frames)
-  S.people = ppl;
+  S.people = ppl; S.poseT = now();
   // 5. things: each mask a box at its depth, tracked; still ones frozen into the map; stop zone; scene graph
   t = now();
   if (det && det.fresh) liftObjects(det, W, H);
@@ -201,7 +212,7 @@ export async function frame(src, W, H, T, det) {
 }
 
 /* True when the next frame runs depth: the page then skips its detector on that frame and keeps the last boxes. */
-export function depthDue() { return !!(S.loaded && S.depth && S.disp && S.opt.depthEvery > 1 && (S.frameN + 1) % S.opt.depthEvery === 0); }
+export function depthDue() { return !!(S.loaded && S.depth && S.opt.depthOn && S.disp && S.opt.depthEvery > 1 && (S.frameN + 1) % S.opt.depthEvery === 0); }
 
 /* A tag calibration's focal length is remembered in this browser for that camera (by its name and the frame's shape),
    so a later visit without the tag starts from the measured field of view instead of the assumed one. Apple publishes no
@@ -348,7 +359,7 @@ function fitDepth(W, H, ppl) {
     return;
   }
   // no tag, but the 8x8 depth sensor: its measured distances give the scale and the offset (preferred to any assumption)
-  if (S.tof) {
+  if (S.tof && S.tof.where() === 'webcam') {
     const pts = [];
     for (const s of S.tof.samples(S.K)) { const d = dispAt(s.u, s.v, W, H, 2); if (d > 0) pts.push([d, 1 / s.z, s.z]); }
     const f = fitAB(pts);
@@ -607,7 +618,7 @@ function lift(ppl, W, H) {
     let best = null, bi = 0.3;
     for (const tr of S.tracks) { if (used.has(tr)) continue; const v = iou(p.box, tr.box); if (v > bi) { bi = v; best = tr; } }
     if (!best) { best = { id: S.nextId++, f: Array.from({ length: 17 }, () => [new OneEuro(), new OneEuro(), new OneEuro()]), j: new Array(17).fill(null), seen: 0 }; S.tracks.push(best); }
-    used.add(best); best.box = p.box; best.seen = tS; p.track = best.id;
+    used.add(best); best.box = p.box; best.seen = tS; p.track = best.id; best.sitting = p.sitting;
     for (let j = 0; j < 17; j++) best.j[j] = p.w[j] ? p.w[j].map((v, a) => best.f[j][a].f(v, tS)) : null;
     const pel = best.j[11] && best.j[12] ? mul(add(best.j[11], best.j[12]), 0.5) : null;   // for the person's position and speed
     if (pel) { (best.hist = best.hist || []).push([tS, pel]); while (tS - best.hist[0][0] > 0.5) best.hist.shift(); }
@@ -631,14 +642,15 @@ const SIZE_PRIOR = { cup: 0.10, mug: 0.10, wine: 0.20, bottle: 0.25, can: 0.12, 
   remote: 0.18, cat: 0.45, apple: 0.08, banana: 0.19, orange: 0.08, lemon: 0.07, donut: 0.10, teddy: 0.30, toy: 0.25, ball: 0.22,
   guitar: 1.0, umbrella: 0.9, toothbrush: 0.19, microwave: 0.50, toaster: 0.28 };
 const MAX_THING_M = 12;            // farther than this (a guessed scale runs away on the background): not placed
-const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 60;
+const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 300;   // static things are remembered 5 minutes unseen (the arm looks away and back)
 // depth noise grows with distance: still within 10 cm or 4% of the distance (whichever is larger); moved when 2.5 times that
 const stillM = p => Math.max(STILL_M, 0.04 * Math.hypot(p[0] - camPos()[0], p[1] - camPos()[1], p[2] - camPos()[2]));
 const camPos = () => S.calib && S.calib.Rw ? toWorld([0, 0, 0]) : [0, 0, 0];
 const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
 
 function liftObjects(det, W, H) {
-  if (!S.calib || !S.calib.Rw || !S.fit) return;
+  if (!S.calib || !S.calib.Rw) return;
+  if (!S.fit) return liftObjectsBySize(det, W, H);
   const K = S.K, tS = now() / 1000, obs = [], ratios = [];
   for (const d of det.dets) {
     const name = String(det.names[d.c] ?? d.c);
@@ -665,13 +677,16 @@ function liftObjects(det, W, H) {
     obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2] + size[2] / 2], size, score: d.s, n: pts.length });
   }
   if (ratios.length && S.fit.b === 0) S.objCue = { k: 1 / S.fit.a, ratios };   // read by the next depth fit (no tag)
+  matchObjects(obs, tS);
+}
+function matchObjects(obs, tS) {
   obs.sort((a, b) => b.score - a.score);
   const used = new Set();
   for (const o of obs) {
     let best = null, bs = 0;
     for (const tr of S.objs) {
       if (used.has(tr) || tr.name !== o.name) continue;
-      const v = iou(o.box, tr.box), dist = norm(sub(o.pos, tr.static ? tr.frozen : tr.pos));
+      const v = o.box && tr.box ? iou(o.box, tr.box) : 0, dist = norm(sub(o.pos, tr.static ? tr.frozen : tr.pos));
       const s = Math.max(v, dist < 0.35 ? 1 - dist / 0.35 : 0);
       if (s > bs && (v > 0.2 || dist < 0.35)) { bs = s; best = tr; }
     }
@@ -682,6 +697,22 @@ function liftObjects(det, W, H) {
     }
     used.add(best); updateObj(best, o, tS);
   }
+}
+/* No depth map: a thing with a typical size (a cup, a book, a teddy...) is placed at the distance that size gives,
+   z = f * size / pixels (its largest side); things without a typical size are not placed. Marked by size in the graph. */
+function liftObjectsBySize(det, W, H) {
+  const K = S.K, tS = now() / 1000, obs = [];
+  for (const d of det.dets) {
+    const name = String(det.names[d.c] ?? d.c), prior = SIZE_PRIOR[name.toLowerCase()];
+    if (!prior || PERSONISH.has(name.toLowerCase())) continue;
+    const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
+    if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) continue;
+    const bw = d.x2 - d.x1, bh = d.y2 - d.y1, z = K.f * prior / Math.max(bw, bh);
+    if (!(z > 0.15 && z < MAX_THING_M)) continue;
+    const c = toWorld([z * (cu - K.cx) / K.f, z * (cv - K.cy) / K.f, z]), w = bw * z / K.f, h = bh * z / K.f;
+    obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: c, size: [w, w, h], score: d.s, n: 1, bySize: true });
+  }
+  matchObjects(obs, tS);
 }
 function updateObj(tr, o, tS) {
   tr.box = o.box; tr.lastSeen = tS; tr.seenN++; tr.score = o.score;
@@ -812,7 +843,7 @@ export function draw2d(ctx, k = 1) {
   const c = S.calib && S.calib.mode === 'tag' ? S.calib.corners : (S.tag.last && now() - S.tag.lastAt < 500 ? S.tag.last : null);
   if (c) { ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2 * k; ctx.beginPath(); c.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath(); ctx.stroke(); }
   if (S.arm) S.arm.draw2d(ctx, k, project);       // where the 3D view puts the arm, on the video
-  if (S.tof) S.tof.draw2d(ctx, k, S.K);            // the 8x8 sensor's zones on the video
+  if (S.tof && S.tof.where() === 'webcam') S.tof.draw2d(ctx, k, S.K);   // the 8x8 sensor's zones on this video when it sits by the webcam
   // tracked things: id and state at the top of their last box
   ctx.font = `600 ${11 * k}px ui-monospace, Menlo, monospace`;
   const placed = [];                 // labels pushed down until they do not overlap
@@ -846,6 +877,33 @@ const mannequins = new Map();
 const W3 = w => new THREE.Vector3(w[0], w[2], -w[1]);      // world (X, Y, Z up) -> three.js (x, y up, z)
 const GREY = new THREE.MeshStandardMaterial({ color: 0xa9aeb5, roughness: 0.75, metalness: 0.05 });
 const JOINT = new THREE.MeshStandardMaterial({ color: 0xd4d7db, roughness: 0.6 });
+// parts filled in (not seen): darker and a little see-through, so what was detected stands out
+const GREY_INF = new THREE.MeshStandardMaterial({ color: 0x6f7680, roughness: 0.8, transparent: true, opacity: 0.55 });
+const JOINT_INF = new THREE.MeshStandardMaterial({ color: 0x7c838d, roughness: 0.8, transparent: true, opacity: 0.55 });
+/* A whole plausible body from what was seen: missing hips under the shoulders, missing legs seated (hips not seen,
+   as at a desk) or standing, missing arms hanging (resting forward when seated). Lengths are adult proportions scaled
+   by the measured shoulder width (0.37 m adult average), so a child's body comes out smaller. */
+function completeBody(tr) {
+  const J = tr.j.map(w => w && w.slice()), inf = new Set(), up = [0, 0, 1];
+  if (!J[5] || !J[6]) return { J, inf };
+  const midS = mul(add(J[5], J[6]), 0.5), sw = norm(sub(J[5], J[6])), s = Math.min(1.25, Math.max(0.55, sw / 0.37));
+  const camW = toWorld([0, 0, 0]), fwd = unit([camW[0] - midS[0], camW[1] - midS[1], 0]);   // towards the camera, level
+  const hipsSeen = !!(J[11] && J[12]);
+  if (!hipsSeen) {
+    const hm = sub(midS, mul(up, 0.5 * s));
+    J[11] = add(hm, mul(unit(sub(J[5], midS)), 0.095 * s)); J[12] = add(hm, mul(unit(sub(J[6], midS)), 0.095 * s)); inf.add(11); inf.add(12);
+  }
+  const seated = !hipsSeen || !!tr.sitting;
+  for (const [h, k, a] of [[11, 13, 15], [12, 14, 16]]) {
+    if (!J[k]) { J[k] = seated ? add(add(J[h], mul(fwd, 0.42 * s)), [0, 0, -0.03]) : sub(J[h], mul(up, 0.45 * s)); inf.add(k); }
+    if (!J[a]) { J[a] = sub(J[k], mul(up, 0.42 * s)); inf.add(a); }
+  }
+  for (const [sh, e, w] of [[5, 7, 9], [6, 8, 10]]) {
+    if (!J[e]) { J[e] = sub(J[sh], mul(up, 0.29 * s)); inf.add(e); }
+    if (!J[w]) { J[w] = seated ? add(J[e], mul(fwd, 0.25 * s)) : sub(J[e], mul(up, 0.26 * s)); inf.add(w); }
+  }
+  return { J, inf };
+}
 const SPH = new THREE.SphereGeometry(1, 14, 10), CYL = new THREE.CylinderGeometry(1, 1, 1, 12, 1);
 
 function setupScene() {
@@ -865,14 +923,39 @@ function setupScene() {
   zoneFill = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0xeab308, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false })); scene.add(zoneFill);
   controls = new OrbitControls(cam3, el.canvas); controls.enableDamping = true; controls.dampingFactor = 0.12;
   controls.addEventListener('start', () => { userMovedView = true; });
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+  el.canvas.addEventListener('pointermove', e => {          // labels on hover: the thing under the pointer
+    const r = el.canvas.getBoundingClientRect(); ptr.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+    ray.setFromCamera(ptr, cam3);
+    const hit = ray.intersectObjects([...objMeshes.values()].map(m => m.box).filter(b => b.visible), false)[0];
+    const id = hit ? hit.object.userData.id : null; if (id !== S.hoverObj) { S.hoverObj = id; dirty = true; }
+  });
+  el.canvas.addEventListener('pointerleave', () => { S.hoverObj = null; });
   controls.addEventListener('change', () => { dirty = true; });
   new ResizeObserver(() => { const r = el.canvas.getBoundingClientRect(); if (r.width > 0) { renderer.setSize(r.width, r.height, false); cam3.aspect = r.width / r.height; cam3.updateProjectionMatrix(); dirty = true; } }).observe(el.canvas);
   cam3.position.set(0, 2.2, 4.5); controls.target.set(0, 0.8, 0);
+  S.map = new VoxelMap(scene, W3, { voxel: 0.04 });
   running3 = true; raf = requestAnimationFrame(loop3);
 }
 /* Stage 3: the arm module (arm.js) draws into this scene and reads the calibration and the people. */
 export function armHost() {
-  return { scene, renderer, W3, calib: () => S.calib, tracks: () => S.tracks, markDirty: () => { dirty = true; } };
+  return { scene, renderer, W3, calib: () => S.calib, tracks: () => S.tracks, markDirty: () => { dirty = true; },
+    // what scripted motion stops on: a hand near the gripper, the nearest thing the 8x8 sensor sees (not the gripper
+    // itself), a person inside the arm's reach, the tab hidden
+    // Each stop also says whether it is working (live): motion refuses to start without the 8x8 sensor, and holds when a
+    // stop that was working at the start goes quiet.
+    safety: () => {
+      const g = S.tof && S.tof.where() === 'wrist' ? S.tof.guard() : { live: false, why: S.tof ? 'it is set to sit by the webcam, not on the wrist' : 'not connected' };
+      return { hidden: document.hidden, focused: document.hasFocus(),
+        tofNear: g.live ? g.near : null, tofLive: !!g.live, tofWhy: g.why || '', tofSeen: g.seen, tofMasked: g.masked,
+        hand: handNearGripper(), handLive: now() - (S.wristWatchT ?? -1e9) < 1000,
+        personInReach: S.arm && S.arm.reachAlert() ? 'a joint inside the ring' : null,
+        peopleLive: now() - (S.poseT ?? -1e9) < 1000 && !!(S.calib && S.calib.Rw) && !!(S.arm && S.arm.reachLive && S.arm.reachLive()),   // the reach check can fire
+        handTargetLive: now() - (S.handsMainT ?? -1e9) < 1500 };
+    },
+    tofBaseline: () => (S.tof && S.tof.setBaseline ? S.tof.setBaseline() : 0),
+    // "follow my hand": the webcam's first hand, x and y in -1..1 of the frame, pinch 0 (closed) .. 1 (open)
+    handTarget: () => S.handTeleop && now() - S.handTeleop.t < 400 ? S.handTeleop : null };
 }
 function project(w) {               // world point -> pixel of the analysed frame (null behind the camera)
   if (!S.calib || !S.calib.Rw || !S.K) return null;
@@ -888,10 +971,134 @@ export function swing(deg) {
 export function viewArm(dist = 0.75) {   // the 3D camera close to the arm, from the real camera's side
   const ab = S.arm && S.arm.baseWorld(); if (!ab || !S.calib || !S.calib.Rw) return;
   const camW = toWorld([0, 0, 0]), d = unit([camW[0] - ab[0], camW[1] - ab[1], 0]), side = [-d[1], d[0], 0];
-  const eye = add(add([ab[0], ab[1], 0.45 * dist / 0.75], mul(d, dist)), mul(side, 0.35 * dist / 0.75));
-  userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3([ab[0], ab[1], Math.min(0.75, 0.18 + 0.28 * (dist - 0.75))])); controls.update(); dirty = true;
+  const z0 = ab[3] || 0;              // the surface the arm stands on (the desk without a tag)
+  const eye = add(add([ab[0], ab[1], z0 + 0.45 * dist / 0.75], mul(d, dist)), mul(side, 0.35 * dist / 0.75));
+  userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3([ab[0], ab[1], z0 + Math.min(0.75, 0.18 + 0.28 * (dist - 0.75))])); controls.update(); dirty = true;
 }
-export function setTof(m) { S.tof = m; dirty = true; }
+export function setTof(m) { S.tof = m; dirty = true; if (!m && S.map) S.map.setLive([]); }
+/* The wrist: the 8x8 sensor's reading becomes rays in the world (from the arm's pose), drawn live and, while the arm's
+   angles are real (USB or a feed, not simulated), added to the map of the room. Colours come from the wrist camera. */
+const TOF_OFFSET = [0.028, 0, 0];     // the sensor sits beside the camera's lens (camera frame, metres; from the photos)
+let wristVideo = null, wcv = null, wctx = null, lastTofFrame = -1;
+export function setWristVideo(v) { wristVideo = v; }
+function camToWorld(P, q) { return [P.pos[0] + P.x[0] * q[0] + P.y[0] * q[1] + P.z[0] * q[2], P.pos[1] + P.x[1] * q[0] + P.y[1] * q[1] + P.z[1] * q[2], P.pos[2] + P.x[2] * q[0] + P.y[2] * q[1] + P.z[2] * q[2]]; }
+function wristTick() {
+  if (!S.map) return;
+  S.map.setVisible(S.opt.mapOn !== false);
+  const P = S.tof && S.tof.where() === 'wrist' && S.arm && S.arm.wristPose();
+  if (!P) { S.map.render(); return; }
+  const fc = S.tof.frameCount(); if (fc === lastTofFrame) { S.map.render(); return; }
+  lastTofFrame = fc;
+  // the sensor's points (perpendicular distances), minus the ones that land on the gripper itself (the jaws are in view:
+  // gripper_link box x ±45 mm, y ±40 mm, z -140..+15 mm)
+  const raysAll = S.tof.zoneRays(), selfHit = q => { const g = S.arm.gripperLocal(q); return g && Math.abs(g[0]) < 0.045 && Math.abs(g[1]) < 0.04 && g[2] > -0.14 && g[2] < 0.015; };
+  const rays = [], pts = [];
+  for (const r of raysAll) { const q = camToWorld(P, [TOF_OFFSET[0] + r.p[0], TOF_OFFSET[1] + r.p[1], TOF_OFFSET[2] + r.p[2]]); if (selfHit(q)) continue; rays.push(r); pts.push(q); }
+  S.wristRays = rays.length; S.selfHits = raysAll.length - rays.length;
+  if (rays.length) S.tofNearFree = { d: Math.min(...rays.map(r => r.p[2])), t: now() };
+  const origin = camToWorld(P, TOF_OFFSET);
+  let cols = null;
+  if (wristVideo && wristVideo.videoWidth) {        // colour each ray from the wrist camera where it lands in its image
+    if (!wcv) { wcv = document.createElement('canvas'); wcv.width = 160; wcv.height = 90; wctx = wcv.getContext('2d', { willReadFrequently: true }); }
+    wctx.drawImage(wristVideo, 0, 0, 160, 90); const px = wctx.getImageData(0, 0, 160, 90).data, f = 80 / Math.tan((S.opt.wristHfov || 90) * Math.PI / 360);
+    cols = rays.map(r => { const q = [TOF_OFFSET[0] + r.p[0], r.p[1], r.p[2]], u = Math.round(80 + f * q[0] / q[2]), v = Math.round(45 + f * q[1] / q[2]);
+      if (u < 0 || v < 0 || u >= 160 || v >= 90) return null; const i = 4 * (v * 160 + u); return [px[i] / 255, px[i + 1] / 255, px[i + 2] / 255]; });
+  }
+  S.map.setLive(pts);
+  if (P.live && S.opt.mapOn !== false) S.map.integrate(origin, pts, cols);
+  S.map.render(); dirty = true;
+}
+export function clearMap() { if (S.map) S.map.clear(); }
+
+/* ---------- hands with fingers (MediaPipe landmarks) ---------- */
+const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
+let handLines = null;
+function camDirToWorld(v) { const R = S.calib.Rw; return [dot(R[0], v), dot(R[1], v), dot(R[2], v)]; }
+/* The webcam's hands: each is attached to the wrist of the body it belongs to (the pose wrist nearest its own wrist in
+   the image, within 12% of the frame width), its fingers laid out from MediaPipe's metric landmarks (camera axes)
+   turned into the world frame. A hand with no body nearby is placed at the body-size distance of its own span. */
+export function setHands(hands) {
+  S.hands3d = []; S.handsMainT = now();
+  if (hands && hands.length && S.K) {             // the first hand steers "follow my hand" (moving your hand right turns the arm to your right)
+    const h = hands[0], span = Math.hypot(h.px[9][0] - h.px[0][0], h.px[9][1] - h.px[0][1]) || 1, pinch = Math.hypot(h.px[4][0] - h.px[8][0], h.px[4][1] - h.px[8][1]) / span;
+    S.handTeleop = { x: -Math.max(-1, Math.min(1, (h.px[9][0] / S.K.W - 0.5) * 2)), y: Math.max(-1, Math.min(1, (h.px[9][1] / S.K.H - 0.5) * 2)), pinch: Math.max(0, Math.min(1, (pinch - 0.15) / 0.85)), t: now() };
+  }
+  if (!hands || !S.calib || !S.calib.Rw || !S.K) return;
+  for (const h of hands) {
+    if (!h.world || h.world.length !== 21) continue;
+    let anchor = null, bestD = 0.12 * S.K.W;
+    for (const p of S.people) if (p.track != null) for (const j of [9, 10]) {
+      if (!(p.kp[3 * j + 2] > VIS_MIN)) continue;
+      const d = Math.hypot(p.kp[3 * j] - h.px[0][0], p.kp[3 * j + 1] - h.px[0][1]);
+      const tr = S.tracks.find(t => t.id === p.track);
+      if (d < bestD && tr && tr.j[j]) { bestD = d; anchor = tr.j[j]; }
+    }
+    if (!anchor) {                                  // no body: the hand's span (wrist to middle knuckle, about 9.5 cm) gives its distance
+      const span = Math.hypot(h.px[9][0] - h.px[0][0], h.px[9][1] - h.px[0][1]); if (span < 8) continue;
+      const z = S.K.f * 0.095 / span; anchor = toWorld([z * (h.px[0][0] - S.K.cx) / S.K.f, z * (h.px[0][1] - S.K.cy) / S.K.f, z]);
+    }
+    const w0 = h.world[0];
+    S.hands3d.push(h.world.map(p => add(anchor, camDirToWorld([p[0] - w0[0], p[1] - w0[1], p[2] - w0[2]]))));
+  }
+  drawHands3d();
+}
+function drawHands3d() {
+  if (!scene) return;
+  if (!handLines) { handLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x6ee7b7 })); handLines.frustumCulled = false; scene.add(handLines); }
+  const pts = [];
+  for (const hp of [...(S.hands3d || []), ...(S.wristHands3d || [])]) for (const [a, b] of HAND_EDGES) pts.push(W3(hp[a]), W3(hp[b]));
+  handLines.geometry.setFromPoints(pts); dirty = true;
+}
+/* The wrist camera's hands: placed in 3D at the 8x8 sensor's distance along the ray to the hand's middle; a hand
+   closer than 35 cm to the gripper raises the flag that scripted motion stops on. */
+export function setWristHands(hands, W, H) {
+  S.wristHands3d = []; S.handNear = null; S.wristWatchT = now();     // called on every check, also with no hands (watching)
+  if (!hands || !hands.length) { drawHands3d(); return; }
+  // the distance needs only the wrist camera and the sensor; the arm's pose (to draw the hand in 3D) is optional
+  const P = S.tof && S.tof.where() === 'wrist' && S.arm && S.arm.wristPose();
+  const rays = S.tof && S.tof.where() === 'wrist' ? S.tof.zoneRays() : [], f = (W / 2) / Math.tan((S.opt.wristHfov || 90) * Math.PI / 360);
+  for (const h of hands) {
+    const c = h.px[9], dir = unit([(c[0] - W / 2) / f, (c[1] - H / 2) / f, 1]);
+    let best = null; for (const r of rays) { const d = dot(r.dir, dir); if (d > 0.99 && (!best || d > best.c)) best = { c: d, r }; }
+    // no sensor reading there: the hand's own span gives the distance
+    const span = Math.hypot(h.px[9][0] - h.px[0][0], h.px[9][1] - h.px[0][1]);
+    const spanDist = span > 8 ? f * 0.095 / span / dir[2] : NaN, rayDist = best ? best.r.p[2] / dir[2] : NaN;
+    const dist = isFinite(rayDist) && isFinite(spanDist) ? Math.min(rayDist, spanDist) : isFinite(rayDist) ? rayDist : spanDist;   // the nearer of the two (a zone may look past the hand)
+    if (!isFinite(dist)) continue;
+    if (P && h.world.length === 21) {
+      const mid = camToWorld(P, mul(dir, dist)), w9 = h.world[9] || [0, 0, 0];
+      const toW = v => [P.x[0] * v[0] + P.y[0] * v[1] + P.z[0] * v[2], P.x[1] * v[0] + P.y[1] * v[1] + P.z[1] * v[2], P.x[2] * v[0] + P.y[2] * v[1] + P.z[2] * v[2]];
+      S.wristHands3d.push(h.world.map(p => add(mid, toW([p[0] - w9[0], p[1] - w9[1], p[2] - w9[2]]))));
+    }
+    if (dist < 0.35 && (!S.handNear || dist < S.handNear.d)) S.handNear = { d: dist, t: now(), by: best ? 'the 8x8 sensor' : 'the hand\'s size' };
+  }
+  drawHands3d();
+}
+export function handNearGripper() { return S.handNear && now() - S.handNear.t < 500 ? S.handNear.d : null; }
+export function mapStats() { return S.map ? S.map.stats() : null; }
+/* Things the wrist camera detects, placed in 3D at the 8x8 sensor's distance along their centre ray (when the sensor
+   sees that direction); tracked with the other things (matched by 3D distance). */
+export function setWristDets(dets, names, W, H) {
+  const P = S.tof && S.tof.where() === 'wrist' && S.arm && S.arm.wristPose(); if (!P || !S.calib) return;
+  const rays = S.tof.zoneRays(); if (!rays.length) return;
+  const f = (W / 2) / Math.tan((S.opt.wristHfov || 90) * Math.PI / 360), tS = now() / 1000, obs = [];
+  for (const d of dets) {
+    const name = String(names[d.c] ?? d.c); if (PERSONISH.has(name.toLowerCase())) continue;
+    const u = (d.x1 + d.x2) / 2, v = (d.y1 + d.y2) / 2, dir = unit([(u - W / 2) / f, (v - H / 2) / f, 1]);
+    let best = null; for (const r of rays) { const c = dot(r.dir, dir); if (c > 0.996 && (!best || c > best.c)) best = { c, r }; }   // within about 5 degrees
+    if (!best) continue;
+    const dist = best.r.p[2] / dir[2], pos = camToWorld(P, mul(dir, dist)), w = (d.x2 - d.x1) * best.r.p[2] / f, h = (d.y2 - d.y1) * best.r.p[2] / f;   // perpendicular distance -> along this ray
+    obs.push({ name, box: null, pos, size: [w, w, h], score: d.s, n: 1, wrist: true });
+  }
+  if (obs.length) matchObjects(obs, tS);
+}
+/* The wrist camera's frame: the 8x8 sensor's zones drawn on it (the sensor sits beside its lens), with the wrist
+   camera's own intrinsics (field of view assumed until measured). */
+export function drawWrist2d(ctx, k, W, H) {
+  if (!S.tof || S.tof.where() !== 'wrist') return;
+  const f = (W / 2) / Math.tan((S.opt.wristHfov || 90) * Math.PI / 360);
+  S.tof.draw2d(ctx, k, { W, H, cx: W / 2, cy: H / 2, f });
+}
 export function dispProbe(u, v) { return S.K && S.disp ? dispAt(u, v, S.K.W, S.K.H, 2) : NaN; }   // for tests
 export function intrinsicsNow() { return S.K; }
 export function setArm(m) { S.arm = m; dirty = true; zoneDirty = true; if (!userMovedView) placeView(); }
@@ -930,7 +1137,17 @@ function placeView() {
   const dCam = Math.hypot(tgt[0] - camW[0], tgt[1] - camW[1]);
   const eye = dCam > 0.3 && dCam < 9 ? add(add([camW[0], camW[1], 0], mul(flat, -Math.min(1.6, 0.25 * back + 0.4))), add(mul(side, -0.12 * back), [0, 0, Math.max(camW[2], 0.5) + 0.35 + 0.12 * back]))
     : add(add(add([tgt[0], tgt[1], 0], mul(flat, -back)), mul(side, -0.52 * back)), [0, 0, tz + 0.38 * back]);
-  cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], tz])); controls.update();
+  if (S.opt.view === 'camera' && S.K) {
+    // from the webcam itself, pulled back 0.45 m along its axis and with its field of view: the 3D view lines up with
+    // the video, so a person facing the camera faces you in 3D too
+    const f = unit(fwd), vfov = 2 * Math.atan(S.K.H / 2 / S.K.f) * 180 / Math.PI;
+    cam3.fov = Math.min(90, vfov * 1.15); cam3.updateProjectionMatrix();
+    cam3.position.copy(W3(add(camW, mul(f, -0.45)))); controls.target.copy(W3(add(camW, mul(f, 2.5)))); controls.update();
+  } else {
+    if (cam3.fov !== 50) { cam3.fov = 50; cam3.updateProjectionMatrix(); }
+    if (S.opt.view === 'top') { cam3.position.copy(W3([tgt[0], tgt[1] - 0.01, 6])); controls.target.copy(W3([tgt[0], tgt[1], 0])); controls.update(); }
+    else { cam3.position.copy(W3(eye)); controls.target.copy(W3([tgt[0], tgt[1], tz])); controls.update(); }
+  }
   // grid centred under the scene; tag square; camera frustum
   grid.position.copy(W3([Math.round(tgt[0]), Math.round(tgt[1]), 0]));
   if (c.mode === 'tag') { tagMesh.visible = true; tagMesh.scale.set(c.side, c.side, 1); tagMesh.position.set(0, 0.002, 0); } else tagMesh.visible = false;
@@ -956,10 +1173,11 @@ class Mannequin {
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
     m.scale.set(m.userData.r, L, m.userData.r);
   }
-  update(J) {
+  update(J, inf = new Set()) {
     this.group.visible = true;
-    J.forEach((w, i) => { const m = this.j[i]; if (w && i > 4) { m.visible = true; m.position.copy(W3(w)); } else m.visible = false; });
-    BONES.forEach(([a, b], i) => Mannequin.place(this.b[i], J[a], J[b]));
+    J.forEach((w, i) => { const m = this.j[i]; if (w && i > 4) { m.visible = true; m.position.copy(W3(w)); m.material = inf.has(i) ? JOINT_INF : JOINT; } else m.visible = false; });
+    BONES.forEach(([a, b], i) => { Mannequin.place(this.b[i], J[a], J[b]); this.b[i].material = inf.has(a) || inf.has(b) ? GREY_INF : GREY; });
+    this.torso.material = inf.has(11) || inf.has(12) ? GREY_INF : GREY;
     const mid = (a, b) => J[a] && J[b] ? mul(add(J[a], J[b]), 0.5) : null;
     const sh = mid(5, 6), hp = mid(11, 12);
     Mannequin.place(this.torso, sh, hp);
@@ -1008,11 +1226,16 @@ function drawObjects() {
     }
     const pos = tr.static ? tr.frozen : tr.pos, unseen = tS - tr.lastSeen > 1;
     for (const o of [m.box, m.edges]) { o.position.copy(W3(pos)); o.scale.set(tr.size[0], tr.size[2], tr.size[1]); }
-    m.box.material.color.setHex(tr.static ? 0x4f6d86 : 0xc7ccd3); m.box.material.opacity = unseen ? 0.3 : 0.9;
-    m.edges.visible = true; m.edges.material.color.setHex(tr.static ? 0x7fb2e5 : 0xe5e7eb);
+    m.box.material.color.setHex(tr.static ? 0x4f6d86 : 0xc7ccd3); m.box.material.opacity = unseen ? 0.03 : 0.07;
+    m.edges.material.transparent = true; m.edges.material.opacity = unseen ? 0.25 : 0.55; m.edges.material.color.setHex(tr.static ? 0x7fb2e5 : 0xe5e7eb);
+    m.box.userData.id = tr.id;
+    // a box mostly inside one already drawn (a vase in a houseplant) is not drawn again
+    const dup = [...live].some(id => { const o = S.objs.find(x => x.id === id); return o && o.box && tr.box && iou(o.box, tr.box) > 0.5; });
+    m.box.visible = m.edges.visible = !dup;
+    m.label.visible = !dup && (S.opt.labels === 'always' || (S.opt.labels === 'hover' && S.hoverObj === tr.id));
     m.label.position.copy(W3([pos[0], pos[1], pos[2] + tr.size[2] / 2 + 0.12]));
     setLabel(m.label, `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : 'moving'}`, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
-    live.add(tr.id);
+    if (!dup) live.add(tr.id); else live.add(tr.id);
   }
   for (const [id, m] of objMeshes) if (!live.has(id)) { scene.remove(m.box, m.edges, m.label); m.box.material.dispose(); m.label.material.map.dispose(); m.label.material.dispose(); objMeshes.delete(id); }
   const red = S.zone.alert || !!(S.arm && S.arm.reachAlert());
@@ -1028,12 +1251,13 @@ function loop3() {
   const live = new Set();
   for (const tr of S.tracks) {
     let m = mannequins.get(tr.id); if (!m) { m = new Mannequin(); mannequins.set(tr.id, m); }
-    m.update(tr.j); live.add(tr.id);
+    const body = completeBody(tr); m.update(body.J, body.inf); live.add(tr.id);
   }
   for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
   if (zoneDirty) buildZone();
   drawObjects();
   if (S.arm) S.arm.tick(now() / 1000);
+  wristTick();
   if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
   controls.update();
   renderer.render(scene, cam3);
@@ -1075,7 +1299,8 @@ function hud() {
   const s = stats(), every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
   if (!S.hudFull) {                  // one line by default; a click on it shows every stage
     el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}  ▸`,
-      ...(S.arm ? [S.arm.hudLine(KP)] : []), ...(S.tof ? [`tof    ${S.tof.status()}`] : []), ...(S.opt.zoneShow && S.zone.alert ? [`zone   ALERT: ${S.zone.hits[0]} (display only)`] : [])].join('\n');
+      ...(S.arm ? [S.arm.hudLine(KP)] : []), ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
+      ...(S.map && S.map.rays ? [`map    ${S.map.stats().occupied} cells from ${S.map.rays} rays (4 cm)${S.selfHits ? `, ${S.selfHits} zones on the gripper ignored` : ''}`] : []), ...(S.opt.zoneShow && S.zone.alert ? [`zone   ALERT: ${S.zone.hits[0]} (display only)`] : [])].join('\n');
   } else el.hud.textContent = [
     `frame loop ${f1(s.fps)} fps`,
     `pose   ${f1(s.pose)} ms (${s.people} ${s.people === 1 ? 'person' : 'people'})`,
