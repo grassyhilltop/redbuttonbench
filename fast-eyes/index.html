@@ -52,6 +52,12 @@ header a { color: var(--accent); }
 .stage { position: relative; background: var(--stage); border-radius: 10px; overflow: hidden; min-height: 240px;
   display: grid; place-items: center; }
 #view { display: block; width: 100%; height: auto; max-width: 100%; }
+#ytBox { position: absolute; inset: 0; isolation: isolate; z-index: 0; background: #000; }
+#ytBox[hidden] { display: none; }
+#ytBox iframe { width: 100%; height: 100%; border: 0; display: block; }
+.stage.yt { aspect-ratio: 16 / 9; min-height: 0; }   /* the box does not follow the canvas: the player fills it */
+.stage.yt #view { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+.stage.yt.ytplain #view { visibility: hidden; }
 #drop { position: absolute; inset: 0; display: none; place-items: center; background: rgba(140, 21, 21, .35);
   color: #fff; font: 600 18px var(--f-body); border: 3px dashed #fff; border-radius: 10px; }
 .stage.dragging #drop { display: grid; }
@@ -192,12 +198,13 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
     the arm's own encoders the numbers become measured.</p>
   <div class="recs" id="recs" aria-label="Recordings of this page">
     <figure>
-      <video id="worldVideo" src="media/fast-eyes-world-room.mp4?v=2026-12-03c" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-03c" controls muted loop playsinline preload="metadata"></video>
-      <figcaption class="note"><b>A room, no setup</b> (recorded on this page on 3 Dec 2026, 27 fps): two people as upright
-        mannequins (one seated), the chair, the plant and a handbag as tracked boxes (marked static once still), the room as
-        24,000 points from the depth map, then a look round in 3D. No tag, so distances are approximate: the depth is fitted on
-        the floor in front of their feet with an assumed camera height of 1.2 m and an assumed 65° field of view. Clip: the
-        CDC's “The Timed Up and Go (TUG) Test” (public domain), 4 s with a still camera, played forward and back.</figcaption>
+      <video id="worldVideo" src="media/fast-eyes-world-room.mp4?v=2026-12-05a" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-05a" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>A room, no setup</b> (recorded on this page on 5 Dec 2026, 29 fps): one whole Timed Up and Go
+        trial, twice: she stands, walks about 3 m, turns, walks back and sits, then the same again while the 3D view swings
+        round. Both people as upright mannequins, the chair and plants as tracked boxes, the room as about 25,000 points from
+        the depth map. No tag, so distances are approximate: the depth is fitted on the floor with an assumed camera height of
+        1.2 m and an assumed 65° field of view, and the camera pans a little to follow her. Clip: the CDC's “The Timed Up and
+        Go (TUG) Test” (public domain), the 14 s wide shot of the trial.</figcaption>
     </figure>
     <div class="recs-col">
     <figure>
@@ -207,9 +214,11 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         ring turns red when one of her joints is inside it. Clip: US Army conditioning drill (public domain), tag added.</figcaption>
     </figure>
     <figure>
-      <video id="demoVideo" src="media/fast-eyes-demo.mp4?v=2026-12-03b" poster="media/fast-eyes-demo-poster.jpg" controls muted loop playsinline preload="metadata"></video>
-      <figcaption class="note"><b>Buttons and dangerous controls</b> (version 1, detector only), recorded offline with the same UI
-        model file this page loads: held-out HealthAdminBench screens, then the 21 synthetic RedButtonBench pages.</figcaption>
+      <video id="demoVideo" src="media/fast-eyes-demo.mp4?v=2026-12-05a" poster="media/fast-eyes-demo-poster.jpg?v=2026-12-05a" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b>Buttons, dangerous controls and text</b> (version 1), recorded offline with the same UI model
+        file this page loads: a dense held-out HealthAdminBench screen with the detector alone, then OCR switching on (this
+        page's own full-page read of that screen: 252 lines of text, found in 34 ms and read in 409 ms on WebGPU), then the
+        other held-out screens and the 21 synthetic RedButtonBench pages.</figcaption>
     </figure>
     </div>
   </div>
@@ -219,8 +228,9 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
       <div class="duo" id="duo">
         <div class="stage" id="stage">
           <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them; hover or tap a box for its label"></canvas>
+          <div id="ytBox" hidden></div>
           <div id="drop">Drop an image to run the detector on it</div>
-          <div class="ptitle">laptop webcam</div>
+          <div class="ptitle" id="stageTitle">laptop webcam</div>
         </div>
         <div class="world" id="world" hidden>
           <canvas id="worldCanvas" aria-label="3D view of the scene: people as grey mannequins on the floor or table grid; drag to orbit, scroll to zoom"></canvas>
@@ -255,6 +265,11 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <button id="btnSample" type="button" hidden title="Loads the UI model and the OCR (about 18 MB) and runs them on the sample page">Run on the sample</button>
           <button id="btnStop" disabled>Stop</button>
         </div>
+        <div class="row" id="ytRow">
+          <input id="ytUrl" type="url" value="https://www.youtube.com/watch?v=z1CdQ92FKuw" aria-label="A YouTube link to run the world view on" style="flex:1;min-width:0">
+          <button id="btnYt" type="button" title="Plays the video here and runs the world view on it live (Chrome: allow &quot;share this tab&quot;)">YouTube</button>
+        </div>
+        <p class="note" style="margin:0" id="ytNote">YouTube: the video plays in the page and is read through Chrome's “share this tab”, cut down to the player alone (press Allow), so people dancing turn into a live 3D scene. Keep the video on screen (Chrome reads only what is visible). Only the player's pixels are analysed, in this tab; nothing is uploaded. Some videos (often ones with claimed music) do not play outside YouTube: the default does. The player loads from youtube-nocookie.com. Chrome 132 or later on a desktop.</p>
         <p class="note" style="margin:0">Mac: switch Portrait, Center Stage, Studio Light and Reactions off for Chrome in the menu bar's green camera icon (the page cannot; Portrait's blur spoils detection, Center Stage moves the view).</p>
         <div class="row" id="cam2Row">
           <select id="cam2Sel" aria-label="Second camera (the arm's wrist)" style="flex:1;width:auto;min-width:0"><option value="">Second camera (the arm's wrist): off</option></select>
@@ -945,7 +960,7 @@ function paint(vis, lb) {
   lastPaint = { vis, lb };
   const W = snap.width, H = snap.height;
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-  vctx.drawImage(snap, 0, 0);
+  if (yt.overlay) vctx.clearRect(0, 0, view.width, view.height); else vctx.drawImage(snap, 0, 0);
   if (maskGeom && disp.masks) { vctx.save(); vctx.globalAlpha = +disp.maskA; vctx.imageSmoothingEnabled = true; vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r), (-lb.dy / lb.r), (IW / lb.r), (IH / lb.r)); vctx.restore(); }
   // k = canvas pixels per CSS pixel. Webcam labels are 11 CSS px (one at a time, on tap); screen labels keep their size
   // relative to the frame (as on a 1280 px wide view), but never below 9 CSS px, so neighbouring buttons' labels do
@@ -1609,16 +1624,48 @@ async function refreshCams() {
 }
 
 let startSeq = 0, userStarted = false;
+/* YouTube as a source: the player is embedded in the stage, under the canvas, and read through Chrome's tab capture
+   restricted to the player element (Element Capture), so the boxes drawn on top never feed back into the input. Without
+   Element Capture the capture is cropped to the player and the canvas is hidden instead (no overlays on the video). */
+const yt = { id: '', overlay: false, swing: 0, dragged: false };
+function ytId(u) {
+  u = (u || '').trim(); if (/^[\w-]{11}$/.test(u)) return u;
+  try { const x = new URL(u); if (/youtu\.be$/.test(x.hostname)) return x.pathname.slice(1, 12); const v = x.searchParams.get('v'); if (v) return v.slice(0, 11);
+    const m = x.pathname.match(/\/(?:embed|shorts|live|v)\/([\w-]{11})/); if (m) return m[1]; } catch (e) { /* not a URL */ }
+  return '';
+}
+function ytShow(id) {
+  const box = $('ytBox'); box.hidden = false; $('stage').classList.add('yt'); $('stageTitle').textContent = 'YouTube';
+  box.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&mute=1&playsinline=1&loop=1&playlist=${id}&controls=0&rel=0&iv_load_policy=3&disablekb=1" title="YouTube video" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+}
+function ytHide() { $('ytBox').hidden = true; $('ytBox').innerHTML = ''; $('stage').classList.remove('yt', 'ytplain'); $('stageTitle').textContent = 'laptop webcam'; yt.id = ''; yt.overlay = false; clearInterval(yt.swing); }
 async function startStream(kind) {
   stopStream(); userStarted = true;
   const seq = ++startSeq;
   let st = null;
-  status(kind === 'cam' ? 'Asking for the camera…' : kind === 'screen' ? 'Choose a screen or window to share…' : 'Starting the demo video…');
+  if (kind === 'youtube') {
+    const id = ytId($('ytUrl').value);
+    if (!id) { status('That does not look like a YouTube link (youtube.com/watch?v=…, youtu.be/…, or an 11-character video id).', true); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { status('This browser cannot capture a tab (YouTube needs Chrome or Edge on a desktop).', true); return; }
+    yt.id = id; ytShow(id);
+    $('duo').scrollIntoView({ block: 'start', behavior: 'instant' });   // Chrome captures only the part of the player that is on screen
+  }
+  status(kind === 'cam' ? 'Asking for the camera…' : kind === 'screen' ? 'Choose a screen or window to share…' : kind === 'youtube' ? 'Chrome asks to share this tab: press Allow (only the player is read)…' : 'Starting the demo video…');
   try {
     // getDisplayMedia must be the first await after the click (it needs the click's user activation)
     if (kind !== 'video') st = kind === 'cam' ? await openCamera()
+      : kind === 'youtube' ? await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser', frameRate: { ideal: 30 } }, audio: false,
+          preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' })
       : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: false });
     if (seq !== startSeq) { if (st) st.getTracks().forEach(t => t.stop()); return; }   // another source was chosen meanwhile
+    if (kind === 'youtube') {
+      const tr = st.getVideoTracks()[0], box = $('ytBox');
+      try {
+        if (window.RestrictionTarget && tr.restrictTo) { await tr.restrictTo(await RestrictionTarget.fromElement(box)); yt.overlay = true; }
+        else if (window.CropTarget && tr.cropTo) { await tr.cropTo(await CropTarget.fromElement(box)); $('stage').classList.add('ytplain'); }
+        else throw new Error('this browser cannot cut a tab capture down to one element (Chrome 104 or later can)');
+      } catch (e) { st.getTracks().forEach(t => t.stop()); throw new Error(`${e.message || e}. Choose “this tab” when Chrome asks`); }
+    }
     // One click starts the feed: the still sample is dropped (a model switch must never re-run on it, which used to
     // stop the new stream and draw the everyday model's "calendar" on the sample), the stream is shown at once, and
     // detection starts as soon as the right model is loaded.
@@ -1627,33 +1674,35 @@ async function startStream(kind) {
     else { video.srcObject = null; video.src = 'media/fast-eyes-demo.mp4'; video.loop = true; }
     await video.play();
   } catch (e) {
-    const why = e.name === 'NotAllowedError' ? 'permission was refused (allow the camera for this site in the browser settings, then try again)' : (e.message || e.name);
-    status(`${kind === 'cam' ? 'Camera' : kind === 'screen' ? 'Screen share' : 'Video'} not available: ${why}`, true); if (seq === startSeq) stopStream(); return;
+    const why = e.name === 'NotAllowedError' ? (kind === 'youtube' ? 'sharing this tab was not allowed' : 'permission was refused (allow the camera for this site in the browser settings, then try again)') : (e.message || e.name);
+    status(`${kind === 'cam' ? 'Camera' : kind === 'screen' ? 'Screen share' : kind === 'youtube' ? 'YouTube' : 'Video'} not available: ${why}`, true); if (seq === startSeq) { stopStream(); ytHide(); } return;
   }
   $('btnStop').disabled = false;
   camLive = kind === 'cam'; pickPt = null; textTrack.clear(); renderText(true);
-  loadDisp(camLive ? 'live' : 'screen');
+  const liveLike = kind === 'cam' || kind === 'youtube';            // people and things, not a screen of buttons
+  loadDisp(liveLike ? 'live' : 'screen');
   if (camLive) { cam.used = true; await refreshCams(); }
   const paintRaw = () => {                                       // the live feed, undecorated, while a model loads
     if (seq !== startSeq || running) return;
     if (video.videoWidth) {
       const W = Math.min(MAXW, video.videoWidth), H = Math.round(video.videoHeight * W / video.videoWidth);
       if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-      vctx.drawImage(video, 0, 0, W, H);
+      if (yt.overlay) vctx.clearRect(0, 0, W, H); else vctx.drawImage(video, 0, 0, W, H);
     }
     requestAnimationFrame(paintRaw);
   };
   paintRaw();
   let ok = true;
-  if (kind === 'cam' && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; ok = await switchModel(); }   // webcam: everyday classes (person included)
-  else if (kind !== 'cam' && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; ok = await switchModel(); }
+  if (liveLike && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; ok = await switchModel(); }   // webcam, YouTube: everyday classes (person included)
+  else if (!liveLike && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; ok = await switchModel(); }
   else { try { await ensureOcr(); } catch (e) { ok = false; status(`Could not load the OCR models: ${e.message || e}`, true); } }
   if (seq !== startSeq) return;                                  // stopped or replaced while the model loaded
   if (!ok) return;                                               // the error stays on screen; the feed keeps showing, undecorated
-  sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : 'demo video (media/fast-eyes-demo.mp4)';
+  sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : kind === 'youtube' ? `YouTube video ${yt.id}` : 'demo video (media/fast-eyes-demo.mp4)';
   if (st) { const v = st.getVideoTracks()[0].getSettings(), nm = camLive ? camName(v.deviceId) : ''; sourceKind += ` ${v.width}x${v.height}@${v.frameRate ? Math.round(v.frameRate) : '?'}${nm ? ` (${nm})` : ''}`; }
-  ocr.tolerant = kind === 'cam'; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null;   // the OCR mode itself is kept
+  ocr.tolerant = liveLike; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null;   // the OCR mode itself is kept
   running = true; resetStats(`source ${sourceKind}`);
+  if (kind === 'youtube') ytWorld(seq);
   status(`${cam.note}Running on ${sourceKind}, OCR mode ${ocr.mode}${backend === 'wasm' ? ' on WASM (CPU)' : ''}.` + (camLive && disp.labels === 'hover' ? ` ${MOBILE ? 'Tap' : 'Hover over'} a box for its label.` : ''));
   loop();
 }
@@ -1664,6 +1713,16 @@ function stopStream() {
   lastDet = null; maskSrc = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; video.pause(); video.srcObject = null; video.removeAttribute('src'); $('btnStop').disabled = true;
+  if (yt.id && !$('ytBox').hidden) ytHide();
+}
+/* With YouTube the 3D view is the point: switch the world view on (with the depth model, for the room as points) and
+   swing the 3D camera slowly to and fro until the viewer drags it. */
+async function ytWorld(seq) {
+  if (!$('wDepth').checked) { $('wDepth').checked = true; $('wDepth').dispatchEvent(new Event('change')); }
+  if (!world.on) { remember('world', true); await setWorld(true); }
+  if (seq !== startSeq) return;
+  yt.dragged = false; let t = 0; clearInterval(yt.swing);
+  yt.swing = setInterval(() => { if (seq !== startSeq || yt.dragged || !world.mod || !world.ready) return; t += 0.05; world.mod.swing(0.35 * Math.cos(t * 0.5)); }, 50);
 }
 
 async function runStill(bitmap, label) {
@@ -1988,6 +2047,8 @@ document.addEventListener('pointerdown', e => { if (e.target.closest && e.target
 $('armCalForget').addEventListener('click', () => { if (arm.mod) { try { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } catch (err) { calSay(err.message || String(err), true); } } });
 
 $('btnCam').addEventListener('click', () => { remember('cam', true); startStream('cam'); });
+$('btnYt').addEventListener('click', () => startStream('youtube'));
+$('worldCanvas').addEventListener('pointerdown', () => { yt.dragged = true; });
 $('btnScreen').addEventListener('click', () => startStream('screen'));
 $('btnVideo').addEventListener('click', () => startStream('video'));
 $('btnReplay').addEventListener('click', startReplay);
