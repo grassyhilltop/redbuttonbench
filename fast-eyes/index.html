@@ -496,6 +496,14 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
             </div>
             <div class="row" id="armFeedRow" hidden style="justify-content:space-between"><label for="armWs" class="note">Feed URL</label><input id="armWs" type="text" value="ws://127.0.0.1:8765" style="width:200px"></div>
             <div class="status" id="armStatus" aria-live="polite"></div>
+            <div class="motion" id="skillBox">
+              <div><b>Ask the arm</b> <span class="note">(point-and-pick, no training): a local language model picks a skill and a target from the 3D scene; this page plans the motion (inverse kinematics) and runs it with every stop on, as for any mode. The model never gives angles.</span></div>
+              <div class="row"><input id="skAsk" type="text" placeholder="pick up the teddy bear" style="flex:1;min-width:160px"><button id="skAskBtn" type="button">Ask the model</button></div>
+              <div class="row"><select id="skSkill"></select><select id="skTarget"><option value="">(no target)</option></select><button id="skPick" type="button">Plan this</button><button id="skGo" type="button" disabled>Do it</button><button id="skStop" type="button" class="danger">Stop</button></div>
+              <div class="row"><label class="note" for="skUrl">Model server</label><input id="skUrl" type="text" value="http://127.0.0.1:8090/v1/chat/completions" style="flex:1;min-width:160px"><div class="check"><input id="skImg" type="checkbox"><label for="skImg">send the camera image too</label></div></div>
+              <div class="status" id="skStatus" aria-live="polite"></div>
+              <p class="note" style="margin:0">Skills: pick up, look at, follow, put down, open the gripper, go home, stop. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
+            </div>
             <div class="note" id="armCalKept"></div>
             <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, 0.8 m ahead of the camera, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6); apart from reads it sends only torque off, when you ask: no torque on, no motion. <b>Do not connect over USB while another program (LeRobot, the stop-zone loop) is driving the arm</b>: two programs on one servo bus can garble each other's packets, including that program's motor commands. Use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
           </div>
@@ -2382,7 +2390,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-06b').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-06c').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -2544,6 +2552,117 @@ function motionUi() {
   else if (s.torqueOn) $('armedText').textContent = `Not moving, torque still on (holding)${s.reason ? ' · ' + s.reason : ''} · Release (torque off) makes it limp`;
   const t = document.title.replace(/^(ARMED|TORQUE ON) · /, ''); document.title = s.armed || s.arming ? `ARMED · ${t}` : s.torqueOn ? `TORQUE ON · ${t}` : t;
 }
+/* ---------- Ask the arm: a local model picks a skill and a target (point-and-pick, no training) ----------
+   The model sees the scene graph (objects with 3D positions) and the fixed list of skills; it answers
+   { steps: [{ skill, target }], say } and never gives angles. arm.js plans each step's poses (IK) when it starts and runs
+   them as the 'skill' mode with every stop on; not armed, Do it plays the poses on the drawn arm (source: manual). */
+const SK = { plan: null, run: null, sim: null };
+const skSay = (s, err) => { $('skStatus').textContent = s; $('skStatus').classList.toggle('err', !!err); };
+function skScene() {
+  const g = world.mod && world.mod.sceneGraph(); if (!g) return null;
+  const a = arm.mod && arm.mod.graph ? arm.mod.graph([]) : null, r2 = v => v && v.map(x => Math.round(x * 100) / 100);
+  return { frame: 'metres; z up; positions are object centres', arm: a ? { base: r2([a.base.x, a.base.y]), gripper: r2(a.gripper_position), holding: !!a.holding, reach_m: 0.38 } : null,
+    objects: g.objects.map(o => ({ id: o.id, class: o.class, position: r2(o.position), size: r2(o.size), state: o.state,
+      ...(a ? { from_arm_m: Math.round(Math.hypot(o.position[0] - a.base.x, o.position[1] - a.base.y) * 100) / 100 } : {}) })),
+    people: g.people.map(p => ({ id: p.id, position: r2(p.position) })) };
+}
+function skObject(id) { const g = world.mod && world.mod.sceneGraph(); return g && g.objects.find(o => o.id === id) || null; }
+function skFill() {
+  if (!arm.mod || !arm.mod.SKILLS) return;
+  if (!$('skSkill').options.length) for (const k of Object.keys(arm.mod.SKILLS)) $('skSkill').add(new Option(k.replace('_', ' '), k));
+  const g = world.mod && world.mod.sceneGraph(), keep = $('skTarget').value;
+  $('skTarget').length = 1; if (g) for (const o of g.objects) $('skTarget').add(new Option(`${o.id} (${o.class})`, o.id));
+  $('skTarget').value = [...$('skTarget').options].some(o => o.value === keep) ? keep : '';
+}
+function skFrame() {
+  if (!video.videoWidth) return null;
+  const c = document.createElement('canvas'), w = 512; c.width = w; c.height = Math.round(w * video.videoHeight / video.videoWidth);
+  c.getContext('2d').drawImage(video, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.8);
+}
+async function skAskModel(text) {
+  const scene = skScene(); if (!scene) throw new Error('no 3D scene yet: start the webcam with the 3D world on');
+  const skills = { ...arm.mod.SKILLS, none: 'the request cannot be done with these skills and objects' };
+  const sys = `You control a small robot arm by choosing skills from a fixed list and targets from the scene. You never give angles or coordinates: code plans every motion and safety stops check every step. Skills: ${JSON.stringify(skills)}. Answer with 1 to 3 steps in order (for example pick_up, then put_down). target is an object id exactly as in the scene, or null for go_home, stop, open_gripper, none, or put_down onto the table. If nothing in the scene fits, or the object is farther from the arm than reach_m, answer one step with skill none and say why. "say" is one short sentence to the user. Use as few steps as possible: pick_up and put_down already move above their target first, so never add look_at before them. Object classes come from a detector with fixed names (a mug is a cup, a stuffed animal is a teddy bear): match the request by meaning.`;
+  const schema = { type: 'object', properties: { steps: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', properties: { skill: { type: 'string', enum: Object.keys(skills) }, target: { type: ['string', 'null'] } }, required: ['skill', 'target'] } }, say: { type: 'string' } }, required: ['steps', 'say'] };
+  const user = [{ type: 'text', text: `Scene: ${JSON.stringify(scene)}\nRequest: ${text}` }];
+  if ($('skImg').checked) { const url = skFrame(); if (url) user.push({ type: 'image_url', image_url: { url } }); }
+  const body = { messages: [{ role: 'system', content: sys }, { role: 'user', content: user }], temperature: 0, max_tokens: 1500,
+    chat_template_kwargs: { reasoning_effort: 0.3 }, response_format: { type: 'json_schema', json_schema: { name: 'skills', schema } } };
+  const t0 = performance.now();
+  const r = await fetch($('skUrl').value.trim(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(90000) });
+  if (!r.ok) throw new Error(`the model server answered ${r.status}: ${(await r.text()).slice(0, 160)}`);
+  const j = await r.json(), c = j.choices && j.choices[0] && j.choices[0].message;
+  let ans; try { ans = JSON.parse(c.content); } catch (_) { throw new Error(`the model's answer is not JSON (${j.choices && j.choices[0] && j.choices[0].finish_reason}): ${String(c && c.content).slice(0, 120)}`); }
+  return { ans, ms: Math.round(performance.now() - t0) };
+}
+// a plan: steps with their targets found in the scene; the first step is planned now (IK), so "out of reach" shows at once
+function skPrepare(ans, how) {
+  const steps = (ans.steps || []).slice(0, 3);
+  if (!steps.length || steps[0].skill === 'none') { SK.plan = null; $('skGo').disabled = true; skSay(`${how}: nothing to do. ${ans.say || ''}`); return; }
+  for (const s of steps) if (s.target && !skObject(s.target)) throw new Error(`${how}: "${s.target}" is not in the scene now`);
+  const first = arm.mod.planSkill(steps[0].skill, steps[0].target ? skObject(steps[0].target) : null);
+  SK.plan = { steps, say: ans.say || '' }; $('skGo').disabled = false;
+  skSay(`${how}: ${steps.map(s => `${s.skill.replace('_', ' ')}${s.target ? ' ' + s.target : ''}`).join(', then ')}. ${ans.say || ''} First step: ${first.steps.map(s => s.label).join(' → ') || 'hold'}${first.tilt != null ? ` (jaws ${first.tilt.toFixed(0)}° from straight down)` : ''}. Do it?`);
+}
+$('skAskBtn').addEventListener('click', async () => {
+  const text = $('skAsk').value.trim(); if (!text) { skSay('Type what the arm should do, e.g. "pick up the teddy bear".', true); return; }
+  if (!arm.mod) { skSay('Turn the arm on first (Show the arm).', true); return; }
+  skSay('Asking the model…'); $('skAskBtn').disabled = true;
+  try { const { ans, ms } = await skAskModel(text); skPrepare(ans, `Model (${(ms / 1000).toFixed(1)} s)`); }
+  catch (e) { SK.plan = null; $('skGo').disabled = true; skSay(/Failed to fetch|NetworkError|TimeoutError|aborted/.test(e.message + e.name) ? `No answer from the model server at ${$('skUrl').value} (is llama-server running there? ${e.message})` : e.message, true); }
+  finally { $('skAskBtn').disabled = false; }
+});
+$('skPick').addEventListener('click', () => {
+  if (!arm.mod) { skSay('Turn the arm on first (Show the arm).', true); return; }
+  try { skPrepare({ steps: [{ skill: $('skSkill').value, target: $('skTarget').value || null }], say: '' }, 'Chosen'); } catch (e) { SK.plan = null; $('skGo').disabled = true; skSay(e.message, true); }
+});
+for (const id of ['skSkill', 'skTarget']) $(id).addEventListener('focus', skFill);
+const skFillT = setInterval(() => { if (arm.mod && arm.mod.SKILLS) { skFill(); clearInterval(skFillT); } }, 1000);   // the skill list once the arm is loaded; targets on each focus
+function skStopAll(why) { if (SK.run) { clearInterval(SK.run.timer); SK.run = null; } if (SK.sim) { SK.sim.stop = true; SK.sim = null; } $('skAskBtn').disabled = $('skPick').disabled = false; if (why) skSay(why); }
+$('skStop').addEventListener('click', () => { const armed = arm.mod && arm.mod.motionState().armed; skStopAll('Stopped.'); if (armed) { arm.mod.hold('stop (Ask the arm)'); motionUi(); } });
+$('skGo').addEventListener('click', () => {
+  if (!SK.plan) return; skStopAll();
+  const steps = SK.plan.steps.slice(), armed = arm.mod.motionState().armed;
+  if (armed) {
+    // one step at a time: each is planned from where the arm is when it starts; a hold ends the run
+    SK.run = { steps, names: steps.map(s => s.skill.replace('_', ' ')), i: -1, timer: null, id: 0 }; $('skAskBtn').disabled = $('skPick').disabled = true;
+    const next = () => {
+      const r = SK.run; if (!r) return; r.i++;
+      if (r.i >= r.steps.length) { skStopAll(`Done: ${r.names.join(', ')}.`); return; }
+      const s = r.steps[r.i], getT = s.target ? () => skObject(s.target) : null;
+      try { arm.mod.startSkill(arm.mod.planSkill(s.skill, getT ? getT() : null), getT); r.id = arm.mod.motionState().skillId; }
+      catch (e) { skStopAll(); skSay(`Step ${r.i + 1} (${s.skill}): ${e.message}`, true); return; }
+      if (s.skill === 'stop') { skStopAll('Stopped (asked).'); return; }
+      motionUi();
+    };
+    next();
+    if (SK.run) SK.run.timer = setInterval(() => {
+      const r = SK.run; if (!r) return; const m = arm.mod.motionState();
+      if (!m.armed) { skStopAll(); skSay('The arm is no longer armed: the plan stopped.', true); return; }
+      if (m.mode === 'skill' && m.skillId === r.id) { skSay(`Running step ${r.i + 1} of ${r.steps.length}: ${m.skill ? `${m.skill.name.replace('_', ' ')} · ${m.skill.label}` : ''}`); return; }
+      if (m.skillDone === r.id && !m.mode) { next(); return; }        // that step finished
+      skStopAll(); skSay(m.reason ? `Held: ${m.reason}` : 'Another control took over: the plan stopped.', !!m.reason);
+    }, 200);
+    return;
+  }
+  // not armed: play the plan on the drawn arm only
+  const src = arm.mod.stats().src;
+  if (src !== 'sim' && src !== 'manual') { skSay(`Not armed. The drawn arm follows ${src === 'usb' ? 'the real arm (USB)' : 'a live feed'}: Do it moves the real arm only once armed (Allow motion, then Arm); to see the plan on the drawn arm only, set Joint angles to Simulated.`, true); return; }
+  const sim = SK.sim = { stop: false }, speed = 40;   // °/s on the drawn arm
+  const playTo = pose => new Promise(res => {
+    const from = { ...arm.mod.graph([]).angles_deg }, to = Object.fromEntries(Object.entries(pose).map(([j, v]) => [j, v * 180 / Math.PI]));
+    const T = Math.max(0.3, Math.max(...Object.keys(to).map(j => Math.abs(to[j] - from[j]))) / speed) * 1000, t0 = performance.now();
+    const f = () => { if (sim.stop) return res(false); const k = Math.min(1, (performance.now() - t0) / T); arm.mod.setManual(Object.fromEntries(Object.keys(to).map(j => [j, from[j] + k * (to[j] - from[j])]))); if (k < 1) requestAnimationFrame(f); else setTimeout(() => res(true), 150); };
+    f();
+  });
+  (async () => {
+    for (const [i, s] of steps.entries()) {
+      let plan; try { plan = arm.mod.planSkill(s.skill, s.target ? skObject(s.target) : null); } catch (e) { skSay(`Step ${i + 1} (${s.skill}): ${e.message}`, true); SK.sim = null; return; }
+      for (const st of plan.steps) { skSay(`Drawn arm only (not armed): step ${i + 1} of ${steps.length}, ${s.skill.replace('_', ' ')} · ${st.label}`); if (!await playTo(st.pose)) return; }
+    }
+    SK.sim = null; skSay(`Played on the drawn arm: ${steps.map(s => s.skill.replace('_', ' ')).join(', ')}. Arm the real arm to do it for real.`);
+  })();
+});
 /* The control bar mirrors the cards' controls (World view card): it drives the same functions. */
 let barMsgUntil = 0;
 const barMsgHold = () => Date.now() < barMsgUntil;
@@ -2593,11 +2712,12 @@ $('cbStop').addEventListener('click', () => stopNow('STOP pressed (control bar)'
 $('armedStop').addEventListener('click', () => stopNow('STOP pressed (bar)'));
 $('mRelease').addEventListener('click', e => releaseClick(e, $('mRelease')));
 $('cbRelease').addEventListener('click', e => releaseClick(e, $('cbRelease')));
-function runMode(mode) { try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); barSay(e.message || String(e), true); } motionUi(); }
+function runMode(mode) { if (SK.run || SK.sim) skStopAll('Another control took over: the plan stopped.'); try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); barSay(e.message || String(e), true); } motionUi(); }
 for (const [id, mode] of [['cbLook', 'look'], ['cbExplore', 'explore'], ['cbFollow', 'follow'], ['cbSweep', 'sweep'], ['mSweep', 'sweep']]) $(id).addEventListener('click', () => runMode(mode));
 $('cbJogs').addEventListener('click', e => {
   const b = e.target.closest('button[data-j]'); if (!b || !arm.mod) return;
   const step = +(document.querySelector('input[name=cbStep]:checked') || {}).value || 5;
+  if (SK.run || SK.sim) skStopAll('Another control took over: the plan stopped.');
   try { arm.mod.jog(b.dataset.j, +b.dataset.s * step); } catch (err) { barSay(err.message || String(err), true); calSay(err.message || String(err), true); }
   motionUi();
 });

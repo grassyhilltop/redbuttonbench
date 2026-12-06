@@ -499,6 +499,219 @@ export function lowestPoint(pose) {
   const tip = A.fk.links.gripper_frame_link; if (tip) { tip.getWorldPosition(v); z = Math.min(z, v.z); }
   return z - A.fkBase;
 }
+/* ---------- skills: reaching a point (numeric IK) and the poses of each skill ----------
+   A model (or a click) names a skill and a target from the scene graph; it never gives angles. This code turns that into
+   poses: inverse kinematics on the private URDF copy (damped least squares over pan, lift, elbow and wrist flex; the
+   tool point is gripper_frame_link, between the jaw tips), placed where the 3D view puts the arm, preferring the jaws
+   pointing straight down. The motion then goes through the poses at the top speed with every stop on as for any mode. */
+const IK_J = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex'];
+const GRIP_OPEN = 0.75, HOVER_M = 0.10, LOOK_M = 0.15, LIFT_M = 0.10, SKILL_STEP_MS = 15000;
+export const SKILLS = {
+  pick_up: 'grasp the target and lift it 10 cm',
+  look_at: 'hover 15 cm above the target, the wrist camera looking down at it',
+  follow: 'keep hovering 15 cm above the target as it moves',
+  put_down: 'lower what the gripper holds onto the target (or onto the table below the gripper) and open',
+  open_gripper: 'open the gripper where it is', go_home: 'back to the pose the arm was armed in', stop: 'hold where it is',
+};
+function toolAt(pose, M) {
+  for (const j of JOINTS) { const [lo, hi] = A.limits[j]; A.fk.setJointValue(j, Math.min(hi, Math.max(lo, pose[j]))); }
+  A.fk.updateMatrixWorld(true);
+  const p = new THREE.Vector3(), q = new THREE.Vector3();
+  A.fk.links.gripper_frame_link.getWorldPosition(p).applyMatrix4(M); A.fk.links.gripper_link.getWorldPosition(q).applyMatrix4(M);
+  const P = [p.x, -p.z, p.y], d = [p.x - q.x, q.z - p.z, p.y - q.y], n = Math.hypot(...d) || 1;
+  return { p: P, dir: d.map(x => x / n) };
+}
+/* Where the tool point is (world) for a pose (default: the one drawn). */
+export function toolPoint(pose) { if (!A.ready || !A.fk) return null; place(); A.root.updateMatrixWorld(true); return toolAt(pose || A.rad, A.robot.matrixWorld.clone()).p; }
+function ikLimits(j) { return A.pcal ? softLimits(j) : A.limits[j]; }
+function solve4(a, b) {                                // a 4x4 (rows), b 4: Gaussian elimination with pivoting
+  const n = 4, m = a.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
+    [m[c], m[p]] = [m[p], m[c]]; if (Math.abs(m[c][c]) < 1e-12) return null;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = m[r][c] / m[c][c]; for (let k = c; k <= n; k++) m[r][k] -= f * m[c][k]; }
+  }
+  return m.map((r, i) => r[n] / r[i]);
+}
+/* The pose that puts the tool point at `target` (world, metres), from `from` (default: the commanded or shown pose).
+   down: weight of "jaws straight down" (0 = position only). Returns { pose, err (m), tilt (deg from straight down) }. */
+export function solveIK(target, { from, down = 1 } = {}) {
+  if (!A.ready || !A.fk) return null;
+  place(); A.root.updateMatrixWorld(true);
+  const M = A.robot.matrixWorld.clone(), base = from || (A.motion.armed && A.motion.cmd ? { ...A.motion.cmd } : { ...A.rad });
+  const W = 0.08 * down, mk = desk => q => {          // position, jaws down, and (desk) no part under the desk margin
+    const t = toolAt(q, M), r = [t.p[0] - target[0], t.p[1] - target[1], t.p[2] - target[2], W * (t.dir[2] + 1)];
+    if (desk) r.push(3 * Math.max(0, DESK_MARGIN + 0.008 - lowestPoint(q)));
+    return r;
+  };
+  const clampQ = q => { for (const j of IK_J) { const [lo, hi] = ikLimits(j); q[j] = Math.min(hi, Math.max(lo, q[j])); } return q; };
+  const cost = r => r.reduce((s, v) => s + v * v, 0);
+  const descend = (q0, res) => {                       // damped least squares from q0
+    const q = { ...q0 }; let r = res(q), c = cost(r), lam = 1e-3;
+    for (let it = 0; it < 120 && c > 4e-6; it++) {
+      const J = IK_J.map(j => { const r2 = res({ ...q, [j]: q[j] + 1e-4 }); return r2.map((v, i) => (v - r[i]) / 1e-4); });   // J[k][i]: d r_i / d q_k
+      const JtJ = IK_J.map((_, a) => IK_J.map((__, b) => J[a].reduce((s, v, i) => s + v * J[b][i], 0) + (a === b ? lam : 0)));
+      const Jtr = IK_J.map((_, a) => -J[a].reduce((s, v, i) => s + v * r[i], 0));
+      const dq = solve4(JtJ, Jtr); if (!dq) break;
+      const q2 = { ...q }; IK_J.forEach((j, k) => { q2[j] = q[j] + Math.max(-0.3, Math.min(0.3, dq[k])); }); clampQ(q2);
+      const r2 = res(q2), c2 = cost(r2);
+      if (c2 < c) { Object.assign(q, q2); r = r2; c = c2; lam = Math.max(1e-6, lam / 3); } else { lam *= 10; if (lam > 1e3) break; }
+    }
+    return q;
+  };
+  const seeds = [clampQ({ ...base })];
+  for (const pan of [base.shoulder_pan, 0, -0.7, 0.7]) for (const [l, e, w] of [[0, 0, 0], [-0.6, 0.6, 0.9], [0.4, -0.3, 0.9], [-0.3, 0.9, 1.2]]) seeds.push(clampQ({ ...base, shoulder_pan: pan, shoulder_lift: l, elbow_flex: e, wrist_flex: w }));
+  let best = null; const score = o => o.err + 0.0005 * o.tilt + (o.low < DESK_MARGIN ? 1 : 0);
+  for (const seed of seeds) {
+    let q = descend(seed, mk(false));                 // first freely, then (if it goes under the desk margin) with the desk
+    if (lowestPoint(q) < DESK_MARGIN + 0.005) q = descend(q, mk(true));
+    const t = toolAt(q, M), err = Math.hypot(t.p[0] - target[0], t.p[1] - target[1], t.p[2] - target[2]);
+    const out = { pose: q, err, tilt: Math.acos(Math.max(-1, Math.min(1, -t.dir[2]))) * 180 / Math.PI, tool: t.p, low: lowestPoint(q) };
+    if (!best || score(out) < score(best)) best = out;
+    if (best.err < 0.004 && best.tilt < 8 && best.low >= DESK_MARGIN) break;
+  }
+  return best;
+}
+/* One pose that reaches `p` (raised as needed so no part of the arm goes under the desk margin), or an error. */
+function reachPose(p, from, what) {
+  let q = null, z = p[2];
+  for (let k = 0; k < 6; k++) {
+    q = solveIK([p[0], p[1], z], { from });
+    if (!q) throw new Error('the arm is not drawn yet');
+    const low = lowestPoint(q.pose);
+    if (low >= DESK_MARGIN + 0.005) break;
+    z += DESK_MARGIN + 0.008 - low;
+  }
+  const miss = Math.hypot(q.tool[0] - p[0], q.tool[1] - p[1]), raised = q.tool[2] - p[2];   // measured on the solved pose
+  if (miss > 0.02 || raised < -0.02 || q.err > 0.02 + Math.max(0, z - p[2])) throw new Error(`${what} is out of reach (the nearest the gripper gets is ${(Math.max(miss, Math.abs(Math.min(0, raised)), q.err - Math.max(0, z - p[2])) * 100).toFixed(0)} cm away)`);
+  if (lowestPoint(q.pose) < DESK_MARGIN) throw new Error(`${what} would take the gripper under the desk margin`);
+  return { ...q, raised: Math.max(0, raised) };
+}
+/* A skill and its target ({ id, position: [x, y, z] centre, size: [sx, sy, sz] }) as a list of steps
+   { label, pose, grip: 'open' | 'close' | 'keep', expect?: target top (the 8x8 stop expects it there) }. */
+export function planSkill(skill, target) {
+  const m = A.motion; if (!A.ready) throw new Error('the arm is not drawn yet');
+  if (!SKILLS[skill]) throw new Error(`no skill "${skill}"`);
+  const from = m.armed && m.cmd ? { ...m.cmd } : { ...A.rad }, [glo, ghi] = ikLimits('gripper'), open = glo + GRIP_OPEN * (ghi - glo);
+  const needT = ['pick_up', 'look_at', 'follow'].includes(skill);
+  if (needT && !(target && target.position)) throw new Error(`${skill} needs a target with a position`);
+  if (['pick_up', 'put_down', 'open_gripper'].includes(skill) && m.armed && !gripperFree()) throw new Error(`${skill} moves the gripper, which is fixed while the 8x8 stop is on until Learn gripper sweep has run: run the sweep first, or switch the 8x8 stop off`);
+  const deskZ = baseNow().b[3] || 0, name = target ? target.id || 'the target' : 'the table';
+  place(); A.root.updateMatrixWorld(true);
+  const Minv = A.robot.matrixWorld.clone().invert(), local = p => { const v = A.host.W3(p).applyMatrix4(Minv); return [v.x, v.y, v.z]; };   // the 8x8 expectation, in the arm's own frame
+  const top = target && target.position ? [target.position[0], target.position[1], target.position[2] + ((target.size && target.size[2]) || 0.06) / 2] : null;
+  const steps = [];
+  if (skill === 'stop') return { skill, steps };
+  if (skill === 'go_home') { if (!m.home) throw new Error('arm first'); return { skill, steps: [{ label: 'home', pose: { ...m.home, gripper: from.gripper }, grip: 'keep' }] }; }   // the gripper stays as it is (a held object stays held)
+  if (skill === 'open_gripper') return { skill, steps: [{ label: 'open', pose: { ...from, gripper: open }, grip: 'open' }] };
+  if (skill === 'look_at' || skill === 'follow') {
+    const a = reachPose([top[0], top[1], top[2] + LOOK_M], from, `15 cm above ${name}`);
+    return { skill, steps: [{ label: `above ${name}`, pose: { ...from, ...a.pose }, grip: 'keep', track: skill === 'follow' }], tilt: a.tilt };
+  }
+  if (skill === 'pick_up') {
+    if (A.holding && m.armed) throw new Error('the gripper already holds something: put it down (or open the gripper) first');
+    const h = (target.size && target.size[2]) || 0.06, gz = Math.max(deskZ + 0.01, top[2] - Math.min(0.035, h / 2));
+    const a = reachPose([top[0], top[1], top[2] + HOVER_M], from, `10 cm above ${name}`);
+    const g = reachPose([top[0], top[1], gz], a.pose, name);
+    if (g.raised > Math.min(0.03, h / 2)) throw new Error(`${name} is too low to grasp: the jaws would stop ${(g.raised * 100).toFixed(0)} cm above where they should close (the desk margin)`);
+    const mid = reachPose([top[0], top[1], (gz + top[2] + HOVER_M) / 2], a.pose, `half way down to ${name}`);
+    const l = reachPose([top[0], top[1], gz + LIFT_M], g.pose, `10 cm above where it grasps`);
+    const ex = local(top), atU = local(target.position);
+    steps.push({ label: 'open', pose: { ...from, gripper: open }, grip: 'open' },
+      { label: `above ${name}`, pose: { ...from, ...a.pose, gripper: open }, grip: 'open' },
+      { label: `down to ${name}`, pose: { ...from, ...mid.pose, gripper: open }, grip: 'open', expect: ex, atU, via: true },
+      { label: `down to ${name}`, pose: { ...from, ...g.pose, gripper: open }, grip: 'open', expect: ex },
+      { label: 'close', pose: { ...from, ...g.pose, gripper: glo }, grip: 'close', expect: ex },
+      { label: 'lift', pose: { ...from, ...mid.pose, gripper: glo }, grip: 'keep', expect: ex, via: true },
+      { label: 'lift', pose: { ...from, ...l.pose, gripper: glo }, grip: 'keep', expect: ex });
+    return { skill, steps, tilt: g.tilt };
+  }
+  if (skill === 'put_down') {
+    const here = toolAt(from, (place(), A.root.updateMatrixWorld(true), A.robot.matrixWorld.clone())).p;
+    const at = top ? [top[0], top[1], top[2] + 0.05] : [here[0], here[1], deskZ + 0.07];
+    const a = reachPose([at[0], at[1], at[2] + HOVER_M], from, `above ${name}`), d = reachPose(at, a.pose, name);
+    const ex = local(top || [at[0], at[1], deskZ]), atU = target && target.position ? local(target.position) : null;
+    steps.push({ label: `above ${name}`, pose: { ...from, ...a.pose }, grip: 'keep' }, { label: `down to ${name}`, pose: { ...from, ...d.pose }, grip: 'keep', expect: ex, atU },
+      { label: 'open', pose: { ...from, ...d.pose, gripper: open }, grip: 'open', expect: ex }, { label: 'up', pose: { ...from, ...a.pose, gripper: open }, grip: 'keep', expect: ex });
+    return { skill, steps };
+  }
+  return { skill, steps };
+}
+/* Run a plan (planSkill's) as the 'skill' mode: the same start checks as any mode. getTarget (optional) gives the
+   target's current position for follow. */
+export function startSkill(plan, getTarget) {
+  if (!plan || !plan.steps) throw new Error('no plan');
+  if (plan.skill === 'stop') { hold('stop (asked)'); return; }
+  let sf = checkStart('skill'); const m = A.motion;
+  if (m.mode === 'sweep') { hold('gripper sweep cut short by a skill'); sf = checkStart('skill'); }
+  m.need = { hands: !!sf.handLive, people: !!sf.peopleLive };
+  m.mode = 'skill'; m.reason = ''; m.skillId = (m.skillId || 0) + 1;
+  m.script = { i: 0, t0: now(), ts: now(), start: { ...m.cmd }, name: plan.skill, steps: plan.steps.map(s => ({ ...s, pose: { ...s.pose } })), getTarget, expect: null };
+  mlog(`start: ${plan.skill} (${plan.steps.map(s => s.label).join(' → ')}; ${stopsSay(m.need)})`);
+}
+/* What the 8x8 sensor may see without holding: the target a skill step reaches for (script.expect), what the jaws hold
+   (A.heldNear, from the grasp until it is let go) and, for the rest of that skill, what they just let go. The 8x8 stop then holds only for what is nearer than the nearest of
+   these, and does not count the gripper hidden behind them (blind). */
+function expectedNear() {
+  const m = A.motion, xs = [];
+  if (m.mode === 'skill' && m.script && m.script.expect != null) xs.push(m.script.expect);
+  if (m.mode === 'skill' && m.script && m.script.releasedNear != null) xs.push(m.script.releasedNear);   // just let go: it is still under the jaws
+  if (A.holding && A.heldNear != null) xs.push(A.heldNear);
+  return xs.length ? Math.min(...xs) : null;
+}
+function toLocal(p) { place(); A.root.updateMatrixWorld(true); const v = A.host.W3(p).applyMatrix4(A.robot.matrixWorld.clone().invert()); return [v.x, v.y, v.z]; }
+// where the 8x8 sensor is (beside the wrist camera) to the target's top: the 8x8 stop holds only for what is nearer
+function expectNear(topU, present) {                 // both in the arm's own frame (URDF), from the measured pose
+  const cam = A.fk && A.fk.links.wrist_camera_link; if (!cam) return null;
+  for (const j of JOINTS) { const [lo, hi] = A.limits[j]; A.fk.setJointValue(j, Math.min(hi, Math.max(lo, present[j]))); }
+  A.fk.updateMatrixWorld(true); const v = new THREE.Vector3(); cam.getWorldPosition(v);
+  return Math.hypot(v.x - topU[0], v.y - topU[1], v.z - topU[2]);
+}
+function skillStep(present, sf) {
+  const m = A.motion, s = m.script, deg = Math.PI / 180, st = s.steps[s.i];
+  if (!st) { mlog(`${s.name} done${A.holding ? ' (holding something)' : ''}`); m.skillDone = m.skillId; m.mode = null; m.script = null; m.reason = ''; return; }
+  if (s.entered !== s.i) {                                           // a step that reaches for the target: is it still where it was planned?
+    s.entered = s.i;
+    if (st.atU && s.getTarget) {
+      const t = s.getTarget();
+      if (!t || !t.position) { hold(`${s.name}: the target is no longer in the scene: ask again`); return; }
+      const u = toLocal(t.position), d = Math.hypot(u[0] - st.atU[0], u[1] - st.atU[1], u[2] - st.atU[2]);
+      if (d > 0.04) { hold(`${s.name}: the target moved ${(d * 100).toFixed(0)} cm since it was planned: ask again`); return; }
+    }
+  }
+  if (st.track && s.getTarget && now() - (s.tr || 0) > 500) {        // follow: aim again when the target moved 2 cm
+    s.tr = now(); const t = s.getTarget();
+    if (t && t.position && (!s.last || Math.hypot(t.position[0] - s.last[0], t.position[1] - s.last[1], t.position[2] - s.last[2]) > 0.02)) {
+      s.last = t.position.slice();
+      try { const p = planSkill('look_at', t); st.pose = p.steps[0].pose; } catch (e) { hold(`follow: ${e.message}`); return; }
+    }
+  }
+  if (st.grip === 'keep' && (s.held != null || (A.holding && A.heldGrip != null))) st.pose.gripper = s.held != null ? s.held : A.heldGrip;
+  m.target = { ...st.pose };
+  if (st.grip === 'close') m.target.gripper = Math.max(st.pose.gripper, present.gripper - 12 * deg);   // never more than 12° past the jaws (the 30° lag hold)
+  s.expect = st.expect ? expectNear(st.expect, present) : null;
+  const cmdThere = !JOINTS.some(j => Math.abs(m.cmd[j] - m.target[j]) > 1e-6);
+  if (!cmdThere) s.t0 = now();                                       // the clock starts once the command is there
+  if (st.track && IK_J.every(j => Math.abs(present[j] - st.pose[j]) < 3 * deg)) s.ts = now();   // follow: at its aim, so the clock restarts
+  if (now() - s.ts > SKILL_STEP_MS) { hold(`${s.name}: "${st.label}" not reached in ${SKILL_STEP_MS / 1000} s`); return; }
+  if (st.track) return;                                              // follow goes on until stopped
+  let done = st.via ? cmdThere : IK_J.every(j => Math.abs(present[j] - st.pose[j]) < 3 * deg) || now() - s.t0 > 1000;   // a waypoint: on as soon as the command is there
+  if (st.grip === 'close') {                                         // closing: done when shut, or held by something (stalled 0.6 s)
+    if (!s.mv || Math.abs(present.gripper - s.mv.g) > 0.5 * deg) s.mv = { g: present.gripper, t: now() };
+    const shut = Math.abs(present.gripper - st.pose.gripper) < 3 * deg, stalled = !shut && now() - s.mv.t > 600 && m.cmd.gripper < present.gripper - 4 * deg;
+    if (stalled) {
+      s.held = Math.max(st.pose.gripper, present.gripper - 8 * deg); st.pose.gripper = s.held;
+      const e = st.expect ? expectNear(st.expect, present) : null, seen = sf && sf.tofNear != null ? sf.tofNear : Infinity;   // what the 8x8 sees of it from now on
+      A.holding = true; A.heldGrip = s.held; A.heldNear = Math.min(e != null ? e : Infinity, seen); if (!isFinite(A.heldNear)) A.heldNear = 0.08;
+      mlog(`${s.name}: the jaws stopped on something at ${(present.gripper / deg).toFixed(0)}°: holding it`);
+    } else if (shut) { s.held = null; A.holding = false; A.heldNear = null; A.heldGrip = null; mlog(`${s.name}: the jaws closed on nothing (missed?)`); }
+    done = stalled || shut;
+  } else if (st.grip === 'open') {
+    done = done && Math.abs(present.gripper - st.pose.gripper) < 4 * deg;
+    if (done && A.holding) { s.releasedNear = A.heldNear; A.holding = false; A.heldNear = null; A.heldGrip = null; s.held = null; }   // let go
+  }
+  if (done) { s.i++; s.ts = now(); s.t0 = now(); s.mv = null; }
+}
 function servoError(e) {                               // STS status byte
   const n = [[1, 'low or high voltage'], [2, 'an angle sensor fault'], [4, 'overheating'], [8, 'overcurrent'], [32, 'overload']].filter(([b]) => e & b).map(([, t]) => t);
   return n.length ? n.join(', ') : `error 0x${e.toString(16)}`;
@@ -570,7 +783,7 @@ export function armMotion() {
       throw new Error(`${e.message}${!fault && prevTq.some(Boolean) ? ' (servos that had torque on before keep holding)' : ''}${unconf.length ? `; torque off NOT confirmed by servo(s) ${unconf.join(', ')}: switch the arm's power off` : ''}`);
     }
     m.arming = false; m.armed = true; m.torqueOn = true; A.caps = []; A.servoErr.fill(0); m.armedAt = now(); m.reason = ''; m.mode = null; m.script = null; m.lastT = 0; m.missed = 0; m.need = null;
-    m.cmd = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])])); m.armGrip = m.cmd.gripper; m.gripMovedAt = null;   // where the 8x8 learns the gripper
+    m.cmd = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])])); m.armGrip = m.cmd.gripper; m.gripMovedAt = null; m.home = { ...m.cmd }; A.holding = false; A.heldNear = null; A.heldGrip = null;   // where the 8x8 learns the gripper
     m.target = { ...m.cmd };
     // the 8x8 learns the gripper now (only now); a mode starts only with this learning still in use
     const learned = A.host.tofBaseline ? A.host.tofBaseline() : -1, g0 = safetyNow();
@@ -635,12 +848,14 @@ function checkStart(mode) {
     // to the sensor now is an obstacle, not part of the gripper.
     if (!m.tofLearnId || sf.tofLearnId !== m.tofLearnId) throw new Error('the 8x8 sensor has not learned the gripper since the arm was armed (it was not reporting then, or it was reconnected since): Release, and arm again with the sensor reporting');
     if (!sf.tofGrip) throw new Error('when the arm was armed the 8x8 sensor did not see the gripper (on the wrist it always should): it may be covered, or not looking along the jaws. Fix that, Release, and arm again, or switch the 8x8 stop off for this test');
-    if (sf.tofBlind) throw new Error('the 8x8 sensor no longer sees the gripper where it was at arming (covered, fogged or knocked?): clear it, then start; or switch the 8x8 stop off for this test');
+    const holdingNow = mode === 'skill' && A.holding && A.heldNear != null;   // what the jaws hold covers part of the view
+    if (sf.tofBlind && !holdingNow) throw new Error('the 8x8 sensor no longer sees the gripper where it was at arming (covered, fogged or knocked?): clear it, then start; or switch the 8x8 stop off for this test');
     if (goneNow(sf)) throw new Error(`${GONE_SAY(sf)}: Release, and arm again with hands away from the gripper; or switch the 8x8 stop off for this test`);
     if (sf.tofParts > 1) throw new Error('when the arm was armed the 8x8 sensor saw something near it besides the gripper through the 3 s (a hand held there?): clear it, Release, and arm again; or switch the 8x8 stop off for this test');
     if (sf.tofWatched != null && sf.tofWatched < TOF_MIN_WATCHED && sf.tofRefl === false) throw new Error(`the 8x8 sensor reports no reflectance (the stock firmware), so the gripper's glare reads as objects and its stop could watch only ${sf.tofWatched} zones (it needs ${TOF_MIN_WATCHED}): flash the airqual firmware, or switch the 8x8 stop off for this test`);
     if (sf.tofWatched != null && sf.tofWatched < TOF_MIN_WATCHED) throw new Error(`when the arm was armed the 8x8 sensor had a clear view (nothing within 20 cm for 3 s) in only ${sf.tofWatched} zones, and its stop watches only those: it needs ${TOF_MIN_WATCHED}. Clear what is near the gripper, Release, and arm again, or switch the 8x8 stop off for this test`);
-    if (sf.tofNear != null && sf.tofNear < START_CLEAR_M) throw new Error(`something is ${sf.tofNear.toFixed(2)} m from the 8x8 sensor (it must be ${START_CLEAR_M * 100} cm or more to start): clear it, then start`);
+    const clear = holdingNow ? Math.min(START_CLEAR_M, A.heldNear - 0.02) : START_CLEAR_M;
+    if (sf.tofNear != null && sf.tofNear < clear) throw new Error(`something is ${sf.tofNear.toFixed(2)} m from the 8x8 sensor (it must be ${(clear * 100).toFixed(0)} cm or more to start${holdingNow ? ', nearer than what the jaws hold' : ''}): clear it, then start`);
   }
   const why = holdReason(sf); if (why) throw new Error(`not started: ${why}`);
   return sf;
@@ -676,10 +891,12 @@ function endSweep() {                                 // a sweep that does not g
 /* For tests: override what the host reports to motion (null to restore). */
 let testSafety = null;
 export function testSetSafety(v) { testSafety = v; }
+export function testSwept() { A.motion.sweptId = A.motion.tofLearnId; }   // tests: as if the gripper sweep had run
 export function motionState() {
   const m = A.motion;
   return { allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, reason: m.reason, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
-    stops: { ...stopOn }, gripperFree: gripperFree(), pose: m.cmd ? { ...m.cmd } : null };
+    stops: { ...stopOn }, gripperFree: gripperFree(), pose: m.cmd ? { ...m.cmd } : null,
+    skill: m.mode === 'skill' && m.script ? { name: m.script.name, step: m.script.i, of: m.script.steps.length, label: (m.script.steps[m.script.i] || {}).label || 'done', expect: m.script.expect } : null, skillId: m.skillId || 0, skillDone: m.skillDone || 0, holding: !!A.holding };
 }
 // the gripper may move in a mode when the 8x8 stop is off, or once a sweep has taught it the jaws' path (this arming)
 function gripperFree() { const m = A.motion; return !stopOn.tof || (!!m.sweptId && m.sweptId === m.tofLearnId); }
@@ -713,6 +930,8 @@ function scriptTarget(present, sf) {
     const [glo, ghi] = A.limits.gripper;
     m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg,
       gripper: gripperFree() && h.pinch != null ? glo + h.pinch * (ghi - glo) * 0.8 : s.start.gripper };
+  } else if (m.mode === 'skill') {
+    skillStep(present, sf);
   } else if (m.mode === 'jog') {
     // done when the commanded pose has reached the target (it keeps going until then); after 8 s it stops where it is
     if (JOINTS.every(j => Math.abs(m.cmd[j] - m.target[j]) < 1e-6)) { m.mode = null; m.script = null; }
@@ -748,9 +967,10 @@ function holdReason(sf) {                             // sf: as eff() gives it (
   if (sf.hidden) return 'the tab is hidden';
   if (sf.focused === false) return 'the page lost focus (Space and Esc would not reach it)';
   if (sf.hand != null) return `a hand ${sf.hand.toFixed(2)} m from the gripper`;
-  if (sf.tofNear != null && sf.tofNear < 0.10) return sf.tofNear <= 0.03 ? 'the 8x8 sensor is covered or touching something' : `something ${sf.tofNear.toFixed(2)} m in front of the gripper`;
+  const ex = expectedNear(), nearLim = ex != null ? Math.min(0.10, ex - 0.04) : 0.10;   // a target reached for, or a held object: only what is nearer than it
+  if (sf.tofNear != null && sf.tofNear < nearLim) return sf.tofNear <= 0.03 ? 'the 8x8 sensor is covered or touching something' : `something ${sf.tofNear.toFixed(2)} m in front of the gripper`;
   if (sf.personInReach) return `a person inside the arm's keep-out (${sf.personInReach})`;
-  if (m.mode && stopOn.tof && sf.tofBlind) return 'the 8x8 sensor no longer sees the gripper (covered?)';
+  if (m.mode && stopOn.tof && sf.tofBlind && expectedNear() == null) return 'the 8x8 sensor no longer sees the gripper (covered?)';
   if (m.mode && m.mode !== 'sweep' && goneNow(sf)) return GONE_SAY(sf);
   if (m.mode === 'sweep' && sf.tofSweepFail) return sf.tofSweepFail;
   if (m.mode && stopOn.tof && !sf.tofLive) return `the 8x8 sensor stopped reporting${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`;
@@ -782,9 +1002,11 @@ async function motionTick(raw) {
   const dt = Math.min(0.05, Math.max(0.01, (now() - (m.lastT || now())) / 1000)); m.lastT = now();
   const maxStep = m.maxDegPerS * Math.PI / 180 * dt, next = {};
   let lag = null;
+  const goal = j => { const [lo, hi] = goalLimits(j); return Math.max(Math.min(lo, m.cmd[j]), Math.min(Math.max(hi, m.cmd[j]), m.target[j])); };   // outside its soft limits a joint may stay, never go further out
+  const far = m.mode === 'skill' ? Math.max(...IK_J.map(j => Math.abs(goal(j) - m.cmd[j]))) : 0, sync = far > maxStep ? maxStep / far : 1;   // a skill: the arm joints arrive together
   for (const j of JOINTS) {                          // the commanded pose moves at most maxStep towards the target
-    const [lo, hi] = goalLimits(j), t = Math.max(Math.min(lo, m.cmd[j]), Math.min(Math.max(hi, m.cmd[j]), m.target[j]));   // outside its soft limits a joint may stay, never go further out
-    next[j] = m.cmd[j] + Math.max(-maxStep, Math.min(maxStep, t - m.cmd[j]));
+    const t = goal(j);
+    next[j] = m.mode === 'skill' && IK_J.includes(j) ? m.cmd[j] + (t - m.cmd[j]) * sync : m.cmd[j] + Math.max(-maxStep, Math.min(maxStep, t - m.cmd[j]));
     if (j === 'gripper' && Math.abs(next[j] - m.cmd[j]) > 1e-9) m.gripMovedAt = now();
     if (Math.abs(next[j] - present[j]) > TRACK_DEG[j] * Math.PI / 180 && Math.abs(next[j] - present[j]) > Math.abs(m.cmd[j] - present[j])) {
       // blocked or too heavy: bring the goal to within 3° of where the joint is (once), so it neither keeps pushing
@@ -900,7 +1122,7 @@ export function graph(KP) {
   return { model: 'SO-101 (so101_new_calib.urdf, TheRobotStudio SO-ARM100)', placed_by: (by === 'tag' ? 'tag' : 'assumed spot (no tag)') + (A.base ? ', typed offset' : ', default offset'),
            base: { x: b[0], y: b[1], yaw_deg: b[2] }, angles_source: SRC_NAME[A.src], angles_per_s: Math.round(rate() * 10) / 10,
            angles_deg: Object.fromEntries(JOINTS.map(j => [j, Math.round(A.rad[j] * 1800 / Math.PI) / 10])), raw: A.raw,
-           gripper_position: r3(g), joints_position: A.chainW.map(r3),
+           gripper_position: r3(g), joints_position: A.chainW.map(r3), holding: !!A.holding,
            nearest_person: A.nearest ? { target: `person ${A.nearest.person}`, joint: KP[A.nearest.joint], distance: Math.round(A.nearest.d * 100) / 100 } : null,
            reach: { radius_m: REACH_M, stop_on: stopOn.people, height_m: REACH_H, inside: A.reach ? A.reach.inside : [], entries: A.reach ? A.reach.entries || 0 : 0 } };
 }
