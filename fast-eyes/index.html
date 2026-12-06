@@ -67,8 +67,22 @@ section.sec .recs { margin: 0; align-items: start; }
 .ytduo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
 @media (max-width: 768px) { .ytduo { grid-template-columns: minmax(0, 1fr); } }
 .ytstage { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden; min-width: 0; }
-#ytBox { position: absolute; inset: 0; isolation: isolate; z-index: 0; background: #000; }
-#ytBox iframe, #ytPlayer { display: block; width: 100%; height: 100%; border: 0; }
+#ytBox { position: absolute; inset: 0; isolation: isolate; z-index: 0; background: #000; overflow: hidden; }
+/* The player starts at the box's own size. Once the analysis has seen that the picture is 16:9 or wider (ytCheckLayout),
+   it is drawn 130% as tall as its box and centred ('tall'), so YouTube letterboxes the picture in its middle and puts its
+   title and logo on the black bars above and below it, which the box cuts off: the analysis reads the box only, and saw
+   them as part of the scene. A narrower picture stays at the box's size (drawn tall it would lose its top and bottom).
+   The page's own bar below it (play, position, sound) replaces YouTube's controls (controls=0), and a clear shield over
+   the player takes the pointer, so hovering shows none of YouTube's buttons. */
+#ytBox iframe, #ytPlayer { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0; }
+.ytstage.tall:not(.noapi) #ytBox iframe, .ytstage.tall:not(.noapi) #ytPlayer { top: -15%; height: 130%; }
+#ytShield { position: absolute; inset: 0; z-index: 2; cursor: pointer; }
+.ytstage.noapi #ytShield, .ytstage.tab #ytShield { display: none; }
+.ytcol { min-width: 0; display: grid; gap: 6px; }
+.ytctl { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.ytctl input[type=range] { flex: 1; min-width: 60px; }
+.ytctl button { padding: 4px 10px; }
+.ytctl .mono { font: 12px var(--f-mono); white-space: nowrap; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 #ytView { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; object-fit: contain; }
 .ytstage.plain #ytView { visibility: hidden; }     /* Region Capture fallback: a drawing on top would be captured too */
 .ytstage.tab #ytBox { visibility: hidden; }        /* a tab shared from YouTube: its frames are drawn on #ytView instead */
@@ -182,6 +196,19 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 .motion.armed { border-color: #b91c1c; box-shadow: 0 0 0 2px rgba(185,28,28,.25); }
 #armedBar { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center; background: #7f1d1d; color: #fff; padding: 8px 10px 8px 14px; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-weight: 600; max-width: calc(100vw - 32px); }
 #armedBar[hidden] { display: none; }
+/* the robot control bar above the views (desktop) */
+.ctlbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.ctlbar[hidden] { display: none; }
+.ctlbar.armed { border-color: #b91c1c; box-shadow: 0 0 0 2px rgba(185,28,28,.25); }
+.ctlbar .grp { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.ctlbar .lbl { font: 600 11px var(--f-mono); color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; margin-right: 2px; }
+.ctlbar button { padding: 3px 8px; font-size: 13px; }
+.ctlbar label { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; white-space: nowrap; }
+.ctlbar .jogs button { min-width: 30px; font-family: var(--f-mono); }
+.ctlbar .msg { flex-basis: 100%; font-size: 12.5px; color: var(--ink-2); min-height: 1.2em; }
+.ctlbar .msg.err { color: var(--bad); }
+.stopsoff { flex-basis: 100%; background: #FEF3C7; color: #7C2D12; border: 1px solid #F59E0B; border-radius: 6px; padding: 4px 8px; font-size: 13px; font-weight: 600; }
+.stopsoff[hidden] { display: none; }
 #armedBar button { background: #fff; color: #7f1d1d; border-color: #fff; font-weight: 800; }
 #worldCard a { color: var(--accent); }
 .world.alert::after { content: ''; position: absolute; inset: 0; border: 3px solid #ef4444; border-radius: 10px; pointer-events: none; }
@@ -220,10 +247,10 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
     the arm's own encoders the numbers become measured.</p>
   <div class="recs" id="recs" aria-label="Recording of this page">
     <figure>
-      <video id="worldVideo" class="rec" src="media/fast-eyes-world-room.mp4?v=2026-12-05b" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-05b" controls muted loop playsinline preload="metadata"></video>
-      <figcaption class="note"><b class="fig">Figure 1.</b> <b>A room, no setup</b> (recorded on this page on 5 Dec 2026, 29 fps): one whole Timed Up and Go
+      <video id="worldVideo" class="rec" src="media/fast-eyes-world-room.mp4?v=2026-12-06a" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-06a" controls muted loop playsinline preload="metadata"></video>
+      <figcaption class="note"><b class="fig">Figure 1.</b> <b>A room, no setup</b> (recorded on this page on 6 Dec 2026, 28 fps): one whole Timed Up and Go
         trial, twice: first while the 3D view swings round (so you can see it is 3D), then the same trial again from the
-        camera's own view: she stands, walks about 3 m, turns, walks back and sits. Both people as upright mannequins, the chair and plants as tracked boxes, the room as about 25,000 points from
+        camera's own view: she stands, walks about 3 m, turns, walks back and sits. Both people as upright mannequins, the chair and plants as tracked boxes, the room as about 31,000 points from
         the depth map. No tag, so distances are approximate: the depth is fitted on the floor with an assumed camera height of
         1.2 m and an assumed 65° field of view, and the camera pans a little to follow her. Clip: the CDC's “The Timed Up and
         Go (TUG) Test” (public domain), the 14 s wide shot of the trial.</figcaption>
@@ -237,14 +264,24 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
       the robot's (section 2) and moves the 3D view up here; Run there brings it back.</p>
     <figure class="yfig">
       <div class="ytduo" id="ytDuo">
-        <div class="ytstage" id="ytStage">
-          <div id="ytBox"><div id="ytPlayer"></div></div>
-          <canvas id="ytView" width="1280" height="720" aria-hidden="true"></canvas>
+        <div class="ytcol">
+          <div class="ytstage" id="ytStage">
+            <div id="ytBox"><div id="ytPlayer"></div></div>
+            <canvas id="ytView" width="1280" height="720" aria-hidden="true"></canvas>
+            <div id="ytShield" title="Play or pause the video"></div>
+          </div>
+          <div class="ytctl" id="ytCtl" hidden>
+            <button id="ytPP" type="button" aria-label="Play the video" title="Play or pause the video">▶</button>
+            <input id="ytSeek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in the video">
+            <span class="mono" id="ytTime">0:00 / 0:00</span>
+            <button id="ytMute" type="button" title="Sound on or off">Sound on</button>
+          </div>
         </div>
         <div class="world wslot" id="ytWorldSlot"><span>Fig. 2b · the live 3D view of the video appears here when you press Run.</span></div>
       </div>
-      <figcaption class="note"><b class="fig">Figure 2.</b> (a) Left: the YouTube player, with its own controls (play, sound,
-        seek); the boxes and skeletons over it are this page's reading of its pixels. (b) Right: the live 3D view of the
+      <figcaption class="note"><b class="fig">Figure 2.</b> (a) Left: the YouTube player, with this page's controls below it
+        (YouTube's own buttons are hidden, so they never get into the 3D view; click the picture to play or pause); the
+        boxes and skeletons over it are this page's reading of its pixels, taken only while the video plays. (b) Right: the live 3D view of the
         scene (drag to orbit, scroll to zoom): people as mannequins, things as boxes, the room as points from the depth
         model. A video has no tag, so every distance is a guess, marked ASSUMED.</figcaption>
     </figure>
@@ -294,6 +331,31 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 
   <div class="main" id="main">
     <div class="left">
+      <div class="ctlbar" id="ctlBar" hidden aria-label="Robot controls">
+        <div class="grp"><span class="lbl">Robot</span>
+          <button id="cbConnect" type="button" title="Turns the 3D view and the arm on and connects the arm over USB">Connect arm…</button>
+          <label><input id="cbTof" type="checkbox" autocomplete="off"> 8×8 sensor</label><button id="cbTofConn" type="button" hidden title="Choose the sensor's USB port">connect…</button>
+          <label title="Depth model and scene points in the 3D view"><input id="cbDepth" type="checkbox" autocomplete="off"> depth points</label></div>
+        <div class="grp"><span class="lbl">Motion</span>
+          <label><input id="cbAllow" type="checkbox" autocomplete="off"> <b>Allow</b></label>
+          <button id="cbArm" type="button" disabled>Arm…</button><button id="cbStop" type="button" class="danger" disabled>STOP</button><button id="cbRelease" type="button" disabled>Release…</button></div>
+        <div class="grp jogs" id="cbJogs"><span class="lbl">Move</span>
+          <button type="button" data-j="shoulder_pan" data-s="-1" title="Base turn −">pan−</button><button type="button" data-j="shoulder_pan" data-s="1" title="Base turn +">pan+</button>
+          <button type="button" data-j="shoulder_lift" data-s="-1" title="Shoulder −">lift−</button><button type="button" data-j="shoulder_lift" data-s="1" title="Shoulder +">lift+</button>
+          <button type="button" data-j="elbow_flex" data-s="-1" title="Elbow −">elb−</button><button type="button" data-j="elbow_flex" data-s="1" title="Elbow +">elb+</button>
+          <button type="button" data-j="wrist_flex" data-s="-1" title="Wrist bend −">wr−</button><button type="button" data-j="wrist_flex" data-s="1" title="Wrist bend +">wr+</button>
+          <button type="button" data-j="gripper" data-s="-1" title="Close the gripper">close</button><button type="button" data-j="gripper" data-s="1" title="Open the gripper">open</button>
+          <label><input type="radio" name="cbStep" value="2" autocomplete="off">2°</label><label><input type="radio" name="cbStep" value="5" checked autocomplete="off">5°</label><label><input type="radio" name="cbStep" value="10" autocomplete="off">10°</label></div>
+        <div class="grp"><span class="lbl">Modes</span>
+          <button id="cbLook" type="button" disabled>Look around</button><button id="cbExplore" type="button" disabled>Explore</button><button id="cbFollow" type="button" disabled>Follow hand</button>
+          <button id="cbSweep" type="button" disabled title="Opens and closes the gripper twice, then brings it back, so the 8x8 stop learns where the jaws go (once per arming; it needs the wrist camera's hand stop working, or that stop off); after it the gripper may move (Follow's pinch, the open/close buttons)">Learn gripper sweep</button></div>
+        <div class="grp"><span class="lbl">Stops</span>
+          <label title="Anything within 10 cm in the zones the wrist's 8x8 sensor watches"><input id="stTof" type="checkbox" checked autocomplete="off"> 8×8 sensor</label>
+          <label title="A hand within 35 cm of the gripper in the wrist camera"><input id="stHand" type="checkbox" checked autocomplete="off"> hands at the wrist</label>
+          <label title="A person's joint inside the keep-out cylinder round the base (webcam)"><input id="stPeople" type="checkbox" checked autocomplete="off"> people</label></div>
+        <div class="stopsoff" id="stopsOff" hidden role="alert"></div>
+        <div class="msg" id="cbMsg" aria-live="polite"></div>
+      </div>
       <div class="duo" id="duo">
         <div class="stage" id="stage">
           <canvas id="view" width="1280" height="720" aria-label="Video with detections and the text read on them; hover or tap a box for its label"></canvas>
@@ -369,6 +431,13 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="check"><input id="wHands" type="checkbox" checked><label for="wHands">Hands with fingers (MediaPipe, 22 MB, loaded with the world view)</label></div>
           <div class="check"><input id="wDepth" type="checkbox"><label for="wDepth">Depth model (Depth Anything V2, 50 MB, loaded when ticked): things at their depth, the room as points</label></div>
           <div class="check"><input id="wCloud" type="checkbox" checked><label for="wCloud">Scene points (needs the depth model): the room in the video's colours</label></div>
+          <div class="row" style="justify-content:space-between"><label for="wPtSize" class="note">Point size (× the patch each stands for)</label><input id="wPtSize" autocomplete="off" type="range" min="0.3" max="2" step="0.05" value="1" style="flex:1;max-width:160px"><span class="mono" id="wPtSizeV">1.00</span></div>
+          <div class="row" style="justify-content:space-between"><label for="wPtAlpha" class="note">Point opacity</label><input id="wPtAlpha" autocomplete="off" type="range" min="0.2" max="1" step="0.05" value="0.9" style="flex:1;max-width:160px"><span class="mono" id="wPtAlphaV">0.90</span></div>
+          <div class="row" style="justify-content:space-between"><label for="wPtStep" class="note">Points from</label>
+            <select id="wPtStep" style="width:auto"><option value="2" selected>every 2nd depth pixel (¼ of them)</option><option value="1">every depth pixel</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wPoseTiles" class="note">People finder</label>
+            <select id="wPoseTiles" style="width:auto"><option value="auto" selected>whole frame; plus 4 tiles on YouTube</option><option value="0">whole frame only (fastest)</option><option value="4">whole frame + 4 tiles (people half the size; about 5× the pose time)</option><option value="6">whole frame + 6 tiles (about 7× the pose time)</option></select></div>
+          <div class="check"><input id="wMaskPeople" type="checkbox" autocomplete="off"><label for="wMaskPeople">Leave people out of the points (the room remembered behind them instead)</label></div>
           <div class="row" style="justify-content:space-between"><label for="wViewMode" class="note">3D view</label>
             <select id="wViewMode" style="width:auto"><option value="camera" selected>from the webcam</option><option value="behind">from behind and above</option><option value="top">from above</option></select></div>
           <div class="row" style="justify-content:space-between"><label for="wLabels" class="note">Labels in 3D</label>
@@ -378,7 +447,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
           <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
           <div class="row"><button id="wGraph" type="button">Scene graph (JSON)</button><button id="wRec" type="button">Record 10 s</button><span class="status" id="wRecStatus"></span></div>
-          <div class="check"><input id="scanOn" type="checkbox"><label for="scanOn">Room scan (Gaussian splats) in the 3D view</label></div>
+          <div class="check"><input id="scanOn" type="checkbox" autocomplete="off"><label for="scanOn">Room scan (Gaussian splats) in the 3D view</label></div>
           <div id="scanOpts" hidden style="display:grid;gap:8px">
             <div class="row"><button id="scanSample" type="button">Load the sample room</button><label class="note" for="scanFile">or your own scan</label><input id="scanFile" type="file" accept=".ply,.spz,.splat,.ksplat,.sog" style="max-width:220px"></div>
             <div class="row" style="justify-content:space-between"><label for="scanPlace" class="note">Place it: x, y, z (m), turn (°), scale</label><input id="scanPlace" type="text" value="0, 0, 0, 0, 1" style="width:170px"></div>
@@ -391,17 +460,20 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
               <select id="tofOrient" style="width:auto" aria-label="Sensor orientation"><option value="upright">upright, USB port down</option><option value="rot90" selected>turned 90° (USB port to the side)</option><option value="rot180">upside down</option><option value="rot270">turned 270°</option></select>
               <span class="check" style="margin:0"><input id="tofMirror" type="checkbox"><label for="tofMirror">mirror</label></span></div>
             <div class="row" style="justify-content:space-between"><label for="tofFov" class="note">Its field of view, ° (VL53L7CX: 60)</label><input id="tofFov" type="number" min="20" max="90" step="1" value="60"></div>
+            <div class="row" style="justify-content:space-between"><label for="tofNone" class="note">A zone with no reading (nothing within about 4 m) is drawn</label>
+              <select id="tofNone" style="width:auto" autocomplete="off"><option value="grey" selected>grey</option><option value="far">blue, as far</option></select></div>
             <div class="row" style="justify-content:space-between"><label for="tofWhere" class="note">Mounted</label>
               <select id="tofWhere" style="width:auto"><option value="wrist" selected>on the arm's wrist, beside its camera</option><option value="webcam">next to the webcam</option></select></div>
             <div class="row"><span class="check" style="margin:0"><input id="wMap" type="checkbox" checked><label for="wMap">Map the room from the wrist sensor (with the arm's real angles)</label></span><button id="wMapClear" type="button">Clear map</button></div>
             <div class="row" style="justify-content:space-between"><label for="wWristFov" class="note">Wrist camera field of view, ° (assumed until measured)</label><input id="wWristFov" type="number" min="40" max="150" step="1" value="90"></div>
             <canvas id="tofHeat" width="240" height="240" style="width:240px;max-width:100%;border-radius:8px;background:#0e1013" aria-label="The 8x8 depth sensor as a heat map"></canvas>
             <div class="status" id="tofStatus" aria-live="polite"></div>
-            <p class="note" style="margin:0">Tape it next to the webcam, facing the same way. The dots on the video are its 64 zones (warm near, cool far): wave a hand on one side and check the dots there change, else change the orientation. While it sends readings the depth's scale and offset are measured from its distances instead of assumed: no tag needed. It reads the stock firmware or the airqual firmware's JSON; on the airqual firmware it also sets the sensor's sharpener to ST's default 5 % against glare (a setting in its memory only: a replug restores 0).</p>
+            <p class="note" style="margin:0">Tape it next to the webcam, facing the same way. The dots on the video are its 64 zones (warm near, cool far): wave a hand on one side and check the dots there change, else change the orientation. While it sends readings the depth's scale and offset are measured from its distances instead of assumed: no tag needed. It reads the stock firmware or the airqual firmware's JSON; on the airqual firmware it also sets the sensor's sharpener to ST's default 5 % and asks for the strongest returns first (settings in its memory only: a replug restores airqual's). On the wrist the gripper fills part of the view and spreads glare over most of the rest: dim returns (reflectance estimate under 2 %) at 6–30 cm in most zones even with nothing in range, at any sharpener setting. The picture and the arm's stop leave those out; the stop counts in each zone only what is nearer than what that zone showed when the arm was armed, and everything in the zones that were clear (corner brackets on the heat map); a tick marks the gripper's zones.</p>
           </div>
           <div class="check"><input id="armOn" type="checkbox"><label for="armOn">Robot arm (SO-101) in the 3D view</label></div>
           <div id="armOpts" hidden style="display:grid;gap:8px">
             <div class="row" style="justify-content:space-between"><label for="armBase" class="note">Arm base x, y (m) from the tag centre (x along its top edge, y towards its top) and the way it faces, ° from x; empty: 0, 0.25, −90 (25 cm beyond the tag's top edge, facing the tag)</label><input id="armBase" type="text" placeholder="0, 0.25, -90" style="width:150px"></div>
+            <div class="row" style="justify-content:space-between"><label for="armReach" class="note">Person keep-out round the base: radius, m (the arm reaches about 0.42 m; a hand outside the cylinder can still be hit)</label><input id="armReach" type="number" min="0.1" max="0.8" step="0.05" value="0.2" autocomplete="off"></div>
             <div class="row"><button id="armView" type="button">View the arm</button></div>
             <div class="row" style="justify-content:space-between"><label for="armSrc" class="note">Joint angles</label>
               <select id="armSrc" style="width:auto"><option value="sim" selected>Simulated</option><option value="usb">USB (Web Serial): the arm itself</option><option value="feed">Local feed (WebSocket)</option></select></div>
@@ -413,11 +485,11 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
               <div class="motion" id="motionBox">
                 <div class="check"><input id="mAllow" type="checkbox"><label for="mAllow"><b>Allow motion</b>: live tests only, the arm will move</label></div>
                 <div class="row"><button id="mArm" type="button" disabled>Arm…</button><button id="mStop" type="button" class="danger" disabled>STOP (hold)</button></div>
-                <div class="row"><button id="mLook" type="button" disabled>Look around</button><button id="mExplore" type="button" disabled>Explore</button><button id="mFollow" type="button" disabled>Follow my hand</button></div>
+                <div class="row"><button id="mLook" type="button" disabled>Look around</button><button id="mExplore" type="button" disabled>Explore</button><button id="mFollow" type="button" disabled>Follow my hand</button><button id="mSweep" type="button" disabled>Learn gripper sweep</button></div>
                 <div class="row" style="justify-content:space-between"><label for="mSpeed" class="note">Top speed, °/s</label><input id="mSpeed" type="range" min="5" max="45" step="1" value="15" style="flex:1"><span class="mono" id="mSpeedV">15</span></div>
                 <div class="status" id="mStatus"></div>
                 <div class="row" style="justify-content:flex-end"><button id="mRelease" type="button" disabled>Release (torque off)…</button></div>
-                <p class="note" style="margin:0">Space or Esc stops (hold), as does the red bar at the bottom while armed. It holds by itself when the page loses focus or is hidden, on a hand within 35 cm of the gripper (wrist camera), anything within 10 cm of the 8x8 sensor or the sensor covered, a person inside the arm's reach ring, a joint more than 12° behind its goal (blocked), a step that would take the gripper towards the desk, or a servo not answering; it disarms after 10 minutes. The scripts need the 8x8 sensor on the wrist and reporting, and hold if a stop that was working when they started goes quiet. Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. The 8x8 sensor learns the gripper when you press Arm (from the last 3 s), so keep hands and everything else away from the gripper for 3 s before the second click; a mode starts only when that learning is still in use, looks like one gripper with nothing flickering close, and the sensor sees nothing else within 15 cm. Unplugging the sensor means arming again. Explore backs off when it sees something within 15 cm, and holds if that comes 2 cm closer while backing off; Follow my hand uses your hand in the webcam (left/right turns, up/down raises; the gripper stays as it is).</p>
+                <p class="note" style="margin:0">The control bar above the views has the same controls, plus Move (one joint by 2, 5 or 10° per click, at the top speed) and the stop switches. Space or Esc stops (hold), as does the red bar at the bottom while armed. It always holds when the page loses focus or is hidden, a joint falls more than 12° behind its goal (blocked), a step would take the gripper towards the desk, or a servo does not answer; it disarms after 10 minutes. Three sensor stops can each be switched off for a test (all on when the page loads; a yellow banner shows while any is off): the <b>8×8 sensor</b> (anything within 10 cm in the zones it watches, or the sensor covered), <b>hands at the wrist</b> (a hand within 35 cm of the gripper in the wrist camera) and <b>people</b> (a person's joint inside the keep-out cylinder round the base, 20 cm by default). With the 8×8 stop on, a move needs the sensor on the wrist and reporting: when you press Arm it learns from the last 3 s what each zone sees within 20 cm (the gripper, its edge), and from then on counts in each zone only what comes nearer than that, and everything in the zones that saw nothing (like a camera's focus points), so keep hands away from the gripper for 3 s before the second click; a move starts only with that learning in use, the gripper still seen, at least 12 zones with a clear view and nothing within 15 cm. The gripper moves (Follow's pinch, open/close) only with the 8×8 stop off or after Learn gripper sweep, which opens and closes it twice, then brings it back, so the jaws' path is learned too (at most 16 more zones, next to the gripper; more undoes it, as does anything still there at the end; once per arming, with the wrist camera's hand stop working or switched off). Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. Explore backs off when it sees something within 15 cm, and holds if that comes 2 cm closer while backing off.</p>
               </div>
               <div class="row"><label class="note" for="armCal">Or load a LeRobot calibration (.json)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"><span class="note" id="armCalUse"></span></div>
               <p class="note" style="margin:0"><b>Calibrate a fresh arm here:</b> connect, Check servos (finds ids 1–6, model, voltage, torque); if the torque is on, hold the arm and Release torque (it goes limp); move every joint to the middle of its travel (upright, gripper half open) and press 1 · Set middle; press 2 · Record range and move each joint slowly to both ends, then press it again to stop. If a joint turns the wrong way in 3D, tick it. The calibration stays in this browser; Download gives it in LeRobot's format (not yet checked with LeRobot). Calibrating never turns torque on and never writes the servos' memory. Moving the arm is separate (Motion, below): off until you tick Allow and press Arm twice, and the servos' memory is never written.</p>
@@ -628,13 +700,13 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 const MODELS = {
   prompt: { name: 'YOLOE-26n with text prompts', kind: 'prompt', iw: 640, ih: 640, bytes: 17928483, conf: 0.15,
             files: ['models/yoloe26n-prompt-640.onnx'], names: null },
-  ui: { name: 'YOLOE-26n UI fine-tune, 1280×736', kind: 'ui', bytes: 10071906, conf: 0.25, iw: 1280, ih: 736,
+  ui: { name: 'YOLOE-26n UI fine-tune, 1280×736', kind: 'ui', bytes: 10071941, conf: 0.25, iw: 1280, ih: 736,
         files: ['models/yoloe26n-ui-1280x736.onnx'], names: 'models/yoloe26n-ui-640.names.json' },
-  ui640: { name: 'YOLOE-26n UI fine-tune, 640×640', kind: 'ui', bytes: 9853328, conf: 0.25, iw: 640, ih: 640,
+  ui640: { name: 'YOLOE-26n UI fine-tune, 640×640', kind: 'ui', bytes: 9853363, conf: 0.25, iw: 640, ih: 640,
            files: ['models/yoloe26n-ui-640.onnx'], names: 'models/yoloe26n-ui-640.names.json' },
-  stock: { name: 'YOLOE-26n prompt-free, 153 everyday classes', kind: 'pf', iw: 640, ih: 640, bytes: 11280016, conf: 0.30,
+  stock: { name: 'YOLOE-26n prompt-free, 153 everyday classes', kind: 'pf', iw: 640, ih: 640, bytes: 11280009, conf: 0.30,
            files: ['models/yoloe26n-pf-everyday-640.onnx'], names: 'models/yoloe26n-pf-everyday-640.names.json' },
-  full: { name: 'YOLOE-26n prompt-free, all 4,585 classes', kind: 'pf', iw: 640, ih: 640, bytes: 15667818, conf: 0.30,
+  full: { name: 'YOLOE-26n prompt-free, all 4,585 classes', kind: 'pf', iw: 640, ih: 640, bytes: 15667847, conf: 0.30,
           files: ['models/yoloe26n-pf-640.onnx.partaa', 'models/yoloe26n-pf-640.onnx.partab'], names: 'models/yoloe26n-pf-640.names.json' },
 };
 const REC = {
@@ -1561,10 +1633,12 @@ async function loop(gen) {
   if (!running || gen !== loopGen) return;
   const started = now(), rp = active === 'main' ? replay : null, v = active === 'yt' ? yt.video : video;
   const offScreen = active === 'yt' && yt.mode !== 'tab' && !yt.onScreen;   // Chrome captures only what is on screen: nothing new to read
-  if (!busy && session && (rp || v.videoWidth) && !offScreen) {
+  if (active === 'yt' && yt.mode !== 'tab' && !offScreen) ytCheckLayout(v);   // the player's size: runs while the analysis waits for it
+  if (!busy && session && (rp || v.videoWidth) && !offScreen && !ytHolding()) {
     busy = true;
     try {
       let src = v, w = v.videoWidth, h = v.videoHeight;
+      if (world.mod && world.mod.setUiMask) world.mod.setUiMask(active === 'yt' && ytSettling() ? [0.5, 0.5, 0.035] : null);   // cleared for any other source
       if (rp) { src = rp.bmps[Math.floor(rp.i++ / REPLAY_HOLD) % rp.bmps.length]; w = src.width; h = src.height; }
       const f = await processFrame(src, w, h); pushFrame(f.T); showStats();
     }
@@ -1843,7 +1917,9 @@ function setActive(to) {
   if (to === 'yt') $('ytDuo').insertBefore($('world'), $('ytWorldSlot')); else $('duo').insertBefore($('world'), $('worldSlot'));
   view = to === 'yt' ? ytView : mainView; vctx = view.getContext('2d');
   $('worldFig').textContent = to === 'yt' ? 'Fig. 2b' : 'Fig. 4b';
-  if (world.mod) { world.mod.stop(); world.mod.resetCalibration(); }
+  if (world.mod) { world.mod.stop(); world.mod.resetCalibration(); world.mod.setOptions({ poseTiles: poseTiles() }); }
+  // the robot arm belongs to section 2's scene: out of the 3D view while a YouTube video has it (arming waits meanwhile)
+  if (world.mod && arm.mod && $('armOn').checked) { arm.mod.setVisible(to !== 'yt'); world.mod.setArm(to === 'yt' ? null : arm.mod); }
   lastDet = null; maskSrc = null; trk.list = []; pickPt = null;
   if (to === 'main') $('worldSlot').hidden = true;
   pillUi(); runUi();
@@ -1891,29 +1967,113 @@ function ytApi() {                                               // the IFrame P
 function ytPlayer() {
   if (yt.ready) return yt.ready;
   if (!yt.id) yt.id = ytId($('ytUrl').value) || 'z1CdQ92FKuw';
-  const id0 = yt.id;
+  const id0 = yt.id; ytLayoutReset();
   return yt.ready = (async () => {
     try {
       await withTimeout(ytApi(), 15000, 'the YouTube player script');
       return await new Promise(res => {
-        const to = setTimeout(() => { res(null); ytSay('The YouTube player was not ready after 15 s. If it shows an error, use the link below.', true); }, 15000);
+        const to = setTimeout(() => { res(null); $('ytStage').classList.add('noapi'); ytSay('The YouTube player was not ready after 15 s. If it shows an error, use the link below.', true); }, 15000);   // noapi: its own player, no shield
         yt.player = new YT.Player('ytPlayer', { host: 'https://www.youtube-nocookie.com', videoId: id0, width: '100%', height: '100%',
-          playerVars: { playsinline: 1, rel: 0, iv_load_policy: 3 },
-          events: { onReady: () => { clearTimeout(to); if (yt.id !== id0) yt.player.cueVideoById(yt.id); res(yt.player); },
+          playerVars: { playsinline: 1, rel: 0, iv_load_policy: 3, controls: 0, disablekb: 1, fs: 0 },
+          events: { onReady: () => { clearTimeout(to); $('ytStage').classList.remove('noapi'); if (yt.id !== id0) yt.player.cueVideoById(yt.id); clearInterval(yt.ctlTimer); yt.ctlTimer = setInterval(ytCtl, 500); ytCtl(); res(yt.player); },
                     onError: e => ytFailed(e.data), onStateChange: e => ytState(e.data) } });
       });
     } catch (e) {     // the API was blocked or did not answer: a plain embed (it plays, but its errors cannot be read here)
       $('ytBox').innerHTML = `<iframe id="ytPlayer" src="${ytEmbed(yt.id)}" title="YouTube video player" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-      yt.player = null;
+      yt.player = null; $('ytStage').classList.add('noapi');      // its own controls then (the page cannot drive it): no shield
       ytSay(`The YouTube player script did not load (${e.message || e}), so a plain player is shown and its errors cannot be read here: if it says the video is unavailable, use the link below.`, true);
       return null;
     }
   })();
 }
 function ytState(s) {                                            // 1 playing: the embed works; 0 ended: start again while it is analysed
+  if (s === 1 && yt.lastState !== 1) yt.playSince = now();       // YouTube's round button shows for about 3 s from here
+  yt.lastState = s; ytCtl();
   if (s === 1) { yt.failed = 0; clearTimeout(yt.watch); $('ytFallback').classList.remove('hot'); }
   if (s === 0 && yt.running && yt.player) { yt.player.seekTo(0, true); yt.player.playVideo(); }
 }
+/* The page's own bar under the player (YouTube's controls are off). Frames are read only while the video plays: paused,
+   buffering or ended, YouTube draws over the picture and nothing new happens, so the 3D view holds its last reading.
+   For 3.5 s after it starts, resumes or jumps, YouTube shows a round button in the middle (measured: gone by 4 s):
+   that disk is left out of the scene points meanwhile. */
+const YT_SETTLE_MS = 3500;
+const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const ytApiOk = () => !!(yt.player && typeof yt.player.getPlayerState === 'function');
+function ytCtl() {
+  const ok = ytApiOk() && yt.mode !== 'tab';
+  $('ytCtl').hidden = !ok; if (!ok) return;
+  const p = yt.player, s = p.getPlayerState(), d = p.getDuration() || 0, t = p.getCurrentTime() || 0, on = s === 1 || s === 3;
+  $('ytPP').textContent = on ? '❚❚' : '▶'; $('ytPP').setAttribute('aria-label', on ? 'Pause the video' : 'Play the video');
+  if (!yt.seeking) { $('ytSeek').max = String(Math.max(1, d)); $('ytSeek').value = String(Math.min(t, d || t)); }
+  $('ytTime').textContent = `${mmss(yt.seeking ? +$('ytSeek').value : t)} / ${mmss(d)}`;
+  $('ytMute').textContent = p.isMuted() ? 'Sound on' : 'Mute';
+}
+function ytToggle() { if (!ytApiOk()) return; const p = yt.player, s = p.getPlayerState(); if (s === 1 || s === 3) p.pauseVideo(); else p.playVideo(); ytCtl(); }
+/* The player's size (see the CSS). It starts at the box's own size, so nothing is cut off. While the analysis runs and the
+   video plays, the capture's middle rows (YouTube's title and logo show only at the top and bottom) are checked for dark
+   bars at both sides, 512 columns across. A 16:9 or wider picture has none at the box's size: after 4 such checks in a
+   row the player goes tall. With bars in 3 of 4 checks (or, at the box's size, the same bars in 4 checks running that
+   were not looked at before), the player is drawn tall for one look ('probe', past up to 4 dark frames): the same bars
+   then are the video's own (a 4:3 clip inside a 16:9 encode: it fills the box either way), so it stays tall and those
+   bars count as none from then on; other bars (a 4:3, square or 9:16 picture: drawn tall it would lose its top and
+   bottom) send it back to the box's size. A /shorts/ link starts there. The analysis waits for the first decision (at
+   most 15 checks, 0.2 s apart, then the box's size) and for 0.4 s after any change of size (the capture shows the new
+   size a moment later). Checks go on every 0.5 s: drawn tall, a narrower clip still shows bars (4:3: 6 columns), and 6
+   of 8 checks with bars take the player back to the box's size; a dark scene can too, which is harmless (a 16:9
+   picture looks the same at either size, and 4 checks without bars bring it back). Not seen: a clip between about
+   1.37:1 and 16:9 that starts once the player is tall (it fills the width, so no bars), and phones, which cannot Run:
+   there the player stays at the box's size. */
+const ytLayCv = document.createElement('canvas'); ytLayCv.width = 512; ytLayCv.height = 36;
+function ytLayoutReset() {
+  yt.lay = { state: /\/shorts\//i.test($('ytUrl').value) ? 'narrow' : 'check', votes: [], n: 0, t: 0 };
+  $('ytStage').classList.remove('tall');
+}
+function ytBars(v) {                                             // vote 'narrow': dark at both sides; 'wide': not; '': too dark to tell
+  const W = ytLayCv.width, H = ytLayCv.height, c = ytLayCv.getContext('2d', { willReadFrequently: true });
+  c.drawImage(v, 0, v.videoHeight * 0.25, v.videoWidth, v.videoHeight * 0.5, 0, 0, W, H);
+  const d = c.getImageData(0, 0, W, H).data;
+  const dark = x => { for (let y = 0; y < H; y++) { const i = 4 * (y * W + x); if (Math.max(d[i], d[i + 1], d[i + 2]) >= 24) return false; } return true; };
+  let l = 0, r = 0; while (l < W / 2 && dark(l)) l++; while (r < W / 2 && dark(W - 1 - r)) r++;
+  if (l + r > 0.85 * W) return { vote: '', l, r };
+  return { vote: Math.min(l, r) >= 3 ? 'narrow' : 'wide', l, r };   // dark at both sides, even unevenly (a dark scene beside the bars): narrow
+}
+const ytTallish = st => st === 'tall' || st === 'probe';
+function ytLayoutSet(state) {
+  const s = yt.lay, was = s.state; s.state = state; s.votes = []; s.t = now() + 400;   // the next check once the capture shows it
+  if (ytTallish(was) !== ytTallish(state)) s.relayUntil = now() + 400;              // nothing is analysed until then
+  $('ytStage').classList.toggle('tall', ytTallish(state));
+  if (state === 'narrow' && (was === 'check' || was === 'probe')) ytSay('The picture looks narrower than 16:9 (or dark at its sides), so the player stays at the box\'s own size: YouTube\'s title may show over its top when it starts or pauses.');
+}
+function ytLayoutStep(m) {
+  const s = yt.lay; s.n++;
+  const near = (a, b) => !!a && !!b && Math.abs(a.l - b.l) <= 2 && Math.abs(a.r - b.r) <= 2, same = a => m.vote !== '' && near(m, a);
+  if (s.state === 'probe') {                                     // the look drawn tall: up to 5 tries past dark frames
+    if (m.vote === '' && ++s.probeN < 5) return;
+    if (same(s.probe)) { s.own = { l: m.l, r: m.r }; ytLayoutSet('tall'); }
+    else { if (m.vote !== '') (s.failed = s.failed || []).push(s.probe); ytLayoutSet('narrow'); }   // those bars are not the encode's: not probed again
+    return;
+  }
+  const vote = m.vote === 'narrow' && same(s.own) ? 'wide' : m.vote;   // the encode's own side bars count as none
+  if (vote === 'narrow') { s.lastBars = { l: m.l, r: m.r }; s.run = s.run && near(s.run.b, m) ? { b: s.run.b, k: s.run.k + 1 } : { b: s.lastBars, k: 1 }; }
+  else if (vote) s.run = null;
+  if (vote) { s.votes.push(vote); if (s.votes.length > 8) s.votes.shift(); }
+  const bars = a => a.filter(x => x === 'narrow').length, last4 = s.votes.slice(-4);
+  const probe = () => { s.probe = s.lastBars; s.probeN = 0; ytLayoutSet('probe'); };
+  if (s.state === 'tall') { if (s.votes.length >= 8 && bars(s.votes) >= 6) ytLayoutSet('narrow'); }
+  else if (last4.length === 4 && bars(last4) === 0) ytLayoutSet('tall');
+  else if (s.state === 'check' && bars(last4) >= 3) probe();
+  else if (s.state === 'check' && s.n >= 15) ytLayoutSet('narrow');
+  else if (s.state === 'narrow' && s.run && s.run.k >= 4 && !/\/shorts\//i.test($('ytUrl').value) && (s.failed || []).length < 8 && !(s.failed || []).some(f => near(f, s.run.b))) probe();   // steady new bars (a pillarboxed clip later on): look again
+}
+function ytCheckLayout(v) {
+  const s = yt.lay || (ytLayoutReset(), yt.lay), t = now();
+  if (!v || !v.videoWidth || !ytApiOk() || yt.player.getPlayerState() !== 1 || t < s.t) return;
+  s.t = t + (s.state === 'tall' || s.state === 'narrow' ? 500 : 200);
+  ytLayoutStep(ytBars(v));
+}
+const ytLayoutPending = () => !!(yt.lay && (yt.lay.state === 'check' || yt.lay.state === 'probe' || now() < (yt.lay.relayUntil || 0)));
+function ytHolding() { return active === 'yt' && yt.mode !== 'tab' && ytApiOk() && (yt.player.getPlayerState() !== 1 || ytLayoutPending()); }   // paused, buffering, ended, or the player's size not yet decided: nothing new to read
+function ytSettling() { return active === 'yt' && yt.mode !== 'tab' && ytApiOk() && now() - (yt.playSince || 0) < YT_SETTLE_MS; }
 function ytFailed(code) {                                        // the embed cannot play this video: say so, point at the tab fallback
   yt.failed = code || -1; clearTimeout(yt.watch);
   if (yt.mode === 'tab') return;                                 // the hidden embed's error: the shared tab is what is read
@@ -1934,7 +2094,7 @@ function ytLoad() {
   const pre = [...$('ytPreset').options].find(o => o.value && ytId(o.value) === id); $('ytPreset').value = pre ? pre.value : '';
   $('ytOpen').href = `https://www.youtube.com/watch?v=${id}`;
   if (id === yt.id && yt.ready) return true;
-  yt.id = id; yt.failed = 0; $('ytFallback').classList.remove('hot'); ytSay('');
+  yt.id = id; yt.failed = 0; $('ytFallback').classList.remove('hot'); ytSay(''); ytLayoutReset();
   if (yt.mode === 'tab') ytEndShare();                          // that capture was of the old video's tab
   const p = yt.player, f = !p && $('ytBox').querySelector('iframe');
   if (p && typeof p.cueVideoById === 'function') { if (yt.running) p.loadVideoById(id); else p.cueVideoById(id); }
@@ -2133,6 +2293,9 @@ function buildChips() {                                           // quick picks
   $('classFilter').placeholder = list.slice(0, 3).join(', ');
 }
 
+/* The people finder: tiles find the small people at the back of a crowd (a YouTube video) at several times the pose
+   model's time; the webcam keeps the whole frame only unless chosen (the arm's stops want the frame rate). */
+function poseTiles() { const v = $('wPoseTiles').value; return v === 'auto' ? (active === 'yt' ? 4 : 0) : +v; }
 function worldOpts() {
   const nums = (id, n) => { const v = $(id).value.split(',').map(s => parseFloat(s)); return v.length === n && v.every(isFinite) ? v : null; };
   let zone = nums('wZone', 4), band = nums('wBand', 2);
@@ -2143,7 +2306,9 @@ function worldOpts() {
   return { tagSide: Math.max(0.02, parseFloat($('wTag').value) / 100 || 0.16), camH: Math.max(0.1, parseFloat($('wCamH').value) || 1.2),
            depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value,
            staticS: Math.max(0.5, parseFloat($('wStatic').value) || 1.5), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked,
-           depthOn: $('wDepth').checked, view: $('wViewMode').value, labels: $('wLabels').value, mapOn: $('wMap').checked, wristHfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)) };
+           depthOn: $('wDepth').checked, view: $('wViewMode').value, labels: $('wLabels').value, mapOn: $('wMap').checked, wristHfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)),
+           pointScale: +$('wPtSize').value || 1, pointAlpha: +$('wPtAlpha').value || 0.9, cloudStep: +$('wPtStep').value === 1 ? 1 : 2, maskPeople: $('wMaskPeople').checked,
+           poseTiles: poseTiles() };
 }
 async function setWorld(on) {
   world.on = on; $('worldOn').checked = on;
@@ -2157,7 +2322,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-05d').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-06b').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -2177,7 +2342,9 @@ async function setWorld(on) {
   }
 }
 $('worldOn').addEventListener('change', e => { remember('world', e.target.checked); if (active === 'yt') yt.prevWorld = e.target.checked; setWorld(e.target.checked); });
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+for (const id of ['wPtSize', 'wPtAlpha']) $(id + 'V').textContent = (+$(id).value).toFixed(2);   // as the browser restored them
+for (const id of ['wPtSize', 'wPtAlpha']) $(id).addEventListener('input', () => { $(id + 'V').textContent = (+$(id).value).toFixed(2); if (world.mod) world.mod.setOptions(worldOpts()); });   // live, no stats reset
 $('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
 $('wRec').addEventListener('click', () => {
   if (!world.mod || !world.ready || !running) { $('wRecStatus').textContent = 'Start the webcam with the world view on first.'; return; }
@@ -2215,10 +2382,10 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-05d').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-06b').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
-    arm.mod.setBase(armBaseOpt()); arm.mod.setVisible(true); world.mod.setArm(arm.mod); armSrcUi(); remember('arm', true);
+    arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
     if (await arm.mod.autoConnect().catch(() => false)) { $('armSrc').value = 'usb'; armSrcUi(); }
     arm.timer = setInterval(() => { if (!arm.mod) return; $('armStatus').textContent = arm.mod.statusText(); const c = arm.mod.calibration(); $('armCalUse').textContent = c ? `In use: ${c.from.replace(/^LeRobot file /, '')} (remembered)` : 'None in use yet'; $('armCalKept').textContent = c ? `Calibration: ${c.from}, ${c.at}, remembered in this browser (loaded automatically).` : 'No calibration yet: calibrate below or load a LeRobot file.'; }, 500);
   } catch (e) { arm.loading = null; $('armStatus').textContent = `The arm could not load: ${e.message || e}`; $('armOn').checked = false; }
@@ -2226,6 +2393,7 @@ async function setArmOn(on) {
 $('armOn').addEventListener('change', e => setArmOn(e.target.checked));
 $('armView').addEventListener('click', () => { if (world.mod) world.mod.viewArm(); });
 $('armBase').addEventListener('change', () => { if (arm.mod) arm.mod.setBase(armBaseOpt()); });
+$('armReach').addEventListener('change', () => { if (arm.mod) $('armReach').value = arm.mod.setReach(+$('armReach').value || 0.2).toFixed(2); });
 $('armSrc').addEventListener('change', async () => {
   armSrcUi(); if (!arm.mod) return;
   const s = $('armSrc').value;
@@ -2276,12 +2444,12 @@ $('scanPlace').addEventListener('change', () => { if (scan.mod && !scan.mod.setP
 
 /* The 8x8 depth sensor (tof.js, loaded on first use). */
 const tof = { mod: null, timer: 0 };
-function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)), where: $('tofWhere').value }; }
+function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)), where: $('tofWhere').value, noneFar: $('tofNone').value === 'far' }; }
 async function setTofOn(on) {
   $('tofOpts').hidden = !on; clearInterval(tof.timer);
   if (!on) { remember('tof', false); if (tof.mod) await tof.mod.disconnect(true); if (world.mod) world.mod.setTof(null); $('tofPanel').hidden = true; $('main').classList.toggle('dash', !!cam2.video); return; }
   if (!world.mod) { $('tofStatus').textContent = 'The world view is still loading; try again in a moment.'; $('tofOn').checked = false; $('tofOpts').hidden = true; return; }
-  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-05e'); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
+  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-06b'); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
   catch (e) { $('tofStatus').textContent = `The sensor code did not load: ${e.message || e}`; return; }
   remember('tof', true); tof.mod.autoConnect().catch(() => {});
   $('tofPanel').hidden = false; $('main').classList.add('dash');
@@ -2294,7 +2462,7 @@ $('tofConnect').addEventListener('click', async () => {
   if (!tof.mod) return;
   try { await tof.mod.connect(); } catch (e) { $('tofStatus').textContent = `Sensor: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`; }
 });
-for (const id of ['tofOrient', 'tofMirror', 'tofFov', 'tofWhere']) $(id).addEventListener('change', () => { if (tof.mod) tof.mod.setOptions(tofOpts()); });
+for (const id of ['tofOrient', 'tofMirror', 'tofFov', 'tofWhere', 'tofNone']) $(id).addEventListener('change', () => { if (tof.mod) tof.mod.setOptions(tofOpts()); });
 function calSay(t, bad) { $('armCalStatus').textContent = t; $('armCalStatus').classList.toggle('err', !!bad); }
 function calTable() {
   if (!arm.mod || $('armUsbRow').hidden) return;
@@ -2350,59 +2518,122 @@ const armBusy = () => { if (!arm.mod) return false; const s = arm.mod.motionStat
 function stopNow(why) { if (!arm.mod) return; const s = arm.mod.motionState(); if (s.armed) arm.mod.hold(why); else if (s.arming || s.pending) arm.mod.cancelArming(why); else return; motionUi(); }
 // a second click must come 0.7-5 s after the first (a double-click is not a confirmation)
 function confirmed(e, t) { const dt = Date.now() - t; return !!e && e.detail === 1 && dt >= 700 && dt <= 5000; }
+const STOP_KEYS = [['tof', 'stTof', 'the 8x8 sensor'], ['hand', 'stHand', 'hands at the wrist'], ['people', 'stPeople', 'people']];
 function motionUi() {
+  barUi();
   if (!arm.mod) return;
   const s = arm.mod.motionState(), usb = $('armSrc').value === 'usb';
-  $('mArm').disabled = !s.allowed || s.armed || s.arming || !usb; $('mStop').disabled = !s.armed; $('mRelease').disabled = !usb;
-  for (const id of ['mLook', 'mExplore', 'mFollow']) $(id).disabled = !s.armed;
-  $('motionBox').classList.toggle('armed', s.armed);
-  const sf = world.mod && world.mod.armHost ? world.mod.armHost().safety() : {};
-  const live = `stops working: 8x8 sensor ${sf.tofLive ? `yes (${sf.tofSeen} zones see something${sf.tofMasked ? `, ${sf.tofMasked} learned as the gripper` : ''}${sf.tofNear != null ? `, nearest ${sf.tofNear.toFixed(2)} m` : ''})` : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '')}, hands at the wrist ${sf.handLive ? 'yes' : 'no'}, people ${sf.peopleLive ? 'yes' : 'no'}`;
-  $('mStatus').textContent = !s.allowed ? 'Motion off.' : s.arming ? 'Arming…' : !s.armed ? `Not armed.${s.reason ? ' Last: ' + s.reason : ''} · ${live}` :
-    `ARMED${s.mode ? ', ' + s.mode : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''} · ${live}`;
+  $('mArm').disabled = $('cbArm').disabled = !s.allowed || s.armed || s.arming || !usb; $('mStop').disabled = $('cbStop').disabled = !s.armed; $('mRelease').disabled = $('cbRelease').disabled = !usb;
+  for (const id of ['mLook', 'mExplore', 'mFollow', 'mSweep', 'cbLook', 'cbExplore', 'cbFollow', 'cbSweep']) $(id).disabled = !s.armed;
+  for (const b of $('cbJogs').querySelectorAll('button')) { const lock = b.dataset.j === 'gripper' && !s.gripperFree; b.disabled = !s.armed || lock; b.title = lock ? 'The gripper is fixed while the 8x8 stop is on until Learn gripper sweep has run (or switch that stop off)' : b.dataset.j === 'gripper' ? (b.dataset.s > 0 ? 'Open the gripper' : 'Close the gripper') : b.title; }
+  $('cbAllow').checked = $('mAllow').checked = s.allowed;
+  $('motionBox').classList.toggle('armed', s.armed); $('ctlBar').classList.toggle('armed', s.armed);
+  const sf = world.mod && world.mod.armHost ? world.mod.armHost().safety() : {}, st = s.stops || {};
+  for (const [k, id] of STOP_KEYS) $(id).checked = st[k] !== false;
+  const off = STOP_KEYS.filter(([k]) => st[k] === false).map(([, , n]) => n);
+  $('stopsOff').hidden = !off.length;
+  $('stopsOff').textContent = off.length ? `Stops OFF: ${off.join(', ')}. The arm will not hold for ${off.length > 1 ? 'these' : 'this'}: watch it, and keep a hand on Space or Esc. They come back on when the page is reloaded.` : '';
+  const tofSay = st.tof === false ? 'OFF' : sf.tofLive ? (sf.tofBlind ? 'NO (it does not see the gripper: covered?)' : `yes (watches ${sf.tofWatched ?? '?'} zones${sf.tofNear != null ? `, nearest ${sf.tofNear.toFixed(2)} m` : ', nothing there'})`) : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '');
+  const live = `stops: 8x8 sensor ${tofSay}, hands at the wrist ${st.hand === false ? 'OFF' : sf.handLive ? 'yes' : 'no'}, people ${st.people === false ? 'OFF' : sf.peopleLive ? 'yes' : 'no'}`;
+  const say = !s.allowed ? 'Motion off: tick Allow.' : s.arming ? 'Arming…' : !s.armed ? `Not armed.${s.reason ? ' Last: ' + s.reason : ''} · ${live}` :
+    `ARMED${s.mode ? ', ' + s.mode : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''}${s.gripperFree ? '' : ' · gripper fixed (8x8 stop on, no sweep yet)'} · ${live}`;
+  $('mStatus').textContent = say; if (!barMsgHold()) { $('cbMsg').textContent = say; $('cbMsg').classList.remove('err'); }
   // the bar stays while torque is on (after goals stopped the servos still hold their last goal): Release makes it limp
   $('armedBar').hidden = !(s.armed || s.arming || s.torqueOn); $('armedStop').hidden = !(s.armed || s.arming);
-  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + s.mode : ', holding'}${s.reason ? ' · ' + s.reason : ''} · Space or Esc stops`;
+  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + s.mode : ', holding'}${s.reason ? ' · ' + s.reason : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Space or Esc stops`;
   else if (s.torqueOn) $('armedText').textContent = `Not moving, torque still on (holding)${s.reason ? ' · ' + s.reason : ''} · Release (torque off) makes it limp`;
   const t = document.title.replace(/^(ARMED|TORQUE ON) · /, ''); document.title = s.armed || s.arming ? `ARMED · ${t}` : s.torqueOn ? `TORQUE ON · ${t}` : t;
 }
+/* The control bar mirrors the cards' controls (World view card): it drives the same functions. */
+let barMsgUntil = 0;
+const barMsgHold = () => Date.now() < barMsgUntil;
+function barSay(t, bad) { $('cbMsg').textContent = t; $('cbMsg').classList.toggle('err', !!bad); barMsgUntil = Date.now() + 6000; }
+function barUi() {
+  $('cbTof').checked = $('tofOn').checked; $('cbDepth').checked = $('wDepth').checked && $('wCloud').checked;
+  $('cbTofConn').hidden = !($('tofOn').checked && tof.mod && !tof.mod.connected());
+  const usbOn = !!(arm.mod && $('armSrc').value === 'usb' && arm.mod.stats().src === 'usb');
+  $('cbConnect').textContent = usbOn ? 'Arm connected' : 'Connect arm…'; $('cbConnect').disabled = usbOn;
+  for (const [, id] of STOP_KEYS) $(id).disabled = !arm.mod;
+  $('cbAllow').disabled = !arm.mod || !usbOn;
+}
 setInterval(motionUi, 250);
+$('ctlBar').hidden = MOBILE;                          // a computer with USB: the bar; phones have no Web Serial
+$('scanOn').checked = false; for (const [, id] of STOP_KEYS) $(id).checked = true;   // the room scan off and every stop on, whatever the browser restored
 $('mAllow').addEventListener('change', e => { if (arm.mod) arm.mod.allowMotion(e.target.checked); motionUi(); });
-$('mArm').addEventListener('click', async e => {
+async function armClick(e, btn) {
   if (!arm.mod) return;
   // the stops (people in reach, hands at the wrist) need §2's analysis running on its own camera: not paused, not lent to
   // section 1's YouTube video (whose people would be taken for people near the arm)
-  if (robotHeld()) { calSay(active === 'yt' || yt.running ? 'Section 1 has the analysis (a YouTube video): press Run in section 2 (Source) first, so the 3D view and the stops watch this camera again.' : 'The analysis is paused: press Run (Source) first, so the stops watch the camera.', true); return; }
+  if (robotHeld()) { const t = active === 'yt' || yt.running ? 'Section 1 has the analysis (a YouTube video): press Run in section 2 (Source) first, so the 3D view and the stops watch this camera again.' : 'The analysis is paused: press Run (Source) first, so the stops watch the camera.'; calSay(t, true); barSay(t, true); return; }
   if (!confirmed(e, armConfirm)) {
     if (e.detail !== 1 || Date.now() - armConfirm < 700) return;
-    armConfirm = Date.now(); $('mArm').textContent = 'Clear around it? Click again'; setTimeout(() => { $('mArm').textContent = 'Arm…'; }, 5000); return;
+    armConfirm = Date.now(); btn.textContent = 'Clear around it? Click again'; setTimeout(() => { $('mArm').textContent = $('cbArm').textContent = 'Arm…'; }, 5000); return;
   }
-  armConfirm = 0; $('mArm').textContent = 'Arm…';
-  try { await arm.mod.armMotion(); calSay('Armed: holding where it is. Start a script, or STOP / Space / Esc to hold.'); } catch (err) { calSay(err.message || String(err), true); }
+  armConfirm = 0; $('mArm').textContent = $('cbArm').textContent = 'Arm…';
+  try { await arm.mod.armMotion(); const t = 'Armed: holding where it is. Move a joint, start a mode, or STOP / Space / Esc to hold.'; calSay(t); barSay(t); } catch (err) { calSay(err.message || String(err), true); barSay(err.message || String(err), true); }
   motionUi();
-});
-$('mStop').addEventListener('click', () => stopNow('STOP pressed'));
-$('armedStop').addEventListener('click', () => stopNow('STOP pressed (bar)'));
-$('mRelease').addEventListener('click', async e => {
+}
+async function releaseClick(e, btn) {
   if (!arm.mod) return;
   if (!confirmed(e, relConfirm)) {
     if (e.detail !== 1 || Date.now() - relConfirm < 700) return;
-    stopNow('Release pressed'); relConfirm = Date.now(); $('mRelease').textContent = 'Holding it? Click again';
-    setTimeout(() => { $('mRelease').textContent = 'Release (torque off)…'; }, 5000);
-    calSay('The arm will go limp and fall if nothing holds it. Hold it, then click again within 5 s.'); return;
+    stopNow('Release pressed'); relConfirm = Date.now(); btn.textContent = 'Holding it? Click again';
+    setTimeout(() => { $('mRelease').textContent = 'Release (torque off)…'; $('cbRelease').textContent = 'Release…'; }, 5000);
+    const t = 'The arm will go limp and fall if nothing holds it. Hold it, then click again within 5 s.'; calSay(t); barSay(t); return;
   }
-  relConfirm = 0; $('mRelease').textContent = 'Release (torque off)…';
-  try { const ok = await arm.mod.releaseMotion(); calSay(ok.every(Boolean) ? 'Torque off on all 6 servos.' : `Torque off NOT confirmed by servo(s) ${ok.map((v, k) => v ? null : k + 1).filter(Boolean).join(', ')}: try again, or switch the arm's power off.`, !ok.every(Boolean)); }
-  catch (err) { calSay(`Release failed: ${err.message || err}. Switch the arm's power off if it is still stiff.`, true); }
+  relConfirm = 0; $('mRelease').textContent = 'Release (torque off)…'; $('cbRelease').textContent = 'Release…';
+  try { const ok = await arm.mod.releaseMotion(); const t = ok.every(Boolean) ? 'Torque off on all 6 servos.' : `Torque off NOT confirmed by servo(s) ${ok.map((v, k) => v ? null : k + 1).filter(Boolean).join(', ')}: try again, or switch the arm's power off.`; calSay(t, !ok.every(Boolean)); barSay(t, !ok.every(Boolean)); }
+  catch (err) { const t = `Release failed: ${err.message || err}. Switch the arm's power off if it is still stiff.`; calSay(t, true); barSay(t, true); }
+  motionUi();
+}
+$('mArm').addEventListener('click', e => armClick(e, $('mArm')));
+$('cbArm').addEventListener('click', e => armClick(e, $('cbArm')));
+$('mStop').addEventListener('click', () => stopNow('STOP pressed'));
+$('cbStop').addEventListener('click', () => stopNow('STOP pressed (control bar)'));
+$('armedStop').addEventListener('click', () => stopNow('STOP pressed (bar)'));
+$('mRelease').addEventListener('click', e => releaseClick(e, $('mRelease')));
+$('cbRelease').addEventListener('click', e => releaseClick(e, $('cbRelease')));
+function runMode(mode) { try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); barSay(e.message || String(e), true); } motionUi(); }
+for (const [id, mode] of [['cbLook', 'look'], ['cbExplore', 'explore'], ['cbFollow', 'follow'], ['cbSweep', 'sweep'], ['mSweep', 'sweep']]) $(id).addEventListener('click', () => runMode(mode));
+$('cbJogs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-j]'); if (!b || !arm.mod) return;
+  const step = +(document.querySelector('input[name=cbStep]:checked') || {}).value || 5;
+  try { arm.mod.jog(b.dataset.j, +b.dataset.s * step); } catch (err) { barSay(err.message || String(err), true); calSay(err.message || String(err), true); }
   motionUi();
 });
-for (const [id, mode] of [['mLook', 'look'], ['mExplore', 'explore'], ['mFollow', 'follow']]) $(id).addEventListener('click', () => { try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); } motionUi(); });
+$('cbAllow').addEventListener('change', e => { $('mAllow').checked = e.target.checked; if (arm.mod) arm.mod.allowMotion(e.target.checked); motionUi(); });
+for (const [k, id] of STOP_KEYS) $(id).addEventListener('change', e => { if (arm.mod) arm.mod.setStop(k, e.target.checked); motionUi(); });
+$('cbConnect').addEventListener('click', async () => {
+  try {
+    const fresh = !arm.mod;
+    if (!world.on) { remember('world', true); await setWorld(true); }
+    if (!$('armOn').checked || !arm.mod) { $('armOn').checked = true; await setArmOn(true); }
+    if (!arm.mod) { barSay($('armStatus').textContent || 'The arm did not load.', true); return; }
+    if (arm.mod.stats().src === 'usb') { $('armSrc').value = 'usb'; armSrcUi(); barSay('Arm connected over USB.'); return; }
+    if (fresh) { barSay('The arm is loaded: click Connect arm again to choose its USB port.'); return; }   // the chooser needs a fresh click
+    $('armSrc').value = 'usb'; armSrcUi(); await arm.mod.setSource('usb'); barSay('Arm connected over USB.');
+  } catch (e) { barSay(`Arm: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`, true); if (arm.mod && !armBusy()) { $('armSrc').value = 'sim'; armSrcUi(); arm.mod.setSource('sim').catch(() => {}); } }
+  motionUi();
+});
+$('cbTof').addEventListener('change', async e => {
+  const on = e.target.checked;
+  if (on && !world.on) { remember('world', true); await setWorld(true); }
+  $('tofOn').checked = on; await setTofOn(on); motionUi();
+});
+$('cbTofConn').addEventListener('click', async () => { if (!tof.mod) return; try { await tof.mod.connect(); } catch (e) { barSay(`Sensor: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`, true); } });
+$('cbDepth').addEventListener('change', async e => {
+  const on = e.target.checked;
+  if (on && !world.on) { remember('world', true); await setWorld(true); }
+  for (const id of ['wDepth', 'wCloud']) if ($(id).checked !== on) { $(id).checked = on; $(id).dispatchEvent(new Event('change')); }
+  motionUi();
+});
+for (const [id, mode] of [['mLook', 'look'], ['mExplore', 'explore'], ['mFollow', 'follow']]) $(id).addEventListener('click', () => runMode(mode));
 $('mSpeed').addEventListener('input', () => { $('mSpeedV').textContent = $('mSpeed').value; if (arm.mod) arm.mod.setSpeed(+$('mSpeed').value); });
 window.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Escape') && armBusy()) { e.preventDefault(); stopNow(`${e.key === ' ' ? 'Space' : 'Esc'} pressed`); } }, true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopNow('the tab is hidden'); });
 window.addEventListener('blur', () => stopNow('the page lost focus'));
 // controls that open a chooser or a file dialog take the keyboard away: hold first
-document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select, input[type=file], #tofConnect, #armConnect, #btnScreen, #btnFile, #btnCam, #btnCam2, #wRecal')) stopNow('a menu or chooser was opened'); }, true);
+document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select, input[type=file], #tofConnect, #armConnect, #cbConnect, #cbTofConn, #btnScreen, #btnFile, #btnCam, #btnCam2, #wRecal')) stopNow('a menu or chooser was opened'); }, true);
 $('armCalForget').addEventListener('click', () => { if (arm.mod) { try { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } catch (err) { calSay(err.message || String(err), true); } } });
 
 $('btnCam').addEventListener('click', () => { remember('cam', true); startStream('cam'); });
@@ -2412,6 +2643,10 @@ $('btnYt').addEventListener('click', ytRun);
 $('ytStop').addEventListener('click', () => { ytEndShare(); ytSay('Sharing stopped.'); });
 $('ytShareTab').addEventListener('click', ytShareTab);
 $('ytLoad').addEventListener('click', ytLoad);
+$('ytShield').addEventListener('click', ytToggle); $('ytPP').addEventListener('click', ytToggle);
+$('ytMute').addEventListener('click', () => { if (!ytApiOk()) return; if (yt.player.isMuted()) yt.player.unMute(); else yt.player.mute(); ytCtl(); });
+$('ytSeek').addEventListener('input', () => { yt.seeking = true; ytCtl(); });
+$('ytSeek').addEventListener('change', () => { yt.seeking = false; if (ytApiOk()) yt.player.seekTo(+$('ytSeek').value, true); ytCtl(); });
 $('ytUrl').addEventListener('keydown', e => { if (e.key === 'Enter') ytLoad(); });
 $('ytPreset').addEventListener('change', () => { const v = $('ytPreset').value; if (v) { $('ytUrl').value = v; ytLoad(); } else { $('ytUrl').focus(); $('ytUrl').select(); } });
 $('worldCanvas').addEventListener('pointerdown', () => { yt.dragged = true; });
@@ -2756,14 +2991,14 @@ runUi(); setInterval(runUi, 300);
   await startSample();
   restoreSession().catch(e => console.error(e));
 })();
-/* Bring back what was on last time in this browser: the world view, the sensor, the arm (its port and calibration
-   reconnect themselves), and the webcam. Nothing is restored for a first visit. */
+/* Bring back what was on last time in this browser: the world view and the arm (on by default on a computer), the
+   sensor, the arm's port and calibration (they reconnect themselves), and the webcam. */
 async function restoreSession() {
-  const r = remembered(); if (!r.world || MOBILE) return;
+  const r = remembered(); if (r.world === false || MOBILE) return;   // on a computer the 3D view and the arm are on unless turned off last time
   $('worldOn').checked = true; await setWorld(true);
   if (!world.mod) return;
   if (r.tof) { $('tofOn').checked = true; await setTofOn(true); }
-  if (r.arm) { $('armOn').checked = true; await setArmOn(true); }
+  if (r.arm !== false) { $('armOn').checked = true; await setArmOn(true); }
   if (r.cam && !running) startStream('cam');
   if (r.cam2) { await listCam2(); if ($('cam2Sel').value) startCam2(); }
 }

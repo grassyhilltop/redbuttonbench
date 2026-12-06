@@ -33,9 +33,11 @@ const A = {
 };
 const MAT = new THREE.MeshStandardMaterial({ color: 0xf1ede4, roughness: 0.6, metalness: 0.0 });     // the printed parts: white PLA
 const SERVO = new THREE.MeshStandardMaterial({ color: 0x1b1c1f, roughness: 0.45, metalness: 0.1 });  // STS3215 servos: black
-// The arm's reach, drawn round its base: a cylinder 0.55 m in radius (the SO-101 reaches about 0.42 m, plus a margin)
-// and 0.9 m high. It turns red while any joint of a person is inside it. Display only.
-const REACH_M = 0.55, REACH_H = 0.9;
+// The person keep-out, drawn round the arm's base: a cylinder 0.9 m high, 0.20 m in radius by default (tight round the
+// arm's footprint, so someone working beside it does not stop it; the SO-101 itself reaches about 0.42 m, so a hand
+// can be hit outside the cylinder), set by setReach. It turns red while any joint of a person is inside it.
+let REACH_M = 0.20; const REACH_H = 0.9;
+export function setReach(r) { if (!(r > 0)) return REACH_M; REACH_M = Math.max(0.1, Math.min(0.8, r)); if (A.reachGroup) { A.reachGroup.scale.set(REACH_M, 1, REACH_M); A.host.markDirty(); } return REACH_M; }
 const KPN = ['nose', 'left eye', 'right eye', 'left ear', 'right ear', 'left shoulder', 'right shoulder', 'left elbow', 'right elbow', 'left wrist', 'right wrist', 'left hip', 'right hip', 'left knee', 'right knee', 'left ankle', 'right ankle'];
 
 /* ---------- loading ---------- */
@@ -78,9 +80,9 @@ export async function init(host, onStatus = () => {}) {
   A.inner.add(robot); A.root.add(A.inner); host.scene.add(A.root);
   A.reachMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.05, side: THREE.DoubleSide, depthWrite: false });
   A.ringMat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.8 });
-  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(REACH_M, REACH_M, REACH_H, 48, 1, true), A.reachMat); cyl.position.y = REACH_H / 2;
-  const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 64 }, (_, i) => new THREE.Vector3(REACH_M * Math.cos(i / 64 * 2 * Math.PI), 0.005, REACH_M * Math.sin(i / 64 * 2 * Math.PI)))), A.ringMat);
-  A.reachGroup = new THREE.Group(); A.reachGroup.add(cyl, ring); A.root.add(A.reachGroup); A.reach = { inside: [] };
+  const cyl = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, REACH_H, 48, 1, true), A.reachMat); cyl.position.y = REACH_H / 2;   // unit radius, scaled to REACH_M
+  const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 64 }, (_, i) => new THREE.Vector3(Math.cos(i / 64 * 2 * Math.PI), 0.005, Math.sin(i / 64 * 2 * Math.PI)))), A.ringMat);
+  A.reachGroup = new THREE.Group(); A.reachGroup.add(cyl, ring); A.reachGroup.scale.set(REACH_M, 1, REACH_M); A.root.add(A.reachGroup); A.reach = { inside: [] };
   A.robot = robot; A.ready = true; A.size = box.getSize(new THREE.Vector3());
   // the wrist camera's view (OpenCV frame: z forward, x right, y down) and the 8x8 sensor's beside it, as frustums that
   // ride on the camera link
@@ -125,11 +127,12 @@ export function wristPose() {
 // Without a tag the origin is the point on the plane below the camera (y straight ahead).
 export function setBase(b) { A.base = b; place(); }
 // Without a tag the default is a laptop on a desk: the arm clamped to the desk on the person's left (the camera's
-// right), level with the laptop, its front towards the person, on the desk top 25 cm below the camera.
+// right), 23 cm right of the camera and 12 cm ahead of it, its front towards the person, on the desk top 25 cm below
+// the camera (moved 15 cm towards the camera's left on 5 Dec, to where the test arm stands).
 function baseNow() {
   const c = A.host.calib(), tag = c && c.mode === 'tag';
   const deskZ = !tag && c && c.camHeight > 0.4 ? c.camHeight - 0.25 : 0;
-  let b = A.base ? A.base.slice() : tag ? [0, 0.25, -90] : [0.38, 0.12, 90];
+  let b = A.base ? A.base.slice() : tag ? [0, 0.25, -90] : [0.23, 0.12, 90];
   if (b.length === 3) b = [b[0], b[1], b[2], A.base ? (tag ? 0 : deskZ) : deskZ];   // x, y, yaw, height of the surface it stands on
   return { b, by: tag ? 'tag' : 'assumed' };
 }
@@ -183,7 +186,7 @@ export async function setSource(src, arg) {
     usbLoop().catch(e => {
       if (A.port !== port) return;                     // an old connection's loop: leave the new one alone
       A.err = `USB: ${e.message || e}`;
-      if (A.motion.armed || A.motion.arming) { A.motion.armed = A.motion.arming = false; A.motion.mode = null; mlog('USB lost while armed: the servos keep their last goal with torque on; reconnect and Release, or switch their power off'); }
+      if (A.motion.armed || A.motion.arming) { endSweep(); A.motion.armed = A.motion.arming = false; A.motion.mode = null; mlog('USB lost while armed: the servos keep their last goal with torque on; reconnect and Release, or switch their power off'); }
       A.src = 'sim'; stopSource();
     });
   } else if (src === 'feed') {
@@ -305,7 +308,7 @@ async function usbLoop() {
     }
     if (A.motion.armed && A.port === port) {
       try { await motionTick(raw); }
-      catch (e) { A.motion.armed = false; A.motion.mode = null; A.motion.reason = `motion stopped: ${e.message || e}`; mlog(`${A.motion.reason} (torque may still be on, holding the last goal)`); }
+      catch (e) { endSweep(); A.motion.armed = false; A.motion.mode = null; A.motion.reason = `motion stopped: ${e.message || e}`; mlog(`${A.motion.reason} (torque may still be on, holding the last goal)`); }
     }
     const wait = 33 - (now() - t0); if (wait > 0) await sleep(wait);
   }
@@ -378,7 +381,7 @@ export function releaseTorque() {
   return job(async () => { stopGoals('torque off'); const ok = []; for (const id of IDS) ok.push(!!await txrx(torqueOffPacket(id), id, 0, 30)); if (A.servos) A.servos.forEach((s, k) => { if (ok[k]) s.torque = 0; }); A.motion.torqueOn = !ok.every(Boolean) && !!A.motion.torqueOn; return ok; });
 }
 function calUnlocked() { if (A.motion.armed || A.motion.arming || A.motion.pending) throw new Error('the arm is armed: press STOP, then Release (torque off) or untick Allow motion before changing the calibration'); }
-function stopGoals(why) { const m = A.motion; if (m.arming || m.pending) m.abort = why; if (m.armed) { m.armed = false; m.mode = null; m.script = null; m.need = null; mlog(`${why}: goals stopped`); } }
+function stopGoals(why) { const m = A.motion; if (m.arming || m.pending) m.abort = why; endSweep(); if (m.armed) { m.armed = false; m.mode = null; m.script = null; m.need = null; mlog(`${why}: goals stopped`); } }
 export function setMiddle() {
   calUnlocked();
   if (!A.raw || A.raw.some(v => v == null)) throw new Error('no position from every servo yet');
@@ -433,13 +436,16 @@ export function calRows() {                          // for the page's table
    the wrist camera goes lower (forward kinematics on the URDF) once it is under the desk margin. The servo sees the
    error it needs to hold the arm up; a joint that falls more than 12° behind its goal is blocked or overloaded and
    the arm holds. Holding = the commanded pose stops where it is (torque stays on).
-   The arm holds when: STOP, Space or Esc; the page loses focus or is hidden; a hand within 35 cm of the gripper;
-   anything within 10 cm of the 8x8 sensor (or the sensor covered); a person inside the arm's reach; a servo not
-   answering or reading nonsense; a stop that was working when the mode started stops reporting. Scripted modes need
-   the 8x8 sensor on the wrist and reporting; it learns the gripper's own returns when the arm is armed (only then), and
-   a mode starts only with that learning still in use, if it learned no more than 22 zones in one patch with nothing
-   flickering within 15 cm, and if it now sees nothing else within 15 cm. Disarms after 10 minutes. Release turns the torque off (the arm drops:
-   hold it). Never writes the servos' memory (EEPROM). */
+   The arm holds when: STOP, Space or Esc; the page loses focus or is hidden; a servo not answering or reading
+   nonsense; a joint falling behind; and, for each of the three sensor stops that is on (setStop; all on at load):
+   - 8x8 sensor: anything within 10 cm in the zones it watches (tof.js: the zones clear at arming), or the sensor
+     covered; it must be on the wrist and reporting to start, with the learning from this arming still in use, at
+     least 12 watched zones, and nothing within 15 cm;
+   - hands at the wrist: a hand within 35 cm of the gripper (wrist camera);
+   - people in reach: a joint of a person inside the keep-out cylinder round the base;
+   and when a stop that was working when the mode started stops reporting. A stop switched off is not checked at all:
+   for live tests where the operator watches and holds Space or Esc. Disarms after 10 minutes. Release turns the
+   torque off (the arm drops: hold it). Never writes the servos' memory (EEPROM). */
 const TORQUE_LIMIT = 300, ACCEL = 30, SOFT = 0.05, ARM_MINUTES = 10;
 const TRACK_DEG = { shoulder_pan: 12, shoulder_lift: 12, elbow_flex: 12, wrist_flex: 12, wrist_roll: 15, gripper: 30 };
 const DESK_MARGIN = 0.03;                             // metres above the base's underside that the gripper may not go below
@@ -564,53 +570,119 @@ export function armMotion() {
       throw new Error(`${e.message}${!fault && prevTq.some(Boolean) ? ' (servos that had torque on before keep holding)' : ''}${unconf.length ? `; torque off NOT confirmed by servo(s) ${unconf.join(', ')}: switch the arm's power off` : ''}`);
     }
     m.arming = false; m.armed = true; m.torqueOn = true; A.caps = []; A.servoErr.fill(0); m.armedAt = now(); m.reason = ''; m.mode = null; m.script = null; m.lastT = 0; m.missed = 0; m.need = null;
-    m.cmd = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])]));
+    m.cmd = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])])); m.armGrip = m.cmd.gripper; m.gripMovedAt = null;   // where the 8x8 learns the gripper
     m.target = { ...m.cmd };
     // the 8x8 learns the gripper now (only now); a mode starts only with this learning still in use
     const learned = A.host.tofBaseline ? A.host.tofBaseline() : -1, g0 = safetyNow();
     m.tofLearnId = (learned >= 0 || testSafety) && g0.tofLive && g0.tofLearnId && !g0.tofLearnAuto ? g0.tofLearnId : null;   // testSafety: simulated tests (it already overrides every stop)
-    mlog(`armed: holding the measured pose${m.tofLearnId ? `; the 8x8 learned ${learned} zones as the gripper` : '; the 8x8 learned nothing (not reporting): arm again with it on to start a mode'}`); return true;
+    mlog(`armed: holding the measured pose${m.tofLearnId ? `; the 8x8 stop watches ${g0.tofWatched} zones (clear for 3 s; not the gripper's ${learned} or the ${g0.tofEdge || 0} at its edge)` : `; the 8x8 learned nothing (not reporting)${stopOn.tof ? ': arm again with it on to start a mode, or switch its stop off' : ''}`}`); return true;
   } finally { m.pending = false; } }).finally(() => { m.pending = false; });   // also when the job never ran (disconnected)
 }
 export function hold(reason = 'stop') {             // the commanded pose stops where it is; torque stays on
   const m = A.motion; if (!m.armed) return;
-  m.mode = null; m.script = null; m.need = null; m.reason = reason;
+  endSweep(); m.mode = null; m.script = null; m.need = null; m.reason = reason;
   m.target = m.cmd ? { ...m.cmd } : { ...A.rad };
   mlog(`hold: ${reason}`);
 }
 export function disarm(reason = 'disarmed') { const m = A.motion; if (!m.armed) return; hold(reason); m.armed = false; mlog(`${reason} (torque stays on, holding the last pose)`); }
 // Torque off on every servo. Goals stop first (a goal write would switch torque back on). Returns which servos confirmed.
-export async function releaseMotion() { const m = A.motion; m.armed = false; m.mode = null; m.script = null; m.need = null; const ok = await releaseTorque(); mlog(ok.every(Boolean) ? 'released: torque off' : `release NOT confirmed by servo(s) ${IDS.filter((_, k) => !ok[k]).join(', ')}`); return ok; }
+export async function releaseMotion() { const m = A.motion; endSweep(); m.armed = false; m.mode = null; m.script = null; m.need = null; const ok = await releaseTorque(); mlog(ok.every(Boolean) ? 'released: torque off' : `release NOT confirmed by servo(s) ${IDS.filter((_, k) => !ok[k]).join(', ')}`); return ok; }
 export function cancelArming(why = 'stopped') { const m = A.motion; if (m.arming || m.pending) m.abort = why; }
 export function setSpeed(degPerS) { A.motion.maxDegPerS = Math.max(3, Math.min(45, degPerS)); }
 function safetyNow() { return testSafety || (A.host.safety ? A.host.safety() : {}); }
-const TOF_KNOWN_MAX = 22, START_CLEAR_M = 0.15;   // zones the 8x8 may learn at arming (the gripper: about 17); clearance to start
-export function startMode(mode) {
+/* The three sensor stops, each of which the operator can switch off for a live test (all on when the page loads; the
+   page shows a banner while any is off). A stop that is off is not checked at all: not to start, not while moving. */
+const STOP_NAMES = { tof: 'the 8x8 sensor', hand: 'hands at the wrist', people: 'people in reach' };
+const stopOn = { tof: true, hand: true, people: true };
+export function setStop(k, on) {
+  if (!(k in stopOn) || stopOn[k] === !!on) return;
+  stopOn[k] = !!on; mlog(`stop ${on ? 'on' : 'OFF'}: ${STOP_NAMES[k]}`);
+  const m = A.motion, sf = eff(safetyNow());
+  if (k === 'tof' && !on && m.mode === 'sweep') { hold('the 8x8 stop was switched off mid-sweep: the gripper sweep needs it on, so it does not count'); return; }
+  if (k === 'tof' && on && m.mode) { hold('the 8x8 stop was switched on mid-run: start again so its checks run'); return; }   // its start checks and the gripper lock apply from the next start
+  if (m.need) { if (k === 'hand') m.need.hands = !!sf.handLive; if (k === 'people') m.need.people = !!sf.peopleLive; }   // switched on mid-run: kept to while it works
+}
+export function stops() { return { ...stopOn }; }
+function eff(sf) {                                   // what the motion sees: the stops that are off report nothing
+  const o = { ...sf };
+  if (!stopOn.tof) o.tofNear = null;
+  if (!stopOn.hand) { o.hand = null; o.handLive = false; }
+  if (!stopOn.people) { o.personInReach = null; o.peopleLive = false; }
+  return o;
+}
+function stopsSay(need) {
+  const on = [stopOn.tof ? '8x8 sensor' : null, need.hands ? 'hands at the wrist' : null, need.people ? 'people in reach' : null].filter(Boolean);
+  const off = Object.keys(stopOn).filter(k => !stopOn[k]).map(k => STOP_NAMES[k]);
+  return `stops: ${on.length ? on.join(', ') : 'none of the sensor stops'}${off.length ? `; OFF: ${off.join(', ')}` : ''}`;
+}
+const TOF_MIN_WATCHED = 12, START_CLEAR_M = 0.15;   // zones the 8x8 must watch (tof.js MIN_WATCHED); clearance to start
+// `gone` (tof.js): a gripper zone shows nothing at the start of its band. Only meaningful with the gripper exactly where it
+// was at arming, and still for 1 s (the 8-frame window then has no frame with the jaw elsewhere).
+const goneNow = sf => { const m = A.motion; return stopOn.tof && sf.tofGone > 0 && m.armGrip != null && Math.abs(m.cmd.gripper - m.armGrip) < 1e-6 && (m.gripMovedAt == null || now() - m.gripMovedAt > 1000); };
+const GONE_SAY = sf => `something the 8x8 sensor learned as the gripper when the arm was armed has gone (${sf.tofGone} zone${sf.tofGone > 1 ? 's' : ''}: a hand held by the jaws, or in front of them, through the 3 s?)`;
+function checkStart(mode) {
   const m = A.motion; if (!m.armed) throw new Error('arm first');
-  const sf = safetyNow();
+  if (m.arming || m.pending) throw new Error('still arming');
+  const sf = eff(safetyNow());
   if (sf.hidden || sf.focused === false) throw new Error('the page must be in front and focused (so Space and Esc reach it)');
-  if (!sf.tofLive) throw new Error(`the 8x8 sensor on the wrist must be reporting: it is the close-range stop${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`);
   if (mode === 'follow' && !sf.handTargetLive) throw new Error('Follow needs the webcam running with hands on');
-  // The 8x8 learned the gripper when the arm was armed; starting never re-learns it, so a hand (or anything) close
-  // to the sensor now is an obstacle, not part of the gripper.
-  if (!m.tofLearnId || sf.tofLearnId !== m.tofLearnId) throw new Error('the 8x8 sensor has not learned the gripper since the arm was armed (it was not reporting then, or it was reconnected since): Release, and arm again with the sensor reporting');
-  if (sf.tofMasked != null && sf.tofMasked > TOF_KNOWN_MAX) throw new Error(`when the arm was armed the 8x8 sensor saw something within 16 cm in ${sf.tofMasked} zones (the gripper fills about 17): glare or something near the gripper. Clear it, Release, and arm again`);
-  if (sf.tofParts > 1) throw new Error(`when the arm was armed the 8x8 sensor saw something within 16 cm apart from the gripper (${sf.tofParts} separate patches): clear it, Release, and arm again`);
-  if (sf.tofFlicker && sf.tofFlicker.length) throw new Error(`when the arm was armed the 8x8 sensor had returns coming and going within 15 cm in zone${sf.tofFlicker.length > 1 ? 's' : ''} ${sf.tofFlicker.join(', ')} (glare, or something passing): a mode would stop at random. Clear it, Release, and arm again`);
-  if (sf.tofSeen != null && sf.tofSeen < 8) throw new Error(`the 8x8 sensor sees almost nothing (${sf.tofSeen} zones): is it covered? Point it at the room, then start`);
-  if (sf.tofNear != null && sf.tofNear < START_CLEAR_M) throw new Error(`something is ${sf.tofNear.toFixed(2)} m from the 8x8 sensor (it must be ${START_CLEAR_M * 100} cm or more to start): clear it, then start${sf.tofForgot ? ` (the sensor lost sight of the gripper in ${sf.tofForgot} zone${sf.tofForgot > 1 ? 's' : ''} since arming, so if nothing is there, Release and arm again)` : ''}`);
+  if (mode === 'sweep' && !stopOn.tof) throw new Error('the gripper sweep teaches the 8x8 stop where the jaws go: switch that stop on first');
+  if (mode === 'sweep' && m.sweptId && m.sweptId === m.tofLearnId) throw new Error("the jaws' path is already learned for this arming (one sweep per arming): Release and arm again to learn it afresh");
+  if (mode === 'sweep' && stopOn.hand && !sf.handLive) throw new Error("the gripper sweep needs the wrist camera's hand stop working (while the jaws move, the 8x8 stop counts a hand beside them late): start the wrist camera with hands on, or switch the hand stop off for this test");
+  if (stopOn.tof) {
+    if (!sf.tofLive) throw new Error(`the 8x8 sensor on the wrist must be reporting: it is the close-range stop${sf.tofWhy ? ` (${sf.tofWhy})` : ''}; or switch the 8x8 stop off for this test`);
+    // The 8x8 learned the gripper when the arm was armed; starting never re-learns it, so a hand (or anything) close
+    // to the sensor now is an obstacle, not part of the gripper.
+    if (!m.tofLearnId || sf.tofLearnId !== m.tofLearnId) throw new Error('the 8x8 sensor has not learned the gripper since the arm was armed (it was not reporting then, or it was reconnected since): Release, and arm again with the sensor reporting');
+    if (!sf.tofGrip) throw new Error('when the arm was armed the 8x8 sensor did not see the gripper (on the wrist it always should): it may be covered, or not looking along the jaws. Fix that, Release, and arm again, or switch the 8x8 stop off for this test');
+    if (sf.tofBlind) throw new Error('the 8x8 sensor no longer sees the gripper where it was at arming (covered, fogged or knocked?): clear it, then start; or switch the 8x8 stop off for this test');
+    if (goneNow(sf)) throw new Error(`${GONE_SAY(sf)}: Release, and arm again with hands away from the gripper; or switch the 8x8 stop off for this test`);
+    if (sf.tofParts > 1) throw new Error('when the arm was armed the 8x8 sensor saw something near it besides the gripper through the 3 s (a hand held there?): clear it, Release, and arm again; or switch the 8x8 stop off for this test');
+    if (sf.tofWatched != null && sf.tofWatched < TOF_MIN_WATCHED && sf.tofRefl === false) throw new Error(`the 8x8 sensor reports no reflectance (the stock firmware), so the gripper's glare reads as objects and its stop could watch only ${sf.tofWatched} zones (it needs ${TOF_MIN_WATCHED}): flash the airqual firmware, or switch the 8x8 stop off for this test`);
+    if (sf.tofWatched != null && sf.tofWatched < TOF_MIN_WATCHED) throw new Error(`when the arm was armed the 8x8 sensor had a clear view (nothing within 20 cm for 3 s) in only ${sf.tofWatched} zones, and its stop watches only those: it needs ${TOF_MIN_WATCHED}. Clear what is near the gripper, Release, and arm again, or switch the 8x8 stop off for this test`);
+    if (sf.tofNear != null && sf.tofNear < START_CLEAR_M) throw new Error(`something is ${sf.tofNear.toFixed(2)} m from the 8x8 sensor (it must be ${START_CLEAR_M * 100} cm or more to start): clear it, then start`);
+  }
   const why = holdReason(sf); if (why) throw new Error(`not started: ${why}`);
+  return sf;
+}
+export function startMode(mode) {
+  let sf = checkStart(mode); const m = A.motion;
+  if (m.mode === 'sweep') { hold(`gripper sweep cut short by ${mode}`); sf = checkStart(mode); }   // undone: checked again against the floors that now apply
+  if (mode === 'sweep' && A.host.tofSweep && A.host.tofSweep(true) < 0) throw new Error('the 8x8 sensor could not start the gripper sweep (one sweep per arming: Release and arm again to learn it afresh)');
   m.need = { hands: !!sf.handLive, people: !!sf.peopleLive };   // stops working now must keep working
   m.mode = mode; m.reason = ''; m.script = { i: 0, t0: now(), start: { ...m.cmd } };
-  mlog(`start: ${mode} (stops: 8x8 sensor${m.need.hands ? ', hands at the wrist' : ''}${m.need.people ? ', people in reach' : ''})`);
+  mlog(`start: ${mode} (${stopsSay(m.need)})`);
+}
+/* One joint by deg degrees from where it is going (clicks add up), at the top speed, inside its soft limits; the same
+   checks as a mode. The gripper: + opens. */
+export function jog(joint, deg) {
+  const m = A.motion; if (!JOINTS.includes(joint)) throw new Error(`no joint ${joint}`);
+  let sf = checkStart('jog'), from = m.mode === 'jog' && m.target ? m.target : m.cmd; const [lo, hi] = softLimits(joint);
+  if (joint === 'gripper' && !gripperFree()) throw new Error('the gripper is fixed: the 8x8 stop is on and Learn gripper sweep has not run since arming (run it, or switch the 8x8 stop off)');
+  // inside the soft limits; a joint that starts outside them (arming accepts a little slack) may only move back in
+  const to = f => Math.max(Math.min(lo, f), Math.min(Math.max(hi, f), f + deg * Math.PI / 180));
+  if (Math.abs(to(from[joint]) - from[joint]) < 1e-4) throw new Error(`${joint.replace('_', ' ')} is at its soft limit that way`);
+  if (m.mode === 'sweep') { hold('gripper sweep cut short by a Move click'); sf = checkStart('jog'); from = m.cmd; }   // undone: checked again against the floors that now apply
+  const t = to(from[joint]);
+  if (m.mode !== 'jog') { m.need = { hands: !!sf.handLive, people: !!sf.peopleLive }; mlog(`jog (${stopsSay(m.need)})`); }
+  m.mode = 'jog'; m.reason = ''; m.script = { t0: now(), start: { ...m.cmd } };
+  m.target = { ...from, [joint]: t };
+}
+function endSweep() {                                 // a sweep that does not get to its end is undone; the gripper stays fixed
+  const m = A.motion; if (m.mode !== 'sweep') return;
+  if (A.host.tofSweep) A.host.tofSweep(false, 'undo');
+  mlog('gripper sweep cut short: undone, the gripper stays fixed (if a jaw stopped open in view, the 8x8 stop now sees it: switch that stop off, close the gripper, switch it on, then Release and arm again)');
 }
 /* For tests: override what the host reports to motion (null to restore). */
 let testSafety = null;
 export function testSetSafety(v) { testSafety = v; }
 export function motionState() {
   const m = A.motion;
-  return { allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, reason: m.reason, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need };
+  return { allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, reason: m.reason, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
+    stops: { ...stopOn }, gripperFree: gripperFree(), pose: m.cmd ? { ...m.cmd } : null };
 }
+// the gripper may move in a mode when the 8x8 stop is off, or once a sweep has taught it the jaws' path (this arming)
+function gripperFree() { const m = A.motion; return !stopOn.tof || (!!m.sweptId && m.sweptId === m.tofLearnId); }
 // scripted targets: offsets in degrees from the pose when the mode started
 const LOOK = [{ shoulder_pan: -35, wrist_flex: 10 }, { shoulder_pan: -35, wrist_flex: -15 }, { shoulder_pan: 0, wrist_flex: -15 }, { shoulder_pan: 35, wrist_flex: -15 }, { shoulder_pan: 35, wrist_flex: 10 }, { shoulder_pan: 0, wrist_flex: 0 }];
 function scriptTarget(present, sf) {
@@ -633,25 +705,65 @@ function scriptTarget(present, sf) {
       m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + r() * 40 * deg, shoulder_lift: s.start.shoulder_lift + r() * 12 * deg, elbow_flex: s.start.elbow_flex + r() * 12 * deg, wrist_flex: s.start.wrist_flex + r() * 25 * deg };
     }
   } else if (m.mode === 'follow') {
-    // from the webcam: x -> pan, y -> lift. The gripper stays as it was when armed: the 8x8 learned its shape then,
-    // and a moving jaw would read as an obstacle (or hide one)
+    // from the webcam: x -> pan, y -> lift, pinch -> gripper (0 closed .. 1 open, to 80 % of its range). The gripper
+    // moves only when the 8x8 stop is off or a sweep has taught it the jaws' path (else a moving jaw reads as an
+    // obstacle in the zones it watches): otherwise it stays as it was
     const h = A.host.handTarget && A.host.handTarget();
     if (!h) { m.target = { ...m.cmd }; return; }         // no hand: stop where it is
-    m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg };
+    const [glo, ghi] = A.limits.gripper;
+    m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg,
+      gripper: gripperFree() && h.pinch != null ? glo + h.pinch * (ghi - glo) * 0.8 : s.start.gripper };
+  } else if (m.mode === 'jog') {
+    // done when the commanded pose has reached the target (it keeps going until then); after 8 s it stops where it is
+    if (JOINTS.every(j => Math.abs(m.cmd[j] - m.target[j]) < 1e-6)) { m.mode = null; m.script = null; }
+    else if (now() - s.t0 > 8000) { m.mode = null; m.script = null; m.target = { ...m.cmd }; }
+  } else if (m.mode === 'sweep') {
+    // open fully and close fully, twice, then back to where it was armed; the 8x8 learns the jaws' path (tof.js sweep:
+    // each zone of it is visited at least twice), with a heartbeat each tick. A step ends when the gripper is there (3°),
+    // or has stopped moving for 1 s within 10° of it (the jaws meet before the closed limit); if it is not there 3 s
+    // after the command got there, it holds and the sweep does not count. The last step goes back to the pose at arming,
+    // even outside the soft limits (a gripper armed closed sits below them; motionTick lets it): that is where the 8x8
+    // learned it. 0.4 s after the command is there, the 8x8 checks the zones the jaws changed.
+    const [glo, ghi] = softLimits('gripper'), way = [ghi, glo, ghi, glo], home = s.start.gripper, N = way.length;
+    if (A.host.tofSweepLeg) A.host.tofSweepLeg(Math.min(s.i, N + 1));
+    if (s.i > N) {
+      m.target = { ...s.start };
+      if (Math.abs(m.cmd.gripper - home) > 1e-6) s.t0 = now();           // the 0.4 s start once the command is back
+      if (now() - s.t0 < 400) return;
+      const n = A.host.tofSweep ? A.host.tofSweep(false, 'done') : -1; m.mode = null; m.script = null;
+      if (n < 0) { hold(n === -2 ? 'the gripper sweep was undone: something besides the jaws changed the 8x8 view' : 'the gripper sweep could not be checked (8x8 not reporting)'); return; }
+      m.sweptId = m.tofLearnId; m.reason = ''; mlog(`gripper sweep done: ${n} more zones of the 8x8 stop now count only what is nearer than the jaws; the gripper may move`); return;
+    }
+    const tgt = s.i < N ? way[s.i] : home;
+    m.target = { ...s.start, gripper: tgt };
+    if (Math.abs(m.cmd.gripper - tgt) > 1e-6) s.t0 = now();             // the clock starts once the command is there
+    const off = Math.abs(present.gripper - tgt);
+    if (!s.mv || Math.abs(present.gripper - s.mv.g) > 0.5 * deg) s.mv = { g: present.gripper, t: now() };
+    if (off < 3 * deg || (now() - s.mv.t > 1000 && off < 10 * deg)) { s.i++; s.t0 = now(); s.mv = null; }
+    else if (now() - s.t0 > 3000) hold(`the gripper did not follow its goal to ${s.i === N ? 'where it was' : tgt === ghi ? 'open' : 'closed'} within 3 s (${(off / deg).toFixed(0)}° short, top speed ${m.maxDegPerS}°/s): the sweep does not count, the gripper stays fixed`);
   }
 }
-function holdReason(sf) {
+function holdReason(sf) {                             // sf: as eff() gives it (the stops that are off report nothing)
   const m = A.motion;
   if (sf.hidden) return 'the tab is hidden';
   if (sf.focused === false) return 'the page lost focus (Space and Esc would not reach it)';
   if (sf.hand != null) return `a hand ${sf.hand.toFixed(2)} m from the gripper`;
   if (sf.tofNear != null && sf.tofNear < 0.10) return sf.tofNear <= 0.03 ? 'the 8x8 sensor is covered or touching something' : `something ${sf.tofNear.toFixed(2)} m in front of the gripper`;
-  if (sf.personInReach) return `a person inside the arm's reach (${sf.personInReach})`;
-  if (m.mode && !sf.tofLive) return `the 8x8 sensor stopped reporting${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`;
-  if (m.mode && sf.tofSeen != null && sf.tofSeen < 4) return `the 8x8 sensor sees almost nothing (${sf.tofSeen} zones): covered?`;
+  if (sf.personInReach) return `a person inside the arm's keep-out (${sf.personInReach})`;
+  if (m.mode && stopOn.tof && sf.tofBlind) return 'the 8x8 sensor no longer sees the gripper (covered?)';
+  if (m.mode && m.mode !== 'sweep' && goneNow(sf)) return GONE_SAY(sf);
+  if (m.mode === 'sweep' && sf.tofSweepFail) return sf.tofSweepFail;
+  if (m.mode && stopOn.tof && !sf.tofLive) return `the 8x8 sensor stopped reporting${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`;
   if (m.need && m.need.hands && !sf.handLive) return 'the wrist camera\'s hand check stopped';
   if (m.need && m.need.people && !sf.peopleLive) return 'the webcam\'s people check stopped';
   return '';
+}
+// Where a goal may go: inside the soft limits; during a gripper sweep the gripper may also go back to its pose at arming
+// (a gripper armed closed sits below them), which is where the 8x8 learned it.
+function goalLimits(j) {
+  const m = A.motion; let [lo, hi] = softLimits(j);
+  if (j === 'gripper' && m.mode === 'sweep' && m.script && m.script.start) { lo = Math.min(lo, m.script.start.gripper); hi = Math.max(hi, m.script.start.gripper); }
+  return [lo, hi];
 }
 async function motionTick(raw) {
   const m = A.motion;
@@ -663,7 +775,7 @@ async function motionTick(raw) {
   const ck = A.caps.findIndex(c => c && (c.torque !== 1 || c.accel !== ACCEL || c.limit !== TORQUE_LIMIT));
   if (ck >= 0) { const c = A.caps[ck]; stopGoals(`servo ${IDS[ck]} restarted or changed`); m.reason = `servo ${IDS[ck]} (${JOINTS[ck]}) reads torque ${c.torque}, acceleration ${c.accel}, torque cap ${c.limit} (it restarted?): goals stopped, the others hold. Release, then arm again`; return; }
   const present = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])]));
-  const sf = safetyNow(), why = holdReason(sf);
+  const sf = eff(safetyNow()), why = holdReason(sf);
   if (why) { if (m.mode || m.reason !== why) hold(why); }
   else if (m.mode) scriptTarget(present, sf);
   if (!m.armed) return;
@@ -671,8 +783,9 @@ async function motionTick(raw) {
   const maxStep = m.maxDegPerS * Math.PI / 180 * dt, next = {};
   let lag = null;
   for (const j of JOINTS) {                          // the commanded pose moves at most maxStep towards the target
-    const [lo, hi] = softLimits(j), t = Math.max(Math.min(lo, m.cmd[j]), Math.min(Math.max(hi, m.cmd[j]), m.target[j]));   // outside its soft limits a joint may stay, never go further out
+    const [lo, hi] = goalLimits(j), t = Math.max(Math.min(lo, m.cmd[j]), Math.min(Math.max(hi, m.cmd[j]), m.target[j]));   // outside its soft limits a joint may stay, never go further out
     next[j] = m.cmd[j] + Math.max(-maxStep, Math.min(maxStep, t - m.cmd[j]));
+    if (j === 'gripper' && Math.abs(next[j] - m.cmd[j]) > 1e-9) m.gripMovedAt = now();
     if (Math.abs(next[j] - present[j]) > TRACK_DEG[j] * Math.PI / 180 && Math.abs(next[j] - present[j]) > Math.abs(m.cmd[j] - present[j])) {
       // blocked or too heavy: bring the goal to within 3° of where the joint is (once), so it neither keeps pushing
       // nor springs back when let go; then hold there
@@ -789,7 +902,7 @@ export function graph(KP) {
            angles_deg: Object.fromEntries(JOINTS.map(j => [j, Math.round(A.rad[j] * 1800 / Math.PI) / 10])), raw: A.raw,
            gripper_position: r3(g), joints_position: A.chainW.map(r3),
            nearest_person: A.nearest ? { target: `person ${A.nearest.person}`, joint: KP[A.nearest.joint], distance: Math.round(A.nearest.d * 100) / 100 } : null,
-           reach: { display_only: true, radius_m: REACH_M, height_m: REACH_H, inside: A.reach ? A.reach.inside : [], entries: A.reach ? A.reach.entries || 0 : 0 } };
+           reach: { radius_m: REACH_M, stop_on: stopOn.people, height_m: REACH_H, inside: A.reach ? A.reach.inside : [], entries: A.reach ? A.reach.entries || 0 : 0 } };
 }
 /* Where the 3D view puts the arm, drawn on the video (dashed): with the real arm in view this shows whether the placement holds. */
 export function draw2d(ctx, k, project) {

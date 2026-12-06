@@ -20,9 +20,12 @@ export function connected() { return !!T.port; }
 export function where() { return T.where || 'wrist'; }   // 'wrist' (beside the arm's camera) or 'webcam'
 
 /* On connect the page asks the airqual firmware for its state ('?') and sets the sensor's sharpener to 5 %, ST's default
-   (UM3038), instead of airqual's 0: the sharpener removes the veiling glare that a bright close target (the gripper)
-   spreads into the other zones. It is a RAM setting: unplugging the sensor restores airqual's 0. The stock firmware
-   ignores both lines. */
+   (UM3038), instead of airqual's 0. Against the gripper's glare it changes little (6 Dec, open space: 48 zones with
+   glare under 20 cm at sharpener 0, 5, 20 and 40 alike; more of it is flagged status 12, "blurred"): the stop tells
+   glare by its reflectance instead (see guard). It also asks for the strongest returns first: the chip measures up
+   to 4 per zone and the firmware sends 2, so a real surface is never pushed out by dim glare in front of it (the
+   glare never took both places in the 6 Dec recordings, and the strongest order read the same). RAM settings:
+   unplugging the sensor restores airqual's sharpener 0 and closest-first order. The stock firmware ignores the lines. */
 const PAGE_SHARP = 5;
 export async function connect(port) {
   if (!port && !('serial' in navigator)) throw new Error('this browser has no Web Serial (Chrome or Edge on a desktop has it)');
@@ -37,7 +40,7 @@ export async function connect(port) {
   // the RP2040 firmware (stock and airqual) only sends while DTR is high: raise it, and ask the airqual firmware to talk
   try { await T.port.setSignals({ dataTerminalReady: true, requestToSend: true }); } catch (e) { T.note = `could not raise DTR (${e.message || e}); unplug and replug the sensor if nothing arrives`; }
   T.sharpAsked = false;
-  try { const w = T.port.writable.getWriter(); await w.write(new TextEncoder().encode(`?\nsharp ${PAGE_SHARP}\n`)); w.releaseLock(); T.sharpAsked = true; } catch (_) { /* stock firmware ignores input */ }
+  try { const w = T.port.writable.getWriter(); await w.write(new TextEncoder().encode(`?\nsharp ${PAGE_SHARP}\norder strongest\n`)); w.releaseLock(); T.sharpAsked = true; } catch (_) { /* stock firmware ignores input */ }
   try { localStorage.setItem('fasteyes.tof.auto', '1'); } catch (_) { /* storage blocked */ }
   T.err = ''; T.frames = 0; T.times = []; T.buf = ''; T.rows.fill(null); T.format = ''; T.bad = 0; T.ghosts = 0; T.hist = []; T.cfg = null; T.fw = '';
   let rd; try { rd = T.reader = T.port.readable.pipeThrough(new TextDecoderStream()).getReader(); }
@@ -91,8 +94,8 @@ export function feed(text) {
      depth fit leave these out and use the real return with the highest reflectance estimate (the surface that fills
      most of the zone), so a zone partly blocked by the gripper still shows the room; with a baseline (see guard) the
      gripper's own returns are left out of the picture altogether.
-   - the arm's stop (guard) uses every real return, glare-like or not: a dark sleeve must stop the arm. Glare that is
-     there all the time is learned at arming with the gripper (see guard); the sharpener (connect) removes most of it. */
+   - the arm's stop (guard) leaves out returns under 2 % (the gripper's glare, measured on 6 Dec: see guard) and
+     counts every brighter one: a dark sleeve (2-8 %) must stop the arm. */
 const OK_STATUS = new Set([5, 6, 9, 10, 12]), GHOST_REFL_PCT = 5, GHOST_MIN_MM = 50, GHOST_MAX_MM = 300;
 const glareLike = (d, refl) => d >= GHOST_MIN_MM && d < GHOST_MAX_MM && refl < GHOST_REFL_PCT;   // for the picture only
 function fromAirqual(j) {
@@ -155,7 +158,8 @@ function setFrame(rets, score, format, ghosts) {
   for (let z = 0; z < 64; z++) near[z] = rets[z * 4];
   T.prev = T.near; T.prevRets = T.rets; T.prevScore = T.score; T.rets = rets; T.score = score; T.near = near;
   T.hist.push({ rets, score, near, t: now() }); if (T.hist.length > HIST) T.hist.shift();
-  forgetStep();
+  sweepStep();
+  if (baseline) { grip.push(gripShare(rets)); if (grip.length > BLIND_N) grip.shift(); }
   if (!baseline && where() === 'wrist' && T.hist.length >= HIST) setBaseline(true);   // first 3 s on the wrist: learn the gripper for the picture (auto)
   T.frame = picture();
   T.format = format; T.ghosts = ghosts; T.frames++;
@@ -163,69 +167,212 @@ function setFrame(rets, score, format, ghosts) {
 }
 
 /* ---------- what the sensor sees of the arm itself, and the arm's close-range stop ----------
+   The sensor sees 60 x 60 degrees, so on the wrist the gripper fills a good part of its view: in the 5 Dec test capture
+   (sharpener 0, 186 frames) 30 of the 64 zones had a valid return (status 5) under 20 cm in every frame, the jaws at
+   6-9 cm (reflectance 20-50 %) and the dark parts beside them at 10-16 cm (1-5 %), with a few more zones at its edge
+   coming and going. Those are real returns, not noise: the same zones read 4-10 mm of spread (one standard deviation)
+   on surfaces 0.5 m away. Pointed at open space, they are all the sensor sees.
+   And the gripper spreads glare over most of the rest: recorded on 6 Dec with the arm pointed at open space (nothing
+   within 4 m), 48 of the 64 zones had a return under 20 cm in every frame, at sharpener 0, 5, 20 and 40 alike and with
+   either target order; outside the 16 gripper zones their reflectance estimate was 0.5 % typically and never above
+   3 % (99.9 % under 2.5 %; only the gripper's edge zones 45 and 63 reached 2 %), while skin reads 40-60 % and dark
+   cloth or hair 2-8 %. The sensor's distances are steady (median spread 5.5 mm per zone); these returns are the
+   gripper's glare, which no setting removes. So the stop (v5.2):
+   - takes a return as glare when its reflectance estimate is under 2 % (PHANTOM_PCT) and leaves it out; every
+     brighter real return counts, however dim (a firmware with no reflectance, the stock one, counts everything);
+   - gives each zone a floor, like a camera's focus points: a return counts only when it is nearer than what that zone
+     saw when the arm was armed (2 cm to spare). A zone that saw nothing within 20 cm is "watched": everything counts.
    Learning (setBaseline): arm.js calls it when the arm is armed; starting a mode never learns, and arm.js refuses to
    start unless the learning it recorded at arming is the one in use (so a sensor that was not reporting at arming, or
    was unplugged since, means arming again). This file also learns once by itself (auto), 3 s after the sensor starts
    on the wrist, only so the picture leaves the gripper out before arming; that one never lets a mode start.
-   From the last 3 s (45 frames, all fresh), a zone is "known" when it had a real return under 16 cm in at least 80 %
-   of the frames: the gripper is there in almost every frame (the 5 Dec test capture: 16 of 17 zones in 186 of 186 frames;
-   zone 45, the dim jaw edge, in 37-43 of 45 if the sharpener drops its dimmest returns), a hand or a sleeve that
-   comes and goes is not learned. A known zone keeps the band (lo..hi, mm) of the returns
-   that recur (within 8 mm in 3 or more frames: one stray return, as a jaw tip at 15.6 cm once, does not stretch it)
-   and the highest reflectance estimate in it. Also recorded: whether the known zones form one patch (the gripper is
-   one; a second patch is something else that was close), and the zones that are not known but had a return under
-   15 cm in some frame ("flicker": residual glare, or something passing). After learning, a known zone that shows
-   nothing in its band and nothing nearer for 15 frames running (1 s) is forgotten (it was not the gripper, which never
-   leaves; something nearer that hides the gripper is counted anyway, and does not make it forget): from then on
-   everything in it counts.
-   Known limit: something held right beside the gripper (within 16 cm, in one patch with it) through most of the 3 s,
-   or a fingertip in the gripper's own zones for a few frames of it, is learned as gripper until it leaves. Arm with
-   hands and everything else at least 30 cm from the gripper.
-   guard(), in the sensor's own frame (no arm pose, camera or 3D view needed): `near` is the nearest return in metres
-   that the learning does not explain, counting
-   - every real return in a zone that is not known, however dim (a dark sleeve or hair reads 2-8 %, like glare);
-   - in a known zone, a return more than 2 cm nearer than its band (something in front of the gripper), more than
-     1.5 cm beyond it (something just past the gripper, e.g. a hand 10-13 cm out where the gripper reads 7 cm), or
-     inside it but much brighter than anything learned there (skin, 40-60 %, against a dark gripper or glare), when
-     the zone had such a return in the previous frame too, within 3 cm of it or up to 10 cm farther (closing in at up
-     to 1.5 m/s): 66 ms later than elsewhere, because the gripper's edge zones show a stray dim return now and then,
-     never the same one two frames running in the capture;
-   - eight or more unknown zones that read under 15 cm and then lose every return (a palm on the sensor): touching, 0.
-   Not counted: something inside a known zone's band that is no brighter than the gripper (touching the gripper
-   itself: no mode moves the gripper, so it cannot pinch; the wrist camera's hand stop and the joints' lag check
-   remain). An earlier rule (a palm between the jaws hides the room behind them) is gone: it also fired whenever the
-   gripper's side of the view faced open space.
+   From the last 3 s (45 frames, all fresh), each zone is one of:
+   - "gripper": a return that counts under 16 cm in at least 80 % of the frames; it keeps the band (lo..hi, mm) of the
+     returns that recur (within 8 mm in 3 or more frames); its floor is the band's start: something between the
+     sensor and the jaws still counts;
+   - "edge": not the gripper, but a return that counts under 20 cm: beside a gripper zone, the gripper's edge (it
+     flickers, a jaw tip): in any frame, but only if it recurs (two frames within 8 mm; or its floor would be 10 cm or
+     more, which leaves the 10 cm hold as it was) and is no nearer than that gripper zone's floor (1 cm to spare); away
+     from the gripper, in at least 80 % of the frames (something steady, a desk). Its floor is the second nearest of
+     those frames' nearest returns (the nearest if there is one). So a hand passing or leaving during the 3 s leaves its
+     zones watched (and Start is refused while it is within 15 cm). Not caught: a hand beside the gripper that lingers
+     or leaves slowly (under 8 mm a frame) at or beyond the gripper's distance: those zones keep a floor;
+   - "watched": the rest; no floor.
+   The gripper sweep (sweep, below) adds the jaws' path. arm.js also refuses to start when the gripper zones form more
+   than one patch (a hand held near the sensor through the 3 s, away from the gripper, reads like a second gripper),
+   and, while the gripper is where it was at arming (and has been for 1 s), refuses to start and holds a running mode
+   when a gripper zone has shown nothing at the start of its band (3 cm nearer to 3.5 cm past its first cluster) for 8
+   frames (`gone`: a hand held by the jaws, or in front of them, during the 3 s, then gone). Not caught: a hand within
+   3.5 cm of the jaws' own distance there (floors up to 3.5 cm lower), or a hand still there.
+   guard(), in the sensor's own frame (no arm pose, camera or 3D view needed): `near` is the nearest return that counts,
+   however dim above 2 % (a dark sleeve or hair reads 2-8 %), under its zone's floor, that was there (also under the
+   floor) in the previous frame too (within 3 cm of it or up to 10 cm farther: closing in at up to 1.5 m/s; one stray
+   return does not stop the arm, at the cost of 66 ms); 0 when eight or more watched zones read under 15 cm and then
+   lose every return (a palm on the sensor). `blind` when, over the last 8 frames, under 30 % of the gripper's zones
+   (median) show a return in their band: the sensor no longer sees the gripper (covered, fogged, knocked off the wrist).
+   Not counted: glare (under 2 %) anywhere: something darker than that (black velvet) is not seen; and anything at or
+   beyond a zone's floor. arm.js refuses to start with fewer than 12 watched zones, or blind, or with no gripper zones.
    Not live when unplugged or silent for 0.4 s. */
-const MASK_MM = 160, KNOWN_FRAC = 0.8, NEARER_MM = 20, BEYOND_MM = 15, BRIGHT_PCT = 15, BRIGHT_X = 3, FORGET_FRAMES = 15, FLICKER_MM = 150, RECUR_MM = 8, RECUR_N = 3, SAME_MM = 30, CLOSING_MM = 100;
-let baseline = null;   // { b: band start (mm, 0 = not known), top: band end (mm), rmax: %, miss, n0, parts, flicker, id, auto }
+const PHANTOM_PCT = 2;   // a return with a reflectance estimate under this is glare (see above)
+const counts = (d, s) => d > 0 && d < 3500 && (!T.hasRefl || s >= PHANTOM_PCT);
+const MASK_MM = 160, KNOWN_FRAC = 0.8, EDGE_MM = 200, FLOOR_MM = 20, RECUR_MM = 8, RECUR_N = 3, SAME_MM = 30, CLOSING_MM = 100, LOST_MM = 150;
+const SWEEP_MAX = 16, SWEEP_MS = 3000, BLIND_FRAC = 0.3, BLIND_N = 8;
+export const MIN_WATCHED = 12;
+// { b: band start (mm, 0 = not the gripper), top: band end (mm), floor: per zone (mm, Infinity = watched), watch: 1 = watched,
+//   c0: end of the band's first cluster (mm), n0, edge, parts, id, auto, swept, sweeping, sweepFail, sweptDone;
+//   during a sweep: pre, cand, base, chg, visits, steps, lastM, fi, leg, until, vcur/v1/v2 (per-visit nearest floors) }
+let baseline = null;
 let baseCount = 0;
+const grip = [];         // per frame: the share of the gripper's zones that show it (for `blind`)
 export function setBaseline(auto = false) {
   const live = T.port && T.rets && now() - T.lastAt < 400;
   if (!live || !T.hist.length) return -1;                              // nothing fresh to learn from: keep what there was, say so
   const H = T.hist.filter(h => now() - h.t < 3500), n = H.length; if (!n) return -1;   // a stream that stalled and resumed: only the fresh frames
-  const b = new Float32Array(64), top = new Float32Array(64), rmax = new Float32Array(64), flicker = [];
+  const b = new Float32Array(64), top = new Float32Array(64), c0 = new Float32Array(64), floor = new Float32Array(64).fill(Infinity), watch = new Uint8Array(64), edge = []; const edgeMins = {};
   for (let z = 0; z < 64; z++) {
-    let nNear = 0, nClose = 0; const ds = [];                       // ds: [distance, frame, reflectance]
+    let nNear = 0; const ds = [], mins = [];                         // ds: [distance, frame]; mins: each frame's nearest under 20 cm
     H.forEach((h, f) => {
-      let any = false, close = false;
-      for (let k = 0; k < 4; k++) { const d = h.rets[z * 4 + k]; if (d > 0 && d < MASK_MM) { any = true; ds.push([d, f, h.score[z * 4 + k]]); } if (d > 0 && d < FLICKER_MM) close = true; }
-      if (any) nNear++; if (close) nClose++;
+      let any = false, m = 0;
+      for (let k = 0; k < 4; k++) { const d = h.rets[z * 4 + k]; if (!counts(d, h.score[z * 4 + k])) continue; if (d < MASK_MM) { any = true; ds.push([d, f]); } if (d < EDGE_MM && (!m || d < m)) m = d; }
+      if (any) nNear++; if (m) mins.push(m);
     });
-    if (nNear < KNOWN_FRAC * n) { if (nClose) flicker.push(z); continue; }
-    let lo = 0, hi = 0, r = 0;
-    for (const [d, , s] of ds) {                                       // keep returns that recur: within 8 mm in 3 or more frames
-      const frames = new Set(ds.filter(e => Math.abs(e[0] - d) <= RECUR_MM).map(e => e[1]));
-      if (frames.size < RECUR_N) continue;
-      if (!lo || d < lo) lo = d; if (d > hi) hi = d; r = Math.max(r, s);
+    if (nNear >= KNOWN_FRAC * n) {
+      let lo = 0, hi = 0; const rec = [];
+      for (const [d] of ds) {                                          // the band: returns that recur (within 8 mm in 3 or more frames)
+        const frames = new Set(ds.filter(e => Math.abs(e[0] - d) <= RECUR_MM).map(e => e[1]));
+        if (frames.size < RECUR_N) continue;
+        rec.push(d); if (!lo || d < lo) lo = d; if (d > hi) hi = d;
+      }
+      if (lo) { rec.sort((x, y) => x - y); let c = lo; for (const d of rec) { if (d - c > RECUR_MM) break; c = d; }   // c0: the end of the band's first cluster
+        b[z] = lo; top[z] = hi; c0[z] = c; floor[z] = Math.max(0, lo - FLOOR_MM); continue; }
     }
-    if (!lo) { if (nClose) flicker.push(z); continue; }
-    b[z] = lo; top[z] = hi; rmax[z] = r;
+    if (mins.length) { mins.sort((x, y) => x - y); edgeMins[z] = mins; continue; }
+    watch[z] = 1;
   }
-  let seen = 0;
-  for (let z = 0; z < 64; z++) if (!b[z] && H.filter(h => h.near[z] > 0).length * 2 >= n) seen++;
-  baseline = { b, top, rmax, miss: new Uint8Array(64), n0: b.filter(d => d > 0).length, parts: patches(b), flicker, seen, id: ++baseCount, auto: !!auto };
+  for (const k in edgeMins) {                                          // beside the gripper: its edge (flickers); elsewhere: something steady (a desk)
+    const z = +k, mins = edgeMins[k], r = z >> 3, c = z & 7;
+    let gfl = Infinity; for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if ((dr || dc) && rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && b[rr * 8 + cc] > 0) gfl = Math.min(gfl, floor[rr * 8 + cc]); }
+    const fl = Math.max(0, mins[Math.min(1, mins.length - 1)] - FLOOR_MM);
+    const rec = mins.some((d, i) => i > 0 && d - mins[i - 1] <= RECUR_MM);   // mins is sorted: two frames within 8 mm
+    const ok = isFinite(gfl) ? fl >= gfl - 10 && (rec || fl >= 100) : mins.length >= KNOWN_FRAC * n;   // beside: recurs, no nearer than the gripper itself
+    if (ok) { edge.push(z); floor[z] = fl; } else watch[z] = 1;
+  }
+  baseline = { b, top, c0, floor, watch, n0: b.filter(d => d > 0).length, edge, parts: patches(b), id: ++baseCount, auto: !!auto, swept: 0, sweeping: false, sweepFail: '' };
+  grip.length = 0; for (const h of H.slice(-BLIND_N)) grip.push(gripShare(h.rets));
   T.frame = picture();
   return baseline.n0;
+}
+// The share of the gripper's zones with a return in their band (from 3 cm nearer to 5 cm farther), any reflectance.
+function gripShare(rets) {
+  const B = baseline; if (!B || !B.n0) return 1;
+  let n = 0;
+  for (let z = 0; z < 64; z++) { if (!(B.b[z] > 0)) continue; for (let k = 0; k < 4; k++) { const d = rets[z * 4 + k]; if (d > 0 && d >= B.b[z] - 30 && d <= B.top[z] + 50) { n++; break; } } }
+  return n / B.n0;
+}
+const median = a => { if (!a.length) return 1; const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+/* The gripper sweep (arm.js opens the gripper fully and closes it fully, twice, then brings it back to where it was
+   armed; it calls sweepLeg every tick, the sweep's heartbeat: 3 s without one undoes it):
+   - a watched zone beside the gripper, its edge or a zone already taken gets a floor from a return in the jaws' range
+     (the gripper bands, 3 cm nearer to 4 cm farther) seen in two frames running within 3 cm; during the sweep the
+     floor is set by the first such return and may go at most 3 cm lower; a gripper or edge zone may go at most 3 cm
+     under its arming floor (only a return under its arming floor, by 8 mm, counts there: the gripper's own band does not);
+   - each zone counts its visits: a run of such returns, ended by 8 frames (0.5 s) without one. The jaws visit every
+     zone of their path at least twice (each end of their travel once per cycle, the zones between on every pass); a
+     zone they cover over nearly all their travel is one long visit, seen through 3 or 4 of the 4 passes;
+   - at most 16 zones taken, else the sweep is undone (something besides the jaws);
+   - at the end (sweep(false, 'done'), the gripper back where it was armed): if any changed zone still shows something
+     under its arming floor (within 15 cm), the jaws are not what changed it: the whole sweep is undone (-2); then a
+     zone visited only once and seen through fewer than 3 passes goes back to its arming floor (a hand that came and
+     went, or stayed a while and left); a zone kept gets the floor of its second-nearest visit (never under the floor
+     the sweep gave it, never over the arming floor), so one visit by something else does not set it.
+     A sweep that does not get to the end (stopped, cut short, timed out) is undone too.
+   One sweep counts per arming (sweep(true) refuses another: the 3 cm limits hold from the arming floors).
+   What it cannot tell apart: something beside the jaws, in their range, that comes and goes twice (0.5 s apart), or
+   stays through 3 passes (13 s at 15°/s), and is gone by the end: its zones keep floors (at most 3 cm under the arming
+   floor in the gripper's own zones). And
+   during the sweep, in the zones beside the jaws, something is counted only once it is 3-5 cm nearer than where it
+   was first seen (a hand closing in at 0.3-0.45 m/s is held at 2-4 cm): arm.js runs the sweep only with the wrist
+   camera's hand stop working (or that stop switched off by the operator). sweep(false, ...) returns the zones taken,
+   or -2 if undone; sweep(true) returns 0, or -1 when it cannot start. */
+export function sweep(on, how = 'undo') {
+  const B = baseline; if (!B) return -1;
+  if (on) {
+    if (B.sweptDone) return -1;                                        // one sweep per arming
+    B.pre = { floor: Float32Array.from(B.floor), watch: Uint8Array.from(B.watch), edge: B.edge.slice() };
+    B.swept = 0; B.sweepFail = ''; B.cand = new Float32Array(64); B.base = new Float32Array(64); B.chg = new Uint8Array(64);
+    B.visits = new Uint8Array(64); B.steps = new Uint8Array(64); B.lastM = new Int32Array(64).fill(-99); B.fi = 0; B.leg = 0;
+    B.vcur = new Float32Array(64).fill(Infinity); B.v1 = new Float32Array(64).fill(Infinity); B.v2 = new Float32Array(64).fill(Infinity);
+    B.until = now() + SWEEP_MS; B.sweeping = true; return 0;
+  }
+  if (!B.pre) { B.sweeping = false; return B.sweepFail ? -2 : -1; }
+  B.sweeping = false;
+  if (how !== 'done') { undoSweep(B.sweepFail || ''); return -2; }
+  const last = T.hist.slice(-3);
+  for (let z = 0; z < 64; z++) {                                       // the jaws are back: nothing new may be near there
+    if (!B.chg[z]) continue;
+    const fl = Math.min(B.pre.floor[z], LOST_MM); let n = 0;
+    for (const h of last) if (nearestCounting(h.rets, h.score, z, fl)) n++;
+    if (n >= 2) { undoSweep(`with the gripper back where it started, something is still within ${(fl / 10).toFixed(0)} cm in a zone the sweep changed (zone ${z}): not the jaws, so the sweep is undone`); return -2; }
+  }
+  const passes = v => (v & 1) + ((v >> 1) & 1) + ((v >> 2) & 1) + ((v >> 3) & 1);
+  for (let z = 0; z < 64; z++) {                                       // visited once only (and not through 3 passes): back to the arming floor
+    if (!B.chg[z] || B.visits[z] >= 2 || passes(B.steps[z]) >= 3) continue;
+    B.chg[z] = 0;
+    if (B.pre.watch[z] && !B.watch[z]) { B.edge = B.edge.filter(e => e !== z); B.swept--; }
+    B.floor[z] = B.pre.floor[z]; B.watch[z] = B.pre.watch[z];
+  }
+  for (let z = 0; z < 64; z++) {                                       // kept: the floor of its second-nearest visit
+    if (!B.chg[z]) continue;
+    commitV(B, z);
+    if (isFinite(B.v2[z]) && B.v2[z] > B.floor[z]) B.floor[z] = Math.min(B.v2[z], B.pre.watch[z] ? Infinity : B.pre.floor[z]);
+  }
+  B.sweptDone = true; B.pre = null;
+  return B.swept;
+}
+// arm.js says which step the gripper is on, every tick: that is the sweep's heartbeat (no call for 3 s ends it)
+export function sweepLeg(i) { if (baseline && baseline.sweeping) { baseline.leg = Math.max(0, Math.min(7, i | 0)); baseline.until = now() + SWEEP_MS; } }
+function commitV(B, z) {                                              // a visit's nearest floor into the two nearest so far
+  const v = B.vcur[z]; if (!isFinite(v)) return;
+  if (v < B.v1[z]) { B.v2[z] = B.v1[z]; B.v1[z] = v; } else if (v < B.v2[z]) B.v2[z] = v;
+  B.vcur[z] = Infinity;
+}
+function undoSweep(why) {
+  const B = baseline; B.sweepFail = why; B.sweeping = false;
+  if (B.pre) { B.floor = B.pre.floor; B.watch = B.pre.watch; B.edge = B.pre.edge; B.pre = null; }
+  B.swept = 0;
+}
+const besideKnown = z => { const r = z >> 3, c = z & 7; for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if ((dr || dc) && rr >= 0 && rr < 8 && cc >= 0 && cc < 8 && !baseline.watch[rr * 8 + cc]) return true; } return false; };
+const SWEEP_DROP_MM = 30, GAP_N = 8;
+function sweepStep() {
+  const B = baseline; if (!B || !B.sweeping) return;
+  if (now() > B.until) { undoSweep('the arm stopped driving the gripper sweep: undone'); return; }   // no heartbeat from arm.js for 3 s (a lost connection)
+  let lo = Infinity, hi = 0; for (let z = 0; z < 64; z++) if (B.b[z] > 0) { lo = Math.min(lo, B.b[z]); hi = Math.max(hi, B.top[z]); }
+  if (!isFinite(lo)) { lo = 50; hi = MASK_MM; }
+  lo = Math.max(20, lo - 30); hi = Math.min(EDGE_MM, hi + 40);         // the jaws' range of distances
+  const take = []; B.fi++;
+  const visit = (z, f) => {                                            // a new visit after 8 frames without; its nearest floor; the passes it is seen in
+    if (B.fi - B.lastM[z] > GAP_N) { commitV(B, z); B.visits[z] = Math.min(255, B.visits[z] + 1); B.vcur[z] = f; } else B.vcur[z] = Math.min(B.vcur[z], f);
+    if (B.leg < 4) B.steps[z] |= 1 << B.leg; B.lastM[z] = B.fi;
+  };
+  for (let z = 0; z < 64; z++) {
+    let m = 0; for (let k = 0; k < 4; k++) { const d = T.rets[z * 4 + k]; if (counts(d, T.score[z * 4 + k]) && d >= lo && d <= hi && (!m || d < m)) m = d; }
+    const was = B.cand[z]; B.cand[z] = m;
+    if (!m || !was || Math.abs(m - was) > SAME_MM) continue;           // two frames running, within 3 cm
+    const f = Math.max(0, Math.min(m, was) - FLOOR_MM);
+    if (B.chg[z]) {                                                    // changed already in this sweep: may go a little lower
+      if (f < B.floor[z]) B.floor[z] = Math.max(f, B.base[z] - SWEEP_DROP_MM);
+      if (B.pre.watch[z] || f < B.pre.floor[z] - RECUR_MM) visit(z, f); continue;   // a gripper or edge zone: only under its arming floor
+    }
+    if (!B.pre.watch[z]) {                                             // a gripper or edge zone: the jaw nearer than at arming
+      if (f < B.floor[z]) { B.chg[z] = 1; B.base[z] = B.pre.floor[z]; B.floor[z] = Math.max(f, B.pre.floor[z] - SWEEP_DROP_MM); if (f < B.pre.floor[z] - RECUR_MM) visit(z, f); }
+      continue;
+    }
+    if (besideKnown(z)) take.push([z, f]);                             // a watched zone beside the gripper: taken below (not this frame's neighbours)
+  }
+  for (const [z, f] of take) {
+    if (B.swept >= SWEEP_MAX) { undoSweep(`more than ${SWEEP_MAX} zones changed while the gripper moved, so something besides the jaws is near: the sweep is undone`); return; }
+    B.watch[z] = 0; B.edge.push(z); B.floor[z] = f; B.base[z] = f; B.chg[z] = 1; visit(z, f); B.swept++;
+  }
 }
 function patches(b) {                                                  // 8-connected patches of known zones
   const seen = new Uint8Array(64); let n = 0;
@@ -236,18 +383,8 @@ function patches(b) {                                                  // 8-conn
   }
   return n;
 }
-function forgetStep() {                                                // per frame: a known zone empty of its band for 1 s is forgotten
-  if (!baseline) return;
-  for (let z = 0; z < 64; z++) {
-    if (!baseline.b[z]) continue;
-    let keep = false;   // the band is seen, or hidden behind something nearer (that is counted by guard, and the gripper is still there)
-    for (let k = 0; k < 4; k++) { const d = T.rets[z * 4 + k]; if (d > 0 && (known(z, d) || d < baseline.b[z] - NEARER_MM)) keep = true; }
-    baseline.miss[z] = keep ? 0 : Math.min(255, baseline.miss[z] + 1);
-    if (baseline.miss[z] >= FORGET_FRAMES) { baseline.b[z] = 0; baseline.top[z] = 0; baseline.rmax[z] = 0; }
-  }
-}
-export function masks() { return baseline ? Float32Array.from(baseline.b) : null; }   // per zone: the band's start (mm), 0 = not known
-const known = (z, d) => baseline && baseline.b[z] > 0 && d >= baseline.b[z] - NEARER_MM && d <= baseline.top[z] + BEYOND_MM;
+export function masks() { return baseline ? Float32Array.from(baseline.b) : null; }   // per zone: the band's start (mm), 0 = not the gripper
+const known = (z, d) => baseline && baseline.b[z] > 0 && d >= baseline.b[z] - 20 && d <= baseline.top[z] + 15;   // for the picture
 function picture() {
   const out = new Float32Array(64); if (!T.rets) return out;
   for (let z = 0; z < 64; z++) {
@@ -261,40 +398,52 @@ function picture() {
   }
   return out;
 }
-// The nearest return in known zone z that the learning does not explain and that was there in the previous frame
-// too: within 3 cm of it, or up to 10 cm nearer (something closing in at up to 1.5 m/s; not a stray right after the
-// room behind the gripper), in mm (0 = none).
-const odd = (z, rets, score) => {
-  const b = baseline.b[z], top = baseline.top[z], bright = Math.max(BRIGHT_PCT, BRIGHT_X * baseline.rmax[z]), o = [];
-  for (let k = 0; k < 4; k++) { const d = rets[z * 4 + k]; if (d > 0 && d < 3500 && (d < b - NEARER_MM || d > top + BEYOND_MM || (T.hasRefl && score[z * 4 + k] > bright))) o.push(d); }
-  return o;
-};
-function oddNear(z) {
+const floorOf = z => (baseline ? baseline.floor[z] : Infinity);
+const watchedN = () => (baseline ? baseline.floor.filter(f => f === Infinity).length : 64);
+// The nearest return that counts in zone z under its floor (mm, 0 = none) that the previous frame also had under the
+// floor: within 3 cm of it, or up to 10 cm nearer (closing in at up to 1.5 m/s).
+function steadyNear(z, fl) {
   if (!T.prevRets) return 0;
-  const now0 = odd(z, T.rets, T.score); if (!now0.length) return 0;
-  const before = odd(z, T.prevRets, T.prevScore); let m = 0;
-  for (const d of now0) if (before.some(e => e - d >= -SAME_MM && e - d <= CLOSING_MM) && (!m || d < m)) m = d;
+  let m = 0;
+  for (let k = 0; k < 4; k++) {
+    const d = T.rets[z * 4 + k]; if (!counts(d, T.score[z * 4 + k]) || d >= fl) continue;
+    let was = false; for (let j = 0; j < 4; j++) { const e = T.prevRets[z * 4 + j]; if (counts(e, T.prevScore[z * 4 + j]) && e < fl && e - d >= -SAME_MM && e - d <= CLOSING_MM) was = true; }
+    if (was && (!m || d < m)) m = d;
+  }
   return m;
 }
-export function guard() {
-  if (!T.port) return { live: false, why: T.err || 'not connected' };
-  const age = now() - T.lastAt;
-  if (!T.near || age > 400) return { live: false, why: T.near ? `no reading for ${(age / 1000).toFixed(1)} s` : 'no reading yet' };
-  let near = Infinity, lost = 0, seen = 0, masked = 0;
+const nearestCounting = (rets, score, z, fl = Infinity) => { let m = 0; for (let k = 0; k < 4; k++) { const d = rets[z * 4 + k]; if (counts(d, score[z * 4 + k]) && d < fl && (!m || d < m)) m = d; } return m; };
+// Gripper zones with no counting return at the start of their band (3 cm nearer to 3.5 cm past the band's first cluster)
+// in any of the last 8 frames: what was learned there at arming has gone (a hand held by the jaws, or in front of them),
+// so it was not the gripper. arm.js asks only while the gripper is where it was at arming. Replays of every capture:
+// never fires (5 Dec desk, 6 Dec open space); +25 mm instead of +35 did, on the desk.
+function gripGone() {
+  const B = baseline; if (!B || !B.n0) return 0;
+  const H = T.hist.slice(-BLIND_N); if (H.length < BLIND_N) return 0;
+  let n = 0;
   for (let z = 0; z < 64; z++) {
-    if (baseline && baseline.b[z] > 0) {
-      masked++;
-      const o = oddNear(z); if (o) near = Math.min(near, o);
-      continue;
-    }
-    const d = T.near[z] > 0 && T.near[z] < 3500 ? T.near[z] : 0;
-    if (d > 0) { near = Math.min(near, d); seen++; }
-    else if (T.prev && T.prev[z] > 0 && T.prev[z] < 150) lost++;
+    if (!(B.b[z] > 0)) continue;
+    const lo = B.b[z] - 30, hi = B.c0[z] + 35;
+    if (!H.some(h => { for (let k = 0; k < 4; k++) { const d = h.rets[z * 4 + k]; if (counts(d, h.score[z * 4 + k]) && d >= lo && d <= hi) return true; } return false; })) n++;
+  }
+  return n;
+}
+export function guard() {
+  const L = baseline || {}, learn = { learnId: L.id || 0, learnAuto: !!L.auto, learned: L.n0 || 0, masked: L.n0 || 0, watched: watchedN(), edge: L.edge ? L.edge.length : 0 };
+  if (!T.port) return { live: false, why: T.err || 'not connected', ...learn };
+  const age = now() - T.lastAt;
+  if (!T.near || age > 400) return { live: false, why: T.near ? `no reading for ${(age / 1000).toFixed(1)} s` : 'no reading yet', ...learn };
+  let near = Infinity, lost = 0, seen = 0;
+  for (let z = 0; z < 64; z++) {
+    const fl = floorOf(z), d = steadyNear(z, fl), now0 = nearestCounting(T.rets, T.score, z, fl), was = T.prevRets ? nearestCounting(T.prevRets, T.prevScore, z, fl) : 0;
+    if (now0) seen++;
+    if (d > 0) near = Math.min(near, d);
+    else if (fl === Infinity && !(T.near[z] > 0) && was > 0 && was < LOST_MM) lost++;   // a return that counted, then nothing at all
   }
   if (lost >= 8) near = 0;
-  const L = baseline || {};
-  return { live: true, near: isFinite(near) ? near / 1000 : null, age, seen, masked,
-    learnId: L.id || 0, learnAuto: !!L.auto, learned: L.n0 || 0, forgot: L.n0 ? L.n0 - masked : 0, parts: L.parts || 0, flicker: L.flicker ? L.flicker.slice() : [] };
+  const gs = median(grip);
+  return { live: true, near: isFinite(near) ? near / 1000 : null, age, seen, ...learn, swept: L.swept || 0, sweeping: !!L.sweeping, sweepFail: L.sweepFail || '',
+    parts: L.parts || 0, gone: gripGone(), sweptDone: !!L.sweptDone, refl: !!T.hasRefl, gripSeen: gs, blind: !!(L.n0 && grip.length >= 3 && gs < BLIND_FRAC) };
 }
 export function rate() { return T.times.length > 1 ? (T.times.length - 1) * 1000 / (T.times[T.times.length - 1] - T.times[0]) : 0; }
 
@@ -324,10 +473,11 @@ export function samples(K, maxAgeMs = 600) {
 export function status() {
   if (!T.port) return T.err || 'not connected';
   if (!T.frame) return `connected, waiting for the first frame${T.note ? ` (${T.note})` : ''}`;
-  const shown = Array.from(T.frame).filter(d => d > 30 && d < 4000).length, n = nearest(), masked = baseline ? baseline.b.filter(d => d > 0).length : 0, when = baseline && baseline.auto ? 'learned when the sensor started (arming learns again)' : 'learned at arming';
-  const sh = T.cfg && T.cfg.sharp != null ? `, sharpener ${T.cfg.sharp} %${T.sharpAsked && +T.cfg.sharp === PAGE_SHARP ? ' (set by this page against glare; a replug restores airqual\'s 0)' : ''}` : '';
-  return `${T.format}${T.fw ? ` (${T.fw})` : ''}, ${rate().toFixed(1)} frames per s, ${shown} of 64 zones with a distance${masked ? ` (${masked} ${when}${masked > 22 ? ': more than the gripper\'s 17 or so, glare or something close' : ': the gripper'})` : ''}` +
-    `${isFinite(n) ? `, nearest for the stop ${n.toFixed(2)} m` : ''}${T.ghosts ? `, ${T.ghosts} glare-like returns (dim, under 30 cm: left out of the picture, still counted by the stop unless learned as the gripper)` : ''}${sh}${T.bad ? `, ${T.bad} bad lines` : ''}`;
+  const shown = Array.from(T.frame).filter(d => d > 30 && d < 4000).length, n = nearest(), g = guard(), when = baseline && baseline.auto ? 'learned when the sensor started (arming learns again)' : 'learned at arming';
+  const sh = T.cfg && T.cfg.sharp != null ? `, sharpener ${T.cfg.sharp} %${T.cfg.order ? `, ${T.cfg.order} return first` : ''}${T.sharpAsked && +T.cfg.sharp === PAGE_SHARP ? ' (set by this page; a replug restores airqual\'s defaults)' : ''}` : '';
+  const learnt = baseline ? `; the stop watches ${watchedN()} zones whole (clear at arming) and the gripper's ${baseline.n0} and ${baseline.edge.length} at its edge only nearer than what they showed${baseline.swept ? ` (${baseline.swept} of them from the gripper sweep)` : ''} (${when})${g.blind ? '; it does NOT see the gripper now (covered?)' : ''}` : '';
+  return `${T.format}${T.fw ? ` (${T.fw})` : ''}, ${rate().toFixed(1)} frames per s, ${shown} of 64 zones with a distance${learnt}` +
+    `${isFinite(n) ? `, nearest for the stop ${n.toFixed(2)} m` : ''}${T.ghosts ? `, ${T.ghosts} glare-like returns (dim, under 30 cm: left out of the picture)` : ''}${sh}${T.bad ? `, ${T.bad} bad lines` : ''}`;
 }
 export function frame() { return T.frame; }
 export function frameCount() { return T.frames; }
@@ -352,10 +502,12 @@ export function nearest() { const g = guard(); return g.live && g.near != null ?
    Distance to a position on the colour scale, linear in log(distance) between knots, so the human range gets most of
    the scale: 0.05-0.3 m (touching, the gripper) 15 %, 0.3-2.5 m (a hand, a person, the room) 75 %, 2.5-4 m 10 %.
    Position to colour: Turbo (Google, 2019, polynomial approximation) from red (near) to blue (far), its two darkest ends
-   left out so far is still blue rather than black. No reading: grey. */
+   left out so far is still blue rather than black. No reading: grey, or (option noneFar) the far end's blue, as if
+   beyond 4 m (the sensor reports nothing past about 4 m, and in a dark room often nothing past 2-3 m). */
 const HEAT_KNOTS = [[0.05, 0], [0.3, 0.15], [2.5, 0.9], [4.0, 1]];
 export const HEAT_RANGE_M = [HEAT_KNOTS[0][0], HEAT_KNOTS[HEAT_KNOTS.length - 1][0]];
-const HEAT_TICKS_M = [0.1, 0.3, 0.5, 1, 2, 4], NONE_RGB = [42, 47, 54];
+const HEAT_TICKS_M = [0.1, 0.3, 0.5, 1, 2, 4], NONE_GREY = [42, 47, 54];
+const noneRGB = () => (T.noneFar ? posRGB(1) : NONE_GREY);
 export function heatPos(m) {
   if (!(m > HEAT_KNOTS[0][0])) return 0;
   for (let i = 1; i < HEAT_KNOTS.length; i++) {
@@ -375,7 +527,8 @@ const posRGB = p => turbo(0.92 - 0.84 * p);                      // 0 (near) red
 const css = (c, a = 1) => (a < 1 ? `rgba(${c[0]},${c[1]},${c[2]},${a})` : `rgb(${c[0]},${c[1]},${c[2]})`);
 const inkFor = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] > 128 ? 'rgba(0,0,0,.8)' : 'rgba(255,255,255,.92)');
 /* The 8x8 depth as a heat map on a canvas, laid out as the camera sees it (orientation applied): near warm, far cool,
-   no reading grey, distance in each cell; a corner tick marks a zone masked for the gripper. */
+   no reading grey (or blue), distance in each cell; a corner tick marks a gripper zone, and corner brackets (like a
+   camera's focus points) the zones the arm's stop watches. */
 export function drawHeat(cv) {
   const ctx = cv.getContext('2d'), side = Math.min(cv.width, cv.height), ox = (cv.width - side) / 2, oy = (cv.height - side) / 2, cw = side / 8, ch = side / 8;
   ctx.fillStyle = '#0e1013'; ctx.fillRect(0, 0, cv.width, cv.height);
@@ -383,11 +536,12 @@ export function drawHeat(cv) {
   const stale = now() - T.lastAt > 1000, tk = Math.max(5, Math.round(cw * 0.22));
   ctx.font = `${Math.max(9, Math.floor(ch * 0.32))}px ui-monospace, Menlo, monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
-    const z = r * 8 + c, d = T.frame[z], [ix, iy] = zoneIndex(r, c), ok = d > 30 && d < 4000, col = ok ? posRGB(heatPos(d / 1000)) : NONE_RGB;
+    const z = r * 8 + c, d = T.frame[z], [ix, iy] = zoneIndex(r, c), ok = d > 30 && d < 4000, col = ok ? posRGB(heatPos(d / 1000)) : noneRGB();
     const x = ox + ix * cw, y = oy + iy * ch;
     if (stale) ctx.globalAlpha = 0.45;
     ctx.fillStyle = css(col); ctx.fillRect(x + 1, y + 1, cw - 2, ch - 2);
     if (baseline && baseline.b[z] > 0) { ctx.fillStyle = '#e8ecf1'; ctx.beginPath(); ctx.moveTo(x + 1, y + 1); ctx.lineTo(x + 1 + tk, y + 1); ctx.lineTo(x + 1, y + 1 + tk); ctx.fill(); }
+    if (baseline && baseline.watch[z]) brackets(ctx, x + 3, y + 3, cw - 6, ch - 6, Math.max(4, cw * 0.2));
     if (ok && cw > 26) { ctx.fillStyle = inkFor(col); ctx.fillText((d / 1000).toFixed(2), x + cw / 2, y + ch / 2); }
     ctx.globalAlpha = 1;
   }
@@ -399,11 +553,17 @@ export function drawHeat(cv) {
     ctx.fillText('distance', bx - 2, by - 9);
     for (const m of HEAT_TICKS_M) { const y = Math.round(by + heatPos(m) * bh) + 0.5; ctx.beginPath(); ctx.moveTo(bx + 10, y); ctx.lineTo(bx + 14, y); ctx.stroke(); ctx.fillText(`${m} m`, bx + 16, y); }
     const ly = by + bh + 14;
-    ctx.fillStyle = css(NONE_RGB); ctx.fillRect(bx, ly - 5, 10, 10); ctx.fillStyle = '#c3c9d1'; ctx.fillText('none', bx + 16, ly);
+    ctx.fillStyle = css(noneRGB()); ctx.fillRect(bx, ly - 5, 10, 10); ctx.fillStyle = '#c3c9d1'; ctx.fillText(T.noneFar ? 'none (far)' : 'none', bx + 16, ly);
     ctx.fillStyle = '#e8ecf1'; ctx.beginPath(); ctx.moveTo(bx, ly + 11); ctx.lineTo(bx + 8, ly + 11); ctx.lineTo(bx, ly + 19); ctx.fill();
     ctx.fillStyle = '#c3c9d1'; ctx.fillText('gripper', bx + 16, ly + 15);
+    brackets(ctx, bx, ly + 24, 10, 10, 4); ctx.fillStyle = '#c3c9d1'; ctx.fillText('watched', bx + 16, ly + 29);
   }
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+}
+function brackets(ctx, x, y, w, h, l) {                           // four corner brackets round a box
+  ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.5; ctx.beginPath();
+  for (const [px, py, sx, sy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) { ctx.moveTo(px + sx * l, py); ctx.lineTo(px, py); ctx.lineTo(px, py + sy * l); }
+  ctx.stroke(); ctx.restore();
 }
 // The zones on the video: a dot per zone with a reading, in the heat map's colours (near warm, far cool).
 export function draw2d(ctx, k, K) {
@@ -415,7 +575,7 @@ export function draw2d(ctx, k, K) {
     const u = K.cx + K.f * Math.tan((ix - 3.5) * step), v = K.cy + K.f * Math.tan((iy - 3.5) * step);
     if (u < 0 || v < 0 || u > K.W || v > K.H) continue;
     const ok = d > 30 && d < 4000;
-    ctx.fillStyle = ok ? css(posRGB(heatPos(d / 1000)), 0.85) : 'rgba(120,120,120,.5)';
+    ctx.fillStyle = ok ? css(posRGB(heatPos(d / 1000)), 0.85) : T.noneFar ? css(posRGB(1), 0.5) : 'rgba(120,120,120,.5)';
     ctx.beginPath(); ctx.arc(u, v, (ok ? 5 : 3) * k, 0, 7); ctx.fill();
   }
   ctx.restore();
