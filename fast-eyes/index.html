@@ -98,7 +98,9 @@ table.t caption { caption-side: top; text-align: left; font-size: 12px; color: v
 .stage.dragging #drop { display: grid; }
 .panel { display: grid; gap: 14px; min-width: 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
-#ytCard { grid-template-columns: minmax(0, 1fr); }   /* the long preset titles must not widen it past a phone */
+/* Cards and the option blocks in them are one-column grids whose column may be narrower than their widest content (a long
+   option such as the people finder's, a label): an implicit column grows to that width and the text ran past the card. */
+.card, #worldOpts, .wcol, #tofOpts, #armOpts, #armUsbRow, #scanOpts, .motion { grid-template-columns: minmax(0, 1fr); }
 .card h2 { font: 600 11px/1 var(--f-body); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); margin: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 button, select, input[type="text"], input[type="url"], input[type="number"] { font: 500 14px var(--f-body); color: var(--ink); background: var(--bg);
@@ -184,8 +186,23 @@ pre.out { font: 12px/1.45 var(--f-mono); background: var(--bg); border: 1px soli
 .main.world-on { grid-template-columns: minmax(0, 1fr); }
 .main.world-on .duo { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .main.world-on .panel { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+/* Below the views (computer): three columns of cards; the World view card, which has most of the settings, takes the
+   right two and the smaller cards (Source, Ask the arm, OCR, Detector, Display, Live) flow down the first. Inside it,
+   once it is wide enough, the scene settings and the 8x8 sensor sit on the left and the arm on the right. */
+@media (min-width: 901px) {
+  /* the World view card spans seven rows: six for the small cards and a flexible last one, which takes whatever more
+     height it needs (spread over the six, it opened gaps between the small cards) */
+  .main.world-on .panel { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(6, auto) 1fr; grid-auto-flow: row dense; }
+  .main.world-on #worldCard { grid-column: 2 / span 2; grid-row: 1 / span 7; }
+}
+#worldCard { container-type: inline-size; }
+#worldOpts { display: grid; gap: 8px; }
+.wcol { display: grid; gap: 8px; align-content: start; min-width: 0; }
+@container (min-width: 700px) { #worldOpts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 22px; align-items: start; } }
 .world { position: relative; background: #0e1013; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; width: 100%; min-width: 0; }
-#worldCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+/* The canvas fills its box out of flow: in flow, world.js's resize (new pixel size) could change the box's height again,
+   which Chrome reported as "ResizeObserver loop completed" errors in the status line when the dashboard layout came on. */
+#worldCanvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #worldHud { position: absolute; left: 8px; top: 8px; margin: 0; font: 11px/1.45 var(--f-mono); color: #d7dbe0; background: rgba(14, 16, 19, .74);
   padding: 6px 8px; border-radius: 6px; white-space: pre; cursor: pointer; font-variant-numeric: tabular-nums; max-width: calc(100% - 80px); overflow: hidden; text-overflow: ellipsis; }   /* room for the figure label, top right */
 #worldMsg { position: absolute; left: 8px; right: 8px; bottom: 8px; font: 11px/1.4 var(--f-mono); color: #c3c9d1; background: rgba(14, 16, 19, .74);
@@ -205,7 +222,18 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 .ctlbar button { padding: 3px 8px; font-size: 13px; }
 .ctlbar label { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; white-space: nowrap; }
 .ctlbar .jogs button { min-width: 30px; font-family: var(--f-mono); }
-.ctlbar .msg { flex-basis: 100%; font-size: 12.5px; color: var(--ink-2); min-height: 1.2em; }
+/* The bar's two message lines keep a fixed height (two lines, the rest cut; the whole text is in the tooltip and in the
+   cards' status lines): the views below are sized to the bar, so a message that wraps must not move them. */
+.ctlbar .msg { flex-basis: 100%; font-size: 12.5px; line-height: 1.35; color: var(--ink-2); height: 2.7em; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+/* Ask the arm, compact, in the bar: the request, Ask, Do it, Stop, Back off and the answer beside them. */
+.askrow { flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.askrow input[type="text"] { flex: 1 1 240px; width: auto; min-width: 0; }
+.ctlbar .askrow { flex-basis: 100%; }
+.card .askrow .lbl { display: none; }
+.ctlbar .askrow input[type="text"] { max-width: 400px; padding: 4px 9px; font-size: 13.5px; }
+.ctlbar .askrow .status { flex: 1 1 320px; min-width: 0; font-size: 12px; line-height: 1.35; height: 2.7em; align-self: center; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .ctlbar .msg.err { color: var(--bad); }
 .stopsoff { flex-basis: 100%; background: #FEF3C7; color: #7C2D12; border: 1px solid #F59E0B; border-radius: 6px; padding: 4px 8px; font-size: 13px; font-weight: 600; }
 .stopsoff[hidden] { display: none; }
@@ -217,6 +245,18 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 .main.dash #world { grid-area: w3d; aspect-ratio: auto; min-height: 420px; }
 .main.dash #wristPanel { grid-area: wrist; } .main.dash #stage { grid-area: cam; } .main.dash #tofPanel { grid-area: tof; }
 .main.dash #worldSlot { grid-area: w3d; aspect-ratio: auto; min-height: 420px; }
+/* Computer: the bar and all four views fit one screen (Joel's MacBook, 1492 x 812). --cbH is the control bar's height
+   (a ResizeObserver keeps it); the views take the rest of the window, 400 to 760 px. The right column is exactly three
+   16:9 panels as tall as the 3D view, so its width follows the height; with fewer panels the 3D view keeps two panels'
+   height. The webcam picture is fitted inside its panel whatever its shape. */
+@media (min-width: 901px) {
+  .main.dash { --dashH: clamp(400px, calc(100vh - var(--cbH, 170px) - 34px), 760px); --ph: calc((var(--dashH) - 28px) / 3); }
+  .main.dash .duo { grid-template-columns: minmax(0, 1fr) calc(var(--ph) * 16 / 9); }
+  .main.dash #world, .main.dash #worldSlot { min-height: calc(var(--ph) * 2 + 14px); }
+  .main.dash #wristPanel, .main.dash #stage, .main.dash #tofPanel { align-self: start; }
+  .main.dash #stage { min-height: 0; aspect-ratio: 16 / 9; }
+  .main.dash #view { width: auto; height: auto; max-width: 100%; max-height: var(--ph); }
+}
 @media (max-width: 900px) { .main.world-on .duo, .main.dash .duo { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; } .main.dash #world, .main.dash #worldSlot { grid-area: auto; aspect-ratio: 16 / 9; min-height: 0; } .main.dash #wristPanel, .main.dash #stage, .main.dash #tofPanel { grid-area: auto; } #duo { order: 0; } }
 </style>
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
@@ -247,9 +287,9 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
     the arm's own encoders the numbers become measured.</p>
   <div class="recs" id="recs" aria-label="Recording of this page">
     <figure>
-      <video id="worldVideo" class="rec" src="media/fast-eyes-world-room.mp4?v=2026-12-06a" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-06a" controls muted loop playsinline preload="metadata"></video>
+      <video id="worldVideo" class="rec" src="media/fast-eyes-world-room.mp4?v=2026-12-06b" poster="media/fast-eyes-world-room-poster.jpg?v=2026-12-06b" controls muted loop playsinline preload="metadata"></video>
       <figcaption class="note"><b class="fig">Figure 1.</b> <b>A room, no setup</b> (recorded on this page on 6 Dec 2026, 28 fps): one whole Timed Up and Go
-        trial, twice: first while the 3D view swings round (so you can see it is 3D), then the same trial again from the
+        trial, twice: first while the 3D view slowly orbits a point in the middle of the room (near things slide past far ones, so you can see it is 3D), then the same trial again from the
         camera's own view: she stands, walks about 3 m, turns, walks back and sits. Both people as upright mannequins, the chair and plants as tracked boxes, the room as about 31,000 points from
         the depth map. No tag, so distances are approximate: the depth is fitted on the floor with an assumed camera height of
         1.2 m and an assumed 65° field of view, and the camera pans a little to follow her. Clip: the CDC's “The Timed Up and
@@ -305,8 +345,6 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
       <p class="note" id="ytFallback" style="margin:0">Player says the video is unavailable? Its owner allows it only on YouTube:
         <a id="ytOpen" href="https://www.youtube.com/watch?v=z1CdQ92FKuw" target="_blank" rel="noopener">open it on YouTube in a new tab</a>,
         start it there, then <button id="ytShareTab" type="button">Share that tab…</button> and pick it in the list (the whole tab is read: theatre mode helps).</p>
-      <p class="note" id="ytWhy" style="margin:0"><b>Why Chrome asks to share this tab:</b> a page cannot read the pixels of a cross-origin YouTube player, so tab capture with your OK is the only way (the dialog cannot be skipped).</p>
-      <p class="note" style="margin:0">Only the player's box is read (Element Capture, Chrome 132 or later), in this tab; nothing is uploaded. Keep it on screen: only visible pixels are captured. The player loads from youtube-nocookie.com.</p>
     </div>
   </section>
 
@@ -332,13 +370,22 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
   <div class="main" id="main">
     <div class="left">
       <div class="ctlbar" id="ctlBar" hidden aria-label="Robot controls">
+        <!-- Ask the arm, compact (its settings: the Ask the arm card below the views). On phones (no bar) this row moves into that card. -->
+        <div class="row askrow" id="askRow"><span class="lbl">Ask</span>
+          <input id="skAsk" type="text" placeholder="pick up the teddy bear" autocomplete="off" aria-label="What the arm should do">
+          <button id="skAskBtn" type="button" title="A local language model picks a skill and a target from the 3D scene (Enter in the box does the same)">Ask the model</button><button id="skGo" type="button" disabled title="Runs the plan: armed, on the arm; not armed, on the drawn arm only">Do it</button><button id="skStop" type="button" class="danger">Stop</button><button id="skBackOff" type="button" disabled title="After the 8x8 stop holds: back the way the arm came, to where its last move started">Back off</button>
+          <div class="status" id="skStatus" aria-live="polite"></div></div>
         <div class="grp"><span class="lbl">Robot</span>
           <button id="cbConnect" type="button" title="Turns the 3D view and the arm on and connects the arm over USB">Connect arm…</button>
           <label><input id="cbTof" type="checkbox" autocomplete="off"> 8×8 sensor</label><button id="cbTofConn" type="button" hidden title="Choose the sensor's USB port">connect…</button>
           <label title="Depth model and scene points in the 3D view"><input id="cbDepth" type="checkbox" autocomplete="off"> depth points</label></div>
         <div class="grp"><span class="lbl">Motion</span>
           <label><input id="cbAllow" type="checkbox" autocomplete="off"> <b>Allow</b></label>
-          <button id="cbArm" type="button" disabled>Arm…</button><button id="cbStop" type="button" class="danger" disabled>STOP</button><button id="cbRelease" type="button" disabled>Release…</button></div>
+          <button id="cbArm" type="button" disabled>Arm…</button><button id="cbStop" type="button" class="danger" disabled>STOP</button><button id="cbBackOff" type="button" disabled title="After the 8x8 stop holds: back the way the arm came, to where its last move started">Back off</button><button id="cbRelease" type="button" disabled>Release…</button></div>
+        <div class="grp"><span class="lbl">Stops</span>
+          <label title="Anything within 10 cm in the zones the wrist's 8x8 sensor watches"><input id="stTof" type="checkbox" checked autocomplete="off"> 8×8 sensor</label>
+          <label title="A hand within 35 cm of the gripper in the wrist camera"><input id="stHand" type="checkbox" checked autocomplete="off"> hands at the wrist</label>
+          <label title="A person's joint inside the keep-out cylinder round the base (webcam)"><input id="stPeople" type="checkbox" checked autocomplete="off"> people</label></div>
         <div class="grp jogs" id="cbJogs"><span class="lbl">Move</span>
           <button type="button" data-j="shoulder_pan" data-s="-1" title="Base turn −">pan−</button><button type="button" data-j="shoulder_pan" data-s="1" title="Base turn +">pan+</button>
           <button type="button" data-j="shoulder_lift" data-s="-1" title="Shoulder −">lift−</button><button type="button" data-j="shoulder_lift" data-s="1" title="Shoulder +">lift+</button>
@@ -349,10 +396,6 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         <div class="grp"><span class="lbl">Modes</span>
           <button id="cbLook" type="button" disabled>Look around</button><button id="cbExplore" type="button" disabled>Explore</button><button id="cbFollow" type="button" disabled>Follow hand</button>
           <button id="cbSweep" type="button" disabled title="Opens and closes the gripper twice, then brings it back, so the 8x8 stop learns where the jaws go (once per arming; it needs the wrist camera's hand stop working, or that stop off); after it the gripper may move (Follow's pinch, the open/close buttons)">Learn gripper sweep</button></div>
-        <div class="grp"><span class="lbl">Stops</span>
-          <label title="Anything within 10 cm in the zones the wrist's 8x8 sensor watches"><input id="stTof" type="checkbox" checked autocomplete="off"> 8×8 sensor</label>
-          <label title="A hand within 35 cm of the gripper in the wrist camera"><input id="stHand" type="checkbox" checked autocomplete="off"> hands at the wrist</label>
-          <label title="A person's joint inside the keep-out cylinder round the base (webcam)"><input id="stPeople" type="checkbox" checked autocomplete="off"> people</label></div>
         <div class="stopsoff" id="stopsOff" hidden role="alert"></div>
         <div class="msg" id="cbMsg" aria-live="polite"></div>
       </div>
@@ -415,10 +458,22 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         <div id="dlWrap" hidden><progress id="dlBar" max="1" value="0"></progress><div id="dlText" class="note mono"></div></div>
       </div>
 
+      <!-- Ask the arm: the request, Ask, Do it, Stop and the answer are in the control bar above the views (#askRow); here the
+           manual choice, the model server and the notes. Shown with the arm. -->
+      <div class="card" id="askCard" hidden>
+        <div class="row" id="askHead" style="justify-content:space-between"><h2>Ask the arm</h2><span class="note">point-and-pick, no training</span></div>
+        <p class="note" style="margin:0">Type what the arm should do in the <b>Ask</b> box (Enter or Ask the model): a local language model picks a skill and a target from the 3D scene; this page plans the motion (inverse kinematics) and runs it with every stop on, as for any mode. The model never gives angles. Or choose them here:</p>
+        <div class="row"><select id="skSkill" aria-label="Skill" style="flex:1 1 120px;width:auto"></select><select id="skTarget" aria-label="Target" style="flex:1 1 140px;width:auto"><option value="">(no target)</option></select><button id="skPick" type="button">Plan this</button></div>
+        <div class="row"><label class="note" for="skUrl">Model server</label><input id="skUrl" type="text" value="http://127.0.0.1:8090/v1/chat/completions" style="flex:1 1 220px;width:auto;min-width:0"></div>
+        <div class="check"><input id="skImg" type="checkbox"><label for="skImg">send the camera image too</label></div>
+        <p class="note" style="margin:0">Skills: pick up, look at, follow, put down, open the gripper, go home, stop. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini and Gemma 4 26B-A4B); Chrome asks once to let this page reach it (local network access). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
+      </div>
+
       <div class="card" id="worldCard">
         <div class="row" style="justify-content:space-between"><h2>World view (3D)</h2><span class="pill off" id="worldPill">off</span></div>
         <div class="check"><input id="worldOn" type="checkbox"><label for="worldOn">Show a live 3D guess of the scene beside the video</label></div>
-        <div id="worldOpts" hidden style="display:grid;gap:8px">
+        <div id="worldOpts" hidden>
+          <div class="wcol" id="wColScene">
           <div class="row" style="justify-content:space-between"><label for="wTag" class="note">Tag side (the black square), cm</label><input id="wTag" type="number" min="2" max="100" step="0.1" value="16"></div>
           <div class="row" style="justify-content:space-between"><label for="wCamH" class="note">No tag: camera height above the floor or table, m (assumed)</label><input id="wCamH" type="number" min="0.1" max="5" step="0.05" value="1.2"></div>
           <div class="row" style="justify-content:space-between"><label for="wEvery" class="note">Depth runs</label>
@@ -462,14 +517,22 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
             <div class="row" style="justify-content:space-between"><label for="tofFov" class="note">Its field of view, ° (VL53L7CX: 60)</label><input id="tofFov" type="number" min="20" max="90" step="1" value="60"></div>
             <div class="row" style="justify-content:space-between"><label for="tofNone" class="note">A zone with no reading (nothing within about 4 m) is drawn</label>
               <select id="tofNone" style="width:auto" autocomplete="off"><option value="grey" selected>grey</option><option value="far">blue, as far</option></select></div>
+            <div class="row" id="tofMapRow" hidden style="justify-content:space-between"><label for="tofHeatMap" class="note">Heat map colours (Fig. 4d and the small map below)</label>
+              <select id="tofHeatMap" style="width:auto" autocomplete="off"></select></div>
+            <div class="row" id="tofStopRow" hidden style="justify-content:space-between"><label for="tofStopRegion" class="note">8x8 stop watches</label>
+              <select id="tofStopRegion" style="width:auto" autocomplete="off"></select></div>
+            <div class="row" id="tofSteadyRow" hidden style="justify-content:space-between"><label for="tofSteady" class="note">8x8 stop counts a reading seen in</label>
+              <select id="tofSteady" style="width:auto" autocomplete="off"></select></div>
             <div class="row" style="justify-content:space-between"><label for="tofWhere" class="note">Mounted</label>
               <select id="tofWhere" style="width:auto"><option value="wrist" selected>on the arm's wrist, beside its camera</option><option value="webcam">next to the webcam</option></select></div>
-            <div class="row"><span class="check" style="margin:0"><input id="wMap" type="checkbox" checked><label for="wMap">Map the room from the wrist sensor (with the arm's real angles)</label></span><button id="wMapClear" type="button">Clear map</button></div>
+            <div class="row"><span class="check" style="margin:0"><input id="wMap" type="checkbox" autocomplete="off"><label for="wMap">Map the room from the wrist sensor (with the arm's real angles)</label></span><button id="wMapClear" type="button">Clear map</button></div>
             <div class="row" style="justify-content:space-between"><label for="wWristFov" class="note">Wrist camera field of view, ° (assumed until measured)</label><input id="wWristFov" type="number" min="40" max="150" step="1" value="90"></div>
             <canvas id="tofHeat" width="240" height="240" style="width:240px;max-width:100%;border-radius:8px;background:#0e1013" aria-label="The 8x8 depth sensor as a heat map"></canvas>
             <div class="status" id="tofStatus" aria-live="polite"></div>
-            <p class="note" style="margin:0">Tape it next to the webcam, facing the same way. The dots on the video are its 64 zones (warm near, cool far): wave a hand on one side and check the dots there change, else change the orientation. While it sends readings the depth's scale and offset are measured from its distances instead of assumed: no tag needed. It reads the stock firmware or the airqual firmware's JSON; on the airqual firmware it also sets the sensor's sharpener to ST's default 5 % and asks for the strongest returns first (settings in its memory only: a replug restores airqual's). On the wrist the gripper fills part of the view and spreads glare over most of the rest: dim returns (reflectance estimate under 2 %) at 6–30 cm in most zones even with nothing in range, at any sharpener setting. The picture and the arm's stop leave those out; the stop counts in each zone only what is nearer than what that zone showed when the arm was armed, and everything in the zones that were clear (corner brackets on the heat map); a tick marks the gripper's zones.</p>
+            <p class="note" style="margin:0">Tape it next to the webcam, facing the same way. The dots on the video are its 64 zones (warm near, cool far): wave a hand on one side and check the dots there change, else change the orientation. While it sends readings the depth's scale and offset are measured from its distances instead of assumed: no tag needed. It reads the stock firmware or the airqual firmware's JSON; on the airqual firmware it also sets the sensor's sharpener to ST's default 5 % and asks for the strongest returns first (settings in its memory only: a replug restores airqual's). On the wrist the gripper fills part of the view and spreads glare over most of the rest: dim returns (reflectance estimate under 2 %) at 6–30 cm in most zones even with nothing in range, at any sharpener setting. The picture and the arm's stop leave those out. By default the stop watches only the centre in front of the jaws, not the gripper or the 2 zones round it (the wrist camera's hand stop and the people stop still run); "the whole view" watches every zone, as before. In a zone it watches it counts only what is nearer than what that zone showed when the arm was armed, and everything where the view was clear (corner brackets on the heat map; faint: only nearer); a tick marks the gripper's zones. A reading counts once seen in 2 frames running (67 ms at 15 frames per s); 3 is an option, never the default.</p>
           </div>
+          </div>
+          <div class="wcol" id="wColArm">
           <div class="check"><input id="armOn" type="checkbox"><label for="armOn">Robot arm (SO-101) in the 3D view</label></div>
           <div id="armOpts" hidden style="display:grid;gap:8px">
             <div class="row" style="justify-content:space-between"><label for="armBase" class="note">Arm base x, y (m) from the tag centre (x along its top edge, y towards its top) and the way it faces, ° from x; empty: 0, 0.25, −90 (25 cm beyond the tag's top edge, facing the tag)</label><input id="armBase" type="text" placeholder="0, 0.25, -90" style="width:150px"></div>
@@ -489,23 +552,16 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
                 <div class="row" style="justify-content:space-between"><label for="mSpeed" class="note">Top speed, °/s</label><input id="mSpeed" type="range" min="5" max="45" step="1" value="15" style="flex:1"><span class="mono" id="mSpeedV">15</span></div>
                 <div class="status" id="mStatus"></div>
                 <div class="row" style="justify-content:flex-end"><button id="mRelease" type="button" disabled>Release (torque off)…</button></div>
-                <p class="note" style="margin:0">The control bar above the views has the same controls, plus Move (one joint by 2, 5 or 10° per click, at the top speed) and the stop switches. Space or Esc stops (hold), as does the red bar at the bottom while armed. It always holds when the page loses focus or is hidden, a joint falls more than 12° behind its goal (blocked), a step would take the gripper towards the desk, or a servo does not answer; it disarms after 10 minutes. Three sensor stops can each be switched off for a test (all on when the page loads; a yellow banner shows while any is off): the <b>8×8 sensor</b> (anything within 10 cm in the zones it watches, or the sensor covered), <b>hands at the wrist</b> (a hand within 35 cm of the gripper in the wrist camera) and <b>people</b> (a person's joint inside the keep-out cylinder round the base, 20 cm by default). With the 8×8 stop on, a move needs the sensor on the wrist and reporting: when you press Arm it learns from the last 3 s what each zone sees within 20 cm (the gripper, its edge), and from then on counts in each zone only what comes nearer than that, and everything in the zones that saw nothing (like a camera's focus points), so keep hands away from the gripper for 3 s before the second click; a move starts only with that learning in use, the gripper still seen, at least 12 zones with a clear view and nothing within 15 cm. The gripper moves (Follow's pinch, open/close) only with the 8×8 stop off or after Learn gripper sweep, which opens and closes it twice, then brings it back, so the jaws' path is learned too (at most 16 more zones, next to the gripper; more undoes it, as does anything still there at the end; once per arming, with the wrist camera's hand stop working or switched off). Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. Explore backs off when it sees something within 15 cm, and holds if that comes 2 cm closer while backing off.</p>
+                <p class="note" style="margin:0">The control bar above the views has the same controls, plus Move (one joint by 2, 5 or 10° per click, at the top speed), the stop switches and <b>Back off</b> (next to STOP, and in the Ask row): after the 8×8 stop holds for something in front of the gripper, it takes the arm back the way it came, to where its last move started, with the stops on (not after a hand, a person or a fault, nor with the 8×8 covered; its tooltip says why not). Esc stops (hold) anywhere; Space stops too, except while typing in a text box (the Ask box takes spaces); so does the red bar at the bottom while armed. It always holds when the page loses focus or is hidden, a joint falls more than 12° behind its goal (blocked), a step would take the gripper towards the desk, or a servo does not answer; it disarms after 10 minutes. Three sensor stops can each be switched off for a test (all on when the page loads; a yellow banner shows while any is off): the <b>8×8 sensor</b> (anything within 10 cm in the zones it watches, or the sensor covered), <b>hands at the wrist</b> (a hand within 35 cm of the gripper in the wrist camera) and <b>people</b> (a person's joint inside the keep-out cylinder round the base, 20 cm by default). With the 8×8 stop on, a move needs the sensor on the wrist and reporting: when you press Arm it learns from the last 3 s what each zone sees within 20 cm (the gripper, its edge), and from then on counts in each zone only what comes nearer than that, and everything in the zones that saw nothing (like a camera's focus points), so keep hands away from the gripper for 3 s before the second click; a move starts only with that learning in use, the gripper still seen, at least 12 zones with a clear view and nothing within 15 cm. The gripper moves (Follow's pinch, open/close) only with the 8×8 stop off or after Learn gripper sweep, which opens and closes it twice, then brings it back, so the jaws' path is learned too (at most 16 more zones, next to the gripper; more undoes it, as does anything still there at the end; once per arming, with the wrist camera's hand stop working or switched off). Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. Explore backs off when it sees something within 15 cm, and holds if that comes 2 cm closer while backing off.</p>
               </div>
               <div class="row"><label class="note" for="armCal">Or load a LeRobot calibration (.json)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"><span class="note" id="armCalUse"></span></div>
               <p class="note" style="margin:0"><b>Calibrate a fresh arm here:</b> connect, Check servos (finds ids 1–6, model, voltage, torque); if the torque is on, hold the arm and Release torque (it goes limp); move every joint to the middle of its travel (upright, gripper half open) and press 1 · Set middle; press 2 · Record range and move each joint slowly to both ends, then press it again to stop. If a joint turns the wrong way in 3D, tick it. The calibration stays in this browser; Download gives it in LeRobot's format (not yet checked with LeRobot). Calibrating never turns torque on and never writes the servos' memory. Moving the arm is separate (Motion, below): off until you tick Allow and press Arm twice, and the servos' memory is never written.</p>
             </div>
             <div class="row" id="armFeedRow" hidden style="justify-content:space-between"><label for="armWs" class="note">Feed URL</label><input id="armWs" type="text" value="ws://127.0.0.1:8765" style="width:200px"></div>
             <div class="status" id="armStatus" aria-live="polite"></div>
-            <div class="motion" id="skillBox">
-              <div><b>Ask the arm</b> <span class="note">(point-and-pick, no training): a local language model picks a skill and a target from the 3D scene; this page plans the motion (inverse kinematics) and runs it with every stop on, as for any mode. The model never gives angles.</span></div>
-              <div class="row"><input id="skAsk" type="text" placeholder="pick up the teddy bear" style="flex:1;min-width:160px"><button id="skAskBtn" type="button">Ask the model</button></div>
-              <div class="row"><select id="skSkill"></select><select id="skTarget"><option value="">(no target)</option></select><button id="skPick" type="button">Plan this</button><button id="skGo" type="button" disabled>Do it</button><button id="skStop" type="button" class="danger">Stop</button></div>
-              <div class="row"><label class="note" for="skUrl">Model server</label><input id="skUrl" type="text" value="http://127.0.0.1:8090/v1/chat/completions" style="flex:1;min-width:160px"><div class="check"><input id="skImg" type="checkbox"><label for="skImg">send the camera image too</label></div></div>
-              <div class="status" id="skStatus" aria-live="polite"></div>
-              <p class="note" style="margin:0">Skills: pick up, look at, follow, put down, open the gripper, go home, stop. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini and Gemma 4 26B-A4B); Chrome asks once to let this page reach it (local network access). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
-            </div>
             <div class="note" id="armCalKept"></div>
-            <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, 0.8 m ahead of the camera, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6); apart from reads it sends only torque off, when you ask: no torque on, no motion. <b>Do not connect over USB while another program (LeRobot, the stop-zone loop) is driving the arm</b>: two programs on one servo bus can garble each other's packets, including that program's motor commands. Use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
+            <p class="note" style="margin:0">Drawn from TheRobotStudio's SO-101 description (URDF and meshes, Apache-2.0, 16.1 MB, loaded once), placed by the tag (or, with no tag, on a desk 0.48 m to the camera's right and 0.45 m below it, ASSUMED), never found by vision. The dashed amber line on the video is where the 3D view puts the arm: with the real arm in view it shows whether the placement holds. USB reads each servo's present position over Web Serial (1 Mbaud, ids 1–6); apart from reads it sends only torque off, when you ask: no torque on, no motion. <b>Do not connect over USB while another program (LeRobot, the stop-zone loop) is driving the arm</b>: two programs on one servo bus can garble each other's packets, including that program's motor commands. Use that program's feed instead (JSON over a WebSocket, for example {"joints": {"shoulder_pan": 12.5, …}, "units": "deg"}; units deg, rad, raw or m100). Display only.</p>
+          </div>
           </div>
         </div>
         <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small. It works with no setup: without a tag the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
@@ -2330,7 +2386,7 @@ async function setWorld(on) {
   if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-06b').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-06g').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -2382,15 +2438,15 @@ function armBaseOpt() {
 }
 function armSrcUi() { const s = $('armSrc').value; $('armUsbRow').hidden = s !== 'usb'; $('armFeedRow').hidden = s !== 'feed'; }
 async function setArmOn(on) {
-  $('armOpts').hidden = !on; clearInterval(arm.timer);
+  $('armOpts').hidden = $('askCard').hidden = !on; clearInterval(arm.timer);   // the Ask the arm card comes with the arm
   if (!on) {
-    if (arm.mod && (arm.mod.motionState().armed || arm.mod.motionState().arming || arm.mod.motionState().pending)) { $('armOn').checked = true; $('armOpts').hidden = false; calSay('The arm is armed: press STOP, then Release (torque off) or untick Allow motion before turning it off.', true); return; }
+    if (arm.mod && (arm.mod.motionState().armed || arm.mod.motionState().arming || arm.mod.motionState().pending)) { $('armOn').checked = true; $('armOpts').hidden = $('askCard').hidden = false; calSay('The arm is armed: press STOP, then Release (torque off) or untick Allow motion before turning it off.', true); return; }
     remember('arm', false); if (arm.mod) { arm.mod.setVisible(false); arm.mod.stop(); $('armSrc').value = 'sim'; armSrcUi(); } if (world.mod) world.mod.setArm(null); return;
   }
-  if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
+  if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = $('askCard').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-06d').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-06g').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -2452,12 +2508,26 @@ $('scanPlace').addEventListener('change', () => { if (scan.mod && !scan.mod.setP
 
 /* The 8x8 depth sensor (tof.js, loaded on first use). */
 const tof = { mod: null, timer: 0 };
-function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)), where: $('tofWhere').value, noneFar: $('tofNone').value === 'far' }; }
+function tofOpts() { return { orient: $('tofOrient').value, mirror: $('tofMirror').checked, fovDeg: Math.min(90, Math.max(20, +$('tofFov').value || 60)), where: $('tofWhere').value, noneFar: $('tofNone').value === 'far', ...($('tofHeatMap').value ? { heatMap: $('tofHeatMap').value } : {}),
+  ...($('tofStopRegion').value ? { stopRegion: $('tofStopRegion').value } : {}), ...($('tofSteady').value ? { steadyFrames: +$('tofSteady').value } : {}) }; }
+/* The heat map's colours, where the 8x8 stop looks and how many frames it needs, from tof.js's lists ([{ id, label }]:
+   HEAT_MAPS, STOP_REGIONS, STEADY_FRAMES); a row stays hidden when that tof.js has no list. The first entry of each
+   list is tof.js's default. Only the colours are remembered in this browser (key): the stop's own settings start at
+   tof.js's default on every load, as the stop switches do, so a slower or other stop tried once does not stay. */
+const TOF_PICKS = [['HEAT_MAPS', 'tofHeatMap', 'tofMapRow', 'fasteyes.tof.heatMap'], ['STOP_REGIONS', 'tofStopRegion', 'tofStopRow', null], ['STEADY_FRAMES', 'tofSteady', 'tofSteadyRow', null]];
+function tofMapFill() {
+  for (const [list, id, row, key] of TOF_PICKS) {
+    const opts = tof.mod && Array.isArray(tof.mod[list]) && tof.mod[list].length ? tof.mod[list] : null, sel = $(id);
+    $(row).hidden = !opts; if (!opts || sel.options.length) continue;
+    for (const o of opts) sel.add(new Option(o.label, o.id));
+    const keep = key ? lsGet(key) : null; sel.value = opts.some(o => String(o.id) === keep) ? keep : String(opts[0].id);
+  }
+}
 async function setTofOn(on) {
   $('tofOpts').hidden = !on; clearInterval(tof.timer);
   if (!on) { remember('tof', false); if (tof.mod) await tof.mod.disconnect(true); if (world.mod) world.mod.setTof(null); $('tofPanel').hidden = true; $('main').classList.toggle('dash', !!cam2.video); return; }
   if (!world.mod) { $('tofStatus').textContent = 'The world view is still loading; try again in a moment.'; $('tofOn').checked = false; $('tofOpts').hidden = true; return; }
-  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-06b'); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
+  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-06g'); tofMapFill(); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
   catch (e) { $('tofStatus').textContent = `The sensor code did not load: ${e.message || e}`; return; }
   remember('tof', true); tof.mod.autoConnect().catch(() => {});
   $('tofPanel').hidden = false; $('main').classList.add('dash');
@@ -2470,7 +2540,14 @@ $('tofConnect').addEventListener('click', async () => {
   if (!tof.mod) return;
   try { await tof.mod.connect(); } catch (e) { $('tofStatus').textContent = `Sensor: ${e.name === 'NotFoundError' ? 'no port was chosen' : e.message || e}`; }
 });
-for (const id of ['tofOrient', 'tofMirror', 'tofFov', 'tofWhere', 'tofNone']) $(id).addEventListener('change', () => { if (tof.mod) tof.mod.setOptions(tofOpts()); });
+// What the 8x8 stop watches (orientation, mirror, where it is, its region and frames) changes the stop itself: a mode
+// running holds first (its start checks ran on the old settings; a select's keyboard change has no pointerdown)
+const TOF_STOP_IDS = ['tofOrient', 'tofMirror', 'tofWhere', 'tofStopRegion', 'tofSteady'];
+for (const id of ['tofOrient', 'tofMirror', 'tofFov', 'tofWhere', 'tofNone', 'tofHeatMap', 'tofStopRegion', 'tofSteady']) $(id).addEventListener('change', () => {
+  if (TOF_STOP_IDS.includes(id) && arm.mod && arm.mod.motionState().mode) stopNow('the 8x8 stop settings changed: start again so its checks run');
+  if (tof.mod) tof.mod.setOptions(tofOpts());
+});
+for (const [, id, , key] of TOF_PICKS) if (key) $(id).addEventListener('change', e => lsSet(key, e.target.value));
 function calSay(t, bad) { $('armCalStatus').textContent = t; $('armCalStatus').classList.toggle('err', !!bad); }
 function calTable() {
   if (!arm.mod || $('armUsbRow').hidden) return;
@@ -2527,12 +2604,16 @@ function stopNow(why) { if (!arm.mod) return; const s = arm.mod.motionState(); i
 // a second click must come 0.7-5 s after the first (a double-click is not a confirmation)
 function confirmed(e, t) { const dt = Date.now() - t; return !!e && e.detail === 1 && dt >= 700 && dt <= 5000; }
 const STOP_KEYS = [['tof', 'stTof', 'the 8x8 sensor'], ['hand', 'stHand', 'hands at the wrist'], ['people', 'stPeople', 'people']];
+const BACK_OFF = ['cbBackOff', 'skBackOff'];   // next to STOP and in the Ask row
 function motionUi() {
   barUi();
   if (!arm.mod) return;
   const s = arm.mod.motionState(), usb = $('armSrc').value === 'usb';
   $('mArm').disabled = $('cbArm').disabled = !s.allowed || s.armed || s.arming || !usb; $('mStop').disabled = $('cbStop').disabled = !s.armed; $('mRelease').disabled = $('cbRelease').disabled = !usb;
   for (const id of ['mLook', 'mExplore', 'mFollow', 'mSweep', 'cbLook', 'cbExplore', 'cbFollow', 'cbSweep']) $(id).disabled = !s.armed;
+  // Back off is on only when arm.js says it can back away from what a stop holds for; its tooltip says why (not)
+  const canBo = typeof arm.mod.backOff === 'function';
+  for (const id of BACK_OFF) { const b = $(id); b.hidden = !canBo || MOBILE; b.disabled = !s.canBackOff; b.title = s.backOffWhy || (s.canBackOff ? 'Back the way the arm came, to where its last move started' : 'Nothing to back off from'); }
   for (const b of $('cbJogs').querySelectorAll('button')) { const lock = b.dataset.j === 'gripper' && !s.gripperFree; b.disabled = !s.armed || lock; b.title = lock ? 'The gripper is fixed while the 8x8 stop is on until Learn gripper sweep has run (or switch that stop off)' : b.dataset.j === 'gripper' ? (b.dataset.s > 0 ? 'Open the gripper' : 'Close the gripper') : b.title; }
   $('cbAllow').checked = $('mAllow').checked = s.allowed;
   $('motionBox').classList.toggle('armed', s.armed); $('ctlBar').classList.toggle('armed', s.armed);
@@ -2540,15 +2621,15 @@ function motionUi() {
   for (const [k, id] of STOP_KEYS) $(id).checked = st[k] !== false;
   const off = STOP_KEYS.filter(([k]) => st[k] === false).map(([, , n]) => n);
   $('stopsOff').hidden = !off.length;
-  $('stopsOff').textContent = off.length ? `Stops OFF: ${off.join(', ')}. The arm will not hold for ${off.length > 1 ? 'these' : 'this'}: watch it, and keep a hand on Space or Esc. They come back on when the page is reloaded.` : '';
-  const tofSay = st.tof === false ? 'OFF' : sf.tofLive ? (sf.tofBlind ? 'NO (it does not see the gripper: covered?)' : `yes (watches ${sf.tofWatched ?? '?'} zones${sf.tofNear != null ? `, nearest ${sf.tofNear.toFixed(2)} m` : ', nothing there'})`) : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '');
+  $('stopsOff').textContent = off.length ? `Stops OFF: ${off.join(', ')}. The arm will not hold for ${off.length > 1 ? 'these' : 'this'}: watch it, and keep a hand on Esc (or Space, outside a text box). They come back on when the page is reloaded.` : '';
+  const tofSay = st.tof === false ? 'OFF' : sf.tofLive ? (sf.tofBlind ? 'NO (it does not see the gripper: covered?)' : `yes (watches ${sf.tofRegion === 'narrow' && sf.tofStopN != null ? `${sf.tofStopN} zones in front of the jaws` : `${sf.tofWatched ?? '?'} zones`}${sf.tofNear != null ? `, nearest ${sf.tofNear.toFixed(2)} m` : ', nothing there'})`) : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '');
   const live = `stops: 8x8 sensor ${tofSay}, hands at the wrist ${st.hand === false ? 'OFF' : sf.handLive ? 'yes' : 'no'}, people ${st.people === false ? 'OFF' : sf.peopleLive ? 'yes' : 'no'}`;
   const say = !s.allowed ? 'Motion off: tick Allow.' : s.arming ? 'Arming…' : !s.armed ? `Not armed.${s.reason ? ' Last: ' + s.reason : ''} · ${live}` :
     `ARMED${s.mode ? ', ' + s.mode : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''}${s.gripperFree ? '' : ' · gripper fixed (8x8 stop on, no sweep yet)'} · ${live}`;
   $('mStatus').textContent = say; if (!barMsgHold()) { $('cbMsg').textContent = say; $('cbMsg').classList.remove('err'); }
   // the bar stays while torque is on (after goals stopped the servos still hold their last goal): Release makes it limp
   $('armedBar').hidden = !(s.armed || s.arming || s.torqueOn); $('armedStop').hidden = !(s.armed || s.arming);
-  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + s.mode : ', holding'}${s.reason ? ' · ' + s.reason : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Space or Esc stops`;
+  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + s.mode : ', holding'}${s.reason ? ' · ' + s.reason : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Esc stops (Space too, outside text boxes)`;
   else if (s.torqueOn) $('armedText').textContent = `Not moving, torque still on (holding)${s.reason ? ' · ' + s.reason : ''} · Release (torque off) makes it limp`;
   const t = document.title.replace(/^(ARMED|TORQUE ON) · /, ''); document.title = s.armed || s.arming ? `ARMED · ${t}` : s.torqueOn ? `TORQUE ON · ${t}` : t;
 }
@@ -2557,7 +2638,8 @@ function motionUi() {
    { steps: [{ skill, target }], say } and never gives angles. arm.js plans each step's poses (IK) when it starts and runs
    them as the 'skill' mode with every stop on; not armed, Do it plays the poses on the drawn arm (source: manual). */
 const SK = { plan: null, run: null, sim: null };
-const skSay = (s, err) => { $('skStatus').textContent = s; $('skStatus').classList.toggle('err', !!err); };
+const SK_NO_ARM = 'Turn the arm on first: Connect arm… in the bar, or tick “Robot arm (SO-101) in the 3D view” (World view card).';
+const skSay = (s, err) => { const e = $('skStatus'); e.textContent = s; e.title = s; e.classList.toggle('err', !!err); };   // the bar shows two lines: the whole answer is in its tooltip
 function skScene() {
   const g = world.mod && world.mod.sceneGraph(); if (!g) return null;
   const a = arm.mod && arm.mod.graph ? arm.mod.graph([]) : null, r2 = v => v && v.map(x => Math.round(x * 100) / 100);
@@ -2625,14 +2707,15 @@ function skPrepare(ans, how) {
 }
 $('skAskBtn').addEventListener('click', async () => {
   const text = $('skAsk').value.trim(); if (!text) { skSay('Type what the arm should do, e.g. "pick up the teddy bear".', true); return; }
-  if (!arm.mod) { skSay('Turn the arm on first (Show the arm).', true); return; }
+  if (!arm.mod) { skSay(SK_NO_ARM, true); return; }
   skSay('Asking the model…'); $('skAskBtn').disabled = true;
   try { const { ans, ms } = await skAskModel(text); skPrepare(ans, `Model (${(ms / 1000).toFixed(1)} s)`); }
   catch (e) { SK.plan = null; $('skGo').disabled = true; skSay(/Failed to fetch|NetworkError|TimeoutError|aborted/.test(e.message + e.name) ? `No answer from the model server at ${$('skUrl').value}. Is llama-server running there? ${location.protocol === 'https:' ? 'Chrome also asks once to let this page reach apps on this computer (local network access): allow it, in the prompt or with the icon at the left of the address bar (Site settings). ' : ''}(${e.message})` : e.message, true); }
   finally { $('skAskBtn').disabled = false; }
 });
+$('skAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !$('skAskBtn').disabled) $('skAskBtn').click(); });
 $('skPick').addEventListener('click', () => {
-  if (!arm.mod) { skSay('Turn the arm on first (Show the arm).', true); return; }
+  if (!arm.mod) { skSay(SK_NO_ARM, true); return; }
   try { skPrepare({ steps: [{ skill: $('skSkill').value, target: $('skTarget').value || null }], say: '' }, 'Chosen'); } catch (e) { SK.plan = null; $('skGo').disabled = true; skSay(e.message, true); }
 });
 for (const id of ['skSkill', 'skTarget']) $(id).addEventListener('focus', skFill);
@@ -2697,6 +2780,12 @@ function barUi() {
 setInterval(motionUi, 250);
 $('ctlBar').hidden = MOBILE;                          // a computer with USB: the bar; phones have no Web Serial
 $('scanOn').checked = false; for (const [, id] of STOP_KEYS) $(id).checked = true;   // the room scan off and every stop on, whatever the browser restored
+$('wMap').checked = false;   // the room map from the wrist sensor is off at load (not reliable yet); worldOpts() passes it to world.js, whose default is on (the sensor's live points show either way)
+/* The views are sized to fit under the control bar in one screen (CSS --dashH): the bar's height goes to --cbH, in the
+   next frame and only when it changed (set inside the observer, the relayout raised "ResizeObserver loop" errors). */
+let cbH = -1;
+new ResizeObserver(() => requestAnimationFrame(() => { const h = Math.ceil($('ctlBar').getBoundingClientRect().height); if (h !== cbH) { cbH = h; $('main').style.setProperty('--cbH', `${h}px`); } })).observe($('ctlBar'));
+if (MOBILE) { $('askHead').after($('askRow')); $('skBackOff').hidden = true; }   // phones have no bar: the Ask row goes into the Ask the arm card; no Back off (a phone cannot arm; motionUi keeps it hidden)
 $('mAllow').addEventListener('change', e => { if (arm.mod) arm.mod.allowMotion(e.target.checked); motionUi(); });
 async function armClick(e, btn) {
   if (!arm.mod) return;
@@ -2708,7 +2797,7 @@ async function armClick(e, btn) {
     armConfirm = Date.now(); btn.textContent = 'Clear around it? Click again'; setTimeout(() => { $('mArm').textContent = $('cbArm').textContent = 'Arm…'; }, 5000); return;
   }
   armConfirm = 0; $('mArm').textContent = $('cbArm').textContent = 'Arm…';
-  try { await arm.mod.armMotion(); const t = 'Armed: holding where it is. Move a joint, start a mode, or STOP / Space / Esc to hold.'; calSay(t); barSay(t); } catch (err) { calSay(err.message || String(err), true); barSay(err.message || String(err), true); }
+  try { await arm.mod.armMotion(); const t = 'Armed: holding where it is. Move a joint, start a mode, or STOP / Esc / Space (outside text boxes) to hold.'; calSay(t); barSay(t); } catch (err) { calSay(err.message || String(err), true); barSay(err.message || String(err), true); }
   motionUi();
 }
 async function releaseClick(e, btn) {
@@ -2733,6 +2822,17 @@ $('mRelease').addEventListener('click', e => releaseClick(e, $('mRelease')));
 $('cbRelease').addEventListener('click', e => releaseClick(e, $('cbRelease')));
 function runMode(mode) { if (SK.run || SK.sim) skStopAll('Another control took over: the plan stopped.'); try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); barSay(e.message || String(e), true); } motionUi(); }
 for (const [id, mode] of [['cbLook', 'look'], ['cbExplore', 'explore'], ['cbFollow', 'follow'], ['cbSweep', 'sweep'], ['mSweep', 'sweep']]) $(id).addEventListener('click', () => runMode(mode));
+/* Back off (arm.js): after the 8x8 stop holds for something in front of the gripper, the arm retraces its last move, so
+   a move can start again. Like any arm control it ends a running plan; why it cannot goes to the status lines. */
+async function backOffClick(fromAsk) {
+  if (!arm.mod || typeof arm.mod.backOff !== 'function') return;
+  if (SK.run || SK.sim) skStopAll('Back off took over: the plan stopped.');
+  barSay('Backing off…');
+  try { await arm.mod.backOff(); }
+  catch (e) { const m = String(e.message || e), t = /back off/i.test(m) ? m[0].toUpperCase() + m.slice(1) : `Back off: ${m}`; barSay(t, true); calSay(t, true); if (fromAsk) skSay(t, true); }
+  motionUi();
+}
+for (const id of BACK_OFF) $(id).addEventListener('click', () => backOffClick(id === 'skBackOff'));
 $('cbJogs').addEventListener('click', e => {
   const b = e.target.closest('button[data-j]'); if (!b || !arm.mod) return;
   const step = +(document.querySelector('input[name=cbStep]:checked') || {}).value || 5;
@@ -2768,7 +2868,10 @@ $('cbDepth').addEventListener('change', async e => {
 });
 for (const [id, mode] of [['mLook', 'look'], ['mExplore', 'explore'], ['mFollow', 'follow']]) $(id).addEventListener('click', () => runMode(mode));
 $('mSpeed').addEventListener('input', () => { $('mSpeedV').textContent = $('mSpeed').value; if (arm.mod) arm.mod.setSpeed(+$('mSpeed').value); });
-window.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Escape') && armBusy()) { e.preventDefault(); stopNow(`${e.key === ' ' ? 'Space' : 'Esc'} pressed`); } }, true);
+/* Esc stops (hold) anywhere while the arm is armed or arming; Space too, except in a text box, where it types a space
+   (the Ask box: "pick up the cat" could not be typed while the arm held). */
+const typingIn = t => !!t && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|url|email|password|tel)$/.test(t.type)));
+window.addEventListener('keydown', e => { if ((e.key === 'Escape' || (e.key === ' ' && !typingIn(e.target))) && armBusy()) { e.preventDefault(); stopNow(`${e.key === ' ' ? 'Space' : 'Esc'} pressed`); } }, true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopNow('the tab is hidden'); });
 window.addEventListener('blur', () => stopNow('the page lost focus'));
 // controls that open a chooser or a file dialog take the keyboard away: hold first

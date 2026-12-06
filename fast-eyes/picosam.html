@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PicoSAM3 test bench · Fast Eyes</title>
+<style>
+:root { --ink: #1d1b18; --muted: #6b665e; --line: #ddd6ca; --bg: #f7f4ee; --card: #fff; --accent: #0a84c6; --err: #b3261e; --f-mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 16px 14px 40px; }
+h1 { font-size: 24px; margin: 0 0 4px; }
+p { margin: 0 0 10px; }
+.note { color: var(--muted); font-size: 13px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+.bar label { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+select, button, input[type=file] { font: inherit; font-size: 14px; max-width: 100%; }
+select, button { padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink); }
+button { cursor: pointer; } button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+input[type=range] { width: 140px; }
+.stage { position: relative; background: #222; border-radius: 10px; overflow: hidden; width: fit-content; max-width: 100%; margin: 0 auto; }
+#view { display: block; width: auto; height: auto; max-width: 100%; max-height: 66vh; margin: 0 auto; touch-action: none; cursor: crosshair; }
+#hint { position: absolute; left: 8px; bottom: 8px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+#err { border: 1px solid var(--err); background: #fdecea; color: var(--err); border-radius: 10px; padding: 8px 12px; margin: 10px 0; font-size: 14px; }
+#err p { margin: 2px 0; overflow-wrap: anywhere; }
+#status { font: 13px var(--f-mono); color: var(--muted); margin: 6px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#status.bad { color: var(--err); }
+.lead { margin-bottom: 6px; }
+table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; font-size: 14px; }
+th, td { text-align: left; padding: 5px 10px; border-top: 1px solid var(--line); vertical-align: top; }
+th { width: 9em; color: var(--muted); font-weight: 500; }
+td { font-family: var(--f-mono); font-size: 13px; overflow-wrap: anywhere; }
+.file input { width: 12em; }
+td.ok { color: #1b7f3b; } td.no { color: var(--err); }
+@media (max-width: 520px) { h1 { font-size: 20px; } .wrap { padding-top: 10px; } .bar { gap: 8px; } input[type=range] { width: 100px; } th { width: 6.5em; } }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.js"></script>
+<script src="ocr.js?v=2026-12-02d"></script>
+</head>
+<body>
+<div class="wrap">
+  <h1>PicoSAM3 test bench</h1>
+  <p class="lead">Drag a box round an object (or click it) to get its mask, tight box and centroid from a 1.37-million-parameter
+  segmenter running in this tab. An <b>optional</b> Fast Eyes module, <b>not used by the arm's pick loop</b> yet.</p>
+  <div id="status" title="">Loading ONNX Runtime&hellip;</div>
+
+  <div class="stage"><canvas id="view" width="640" height="480"></canvas><div id="hint">drag = box &middot; click = point</div></div>
+  <div id="err" role="alert" hidden></div>
+
+  <div class="bar">
+    <span>Drag a box (best), or click a point.</span>
+    <label title="A click segments the square of this size round the point: set it to the object's size (the dashed square follows the mouse)">Point size <input type="range" id="size" min="16" max="480" step="4" value="128"> <output id="sizeV">128</output> px</label>
+    <label><input type="checkbox" id="showRoi" checked> ROI</label>
+    <button id="clear" type="button">Clear</button>
+  </div>
+
+  <div class="bar">
+    <label>Example <select id="example"></select></label>
+    <label class="file">Image <input type="file" id="file" accept="image/*"></label>
+    <button id="cam" type="button">Start webcam</button>
+    <label title="Webcam only: run the last prompt again on every new frame"><input type="checkbox" id="follow"> Follow</label>
+  </div>
+
+  <div class="bar">
+    <label>Backend <select id="ep"><option value="webgpu">WebGPU (falls back to WASM)</option><option value="wasm">WASM (CPU)</option></select></label>
+    <label>Resize <select id="resize"><option value="pil">PIL bilinear (exact)</option><option value="canvas">browser (faster)</option></select></label>
+  </div>
+
+  <table id="readout"><tbody>
+    <tr><th>Backend</th><td id="rEp">&ndash;</td></tr>
+    <tr><th>Time</th><td id="rMs">&ndash;</td></tr>
+    <tr><th>Prompt</th><td id="rPrompt">&ndash;</td></tr>
+    <tr><th>ROI</th><td id="rRoi">&ndash;</td></tr>
+    <tr><th>Mask</th><td id="rMask">&ndash;</td></tr>
+    <tr><th>Tight box</th><td id="rBox">&ndash;</td></tr>
+    <tr><th>Centroid</th><td id="rCen">&ndash;</td></tr>
+    <tr><th>Confidence</th><td id="rProb">&ndash;</td></tr>
+    <tr><th>Check</th><td id="rCheck">&ndash;</td></tr>
+  </tbody></table>
+  <p class="note">The model sees a square crop round the prompt (10 % padding) at 96&times;96 and segments the main object in it.
+  A box round the object works best. A click works only when the point size is about the object's long side; fixed
+  sizes do badly (6 Dec quality run). Confidence = mean sigmoid of the mask's logits. Check = the test a pick loop would apply
+  before using a mask: confidence &ge; 0.70 and the mask's tight box overlapping the prompt box with IoU &ge; 0.75 (for a
+  click only the confidence counts). Nothing is uploaded: images and webcam frames stay in this tab.</p>
+  <p class="note">Model: PicoSAM3 (SAM3 student) by Bonazzi, Farronato, Zihlmann, Qin and Magno, IEEE Sensors Journal 2026,
+  <a href="https://github.com/pbonazzi/picosam3">github.com/pbonazzi/picosam3</a>, Apache-2.0; distilled from Meta's SAM 3.
+  Exported to ONNX for this page (opset 17, 5.5 MB).</p>
+</div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const EXAMPLES = [
+  { name: 'Cabinet and plant pot (640×480)', url: 'media/picosam/room-cabinet-640x480.jpg', prompt: { box: [214, 124, 272, 180] } },
+  { name: 'AprilTag on the floor (520×280)', url: 'media/picosam/apriltag-floor-520x280.jpg', prompt: { box: [62, 146, 336, 240] } },
+  { name: 'Red-button screen (1280×720)', url: 'media/picosam/redbutton-A1-1280x720.jpg', prompt: { box: [462, 288, 543, 327] } },
+];
+const MODEL = './models/picosam3.onnx';   // fp32; an fp16-weights export was tried and not kept (WebGPU mask IoU 0.989 < 0.995)
+const errs = [];
+function showError(e) {
+  const msg = String(e && e.message || e || 'unknown error');
+  console.error(e);
+  errs.push(`${new Date().toLocaleTimeString()} ${msg}`);
+  const box = $('err'); box.hidden = false;
+  box.innerHTML = '<b>Error</b>' + errs.slice(-6).map(m => `<p>${m.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])}</p>`).join('');
+  box.scrollIntoView({ block: 'nearest' });      // it sits under the canvas, so the canvas does not move
+  say(`Error: ${msg}`, true);
+}
+window.addEventListener('error', e => showError(e.error || e.message));
+window.addEventListener('unhandledrejection', e => showError(e.reason));
+const say = (s, bad = false) => { const e = $('status'); e.textContent = s; e.title = s; e.classList.toggle('bad', bad); };
+
+const B = window.PicoBench = { errs, mod: null, ort: null, lock: null, ready: null, src: null, result: null, prompt: null, loaded: null };
+const view = $('view'), ctx = view.getContext('2d');
+let still = null, video = null, stream = null, busy = false, drag = null, hover = null, segTok = 0;
+
+function source() { return stream ? video : still; }
+function fit(w, h) { if (view.width !== w || view.height !== h) { view.width = w; view.height = h; } }
+function render() {
+  const s = source(); if (!s) return;
+  const w = stream ? video.videoWidth : still.naturalWidth, h = stream ? video.videoHeight : still.naturalHeight;
+  if (!w || !h) return;
+  fit(w, h); ctx.drawImage(s, 0, 0, w, h);
+  const r = B.result;
+  if (r && r.srcW === w && r.srcH === h) B.mod.drawMask(ctx, r, '#00c8ff', { roi: $('showRoi').checked });
+  const lw = Math.max(1.5, w / 480);
+  if (drag && drag.moved) { ctx.save(); ctx.strokeStyle = '#ffd400'; ctx.lineWidth = lw; ctx.setLineDash([5 * lw, 4 * lw]); ctx.strokeRect(Math.min(drag.x0, drag.x), Math.min(drag.y0, drag.y), Math.abs(drag.x - drag.x0), Math.abs(drag.y - drag.y0)); ctx.restore(); }
+  else if (B.prompt && B.prompt.point) { const [x, y] = B.prompt.point; ctx.save(); ctx.fillStyle = '#ffd400'; ctx.strokeStyle = '#000'; ctx.lineWidth = lw; ctx.beginPath(); ctx.arc(x, y, 4 * lw, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore(); }
+  if (hover && !drag) {          // the square a click would segment: match it to the object
+    const s2 = +$('size').value / 2; ctx.save(); ctx.strokeStyle = 'rgba(255,212,0,.9)'; ctx.lineWidth = lw; ctx.setLineDash([3 * lw, 3 * lw]); ctx.strokeRect(hover[0] - s2, hover[1] - s2, 2 * s2, 2 * s2); ctx.restore();
+  }
+}
+const f1 = v => v.toFixed(1), fb = b => `[${b.map(v => Math.round(v)).join(', ')}]`;
+function readout(r) {
+  const t = r.timing;
+  $('rEp').textContent = `${r.ep === 'webgpu' ? 'WebGPU' : 'WASM'}${B.loaded && B.loaded.fellBack ? ' (fell back: ' + B.loaded.reasons.join('; ') + ')' : ''}, model loaded in ${B.loaded ? B.loaded.ms : '?'} ms`;
+  $('rMs').textContent = `${f1(t.total)} ms (wait ${f1(t.wait)}, prepare ${f1(t.pre)}, model ${f1(t.run)}, mask ${f1(t.post)})`;
+  $('rPrompt').textContent = B.prompt.box ? `box ${fb(B.prompt.box)}` : `point [${B.prompt.point.map(Math.round).join(', ')}], size ${B.prompt.size}`;
+  $('rRoi').textContent = `${fb(r.roi)} ${r.roiW}×${r.roiH}${r.clamped ? ' (clamped at the image edge)' : ''} in ${r.srcW}×${r.srcH}`;
+  $('rMask').textContent = `${r.area} px (${(100 * r.area / (r.roiW * r.roiH)).toFixed(1)} % of the ROI)`;
+  $('rBox').textContent = r.bbox ? `${fb(r.bbox)} ${r.bbox[2] - r.bbox[0]}×${r.bbox[3] - r.bbox[1]}` : 'empty mask';
+  $('rCen').textContent = r.centroid ? `[${r.centroid.map(f1).join(', ')}]` : '–';
+  $('rProb').textContent = r.area ? r.meanProb.toFixed(3) : '–';
+  const a = B.mod.accept(r), c = $('rCheck');
+  c.textContent = a.ok ? `pass (confidence ${a.meanProb.toFixed(2)}${a.boxIoU !== null ? `, mask box IoU ${a.boxIoU.toFixed(2)}` : ''})` : `fail: ${a.why} (a pick loop would use the box centre)`;
+  c.className = a.ok ? 'ok' : 'no';
+}
+async function run(prompt) {
+  if (!B.mod || !B.loaded) throw new Error('The model is not loaded yet.');
+  const s = source(); if (!s) throw new Error('No image yet: pick an example, an image file or the webcam.');
+  B.prompt = prompt; const tok = ++segTok;
+  busy = true;
+  try {
+    const r = await B.mod.segment(s, prompt, { resize: $('resize').value });
+    if (tok !== segTok) return r;
+    B.result = r; readout(r); render(); return r;
+  } finally { busy = false; }
+}
+async function rerun() { if (B.prompt && source()) await run(B.prompt); }
+
+async function loadModel() {
+  const ep = $('ep').value, url = MODEL;
+  say(`Loading the model on ${ep === 'webgpu' ? 'WebGPU' : 'WASM'}…`);
+  $('ep').disabled = true;
+  let r; try { r = await B.mod.load({ ort: B.ort, lock: B.lock, ep, url }); } finally { $('ep').disabled = false; }
+  B.loaded = r;
+  say(`Ready on ${r.ep === 'webgpu' ? 'WebGPU' : 'WASM'} (${url.split('/').pop()}, ${r.ms} ms)${r.fellBack ? '. WebGPU did not work: ' + r.reasons.join('; ') : ''}.`);
+  return r;
+}
+function loadImage(url) {
+  return new Promise((res, rej) => { const im = new Image(); im.decoding = 'async'; im.onload = () => res(im); im.onerror = () => rej(new Error(`Could not load the image ${url.split('/').pop()}.`)); im.src = url; });
+}
+async function useStill(im, prompt) {
+  stopCam(); still = im; B.src = im; B.result = null; B.prompt = null; render();
+  if (prompt && B.loaded) await run(prompt);
+}
+async function pickExample() { const ex = EXAMPLES[+$('example').value]; await useStill(await loadImage(ex.url), ex.prompt); }
+
+function stopCam() { if (stream) { for (const t of stream.getTracks()) t.stop(); stream = null; } $('cam').textContent = 'Start webcam'; $('cam').classList.remove('on'); }
+async function startCam() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('This browser gives no camera access here (needs https or localhost).');
+  let s;
+  try { s = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) { throw new Error(`The webcam did not start (${e.name || ''} ${e.message || e}).`); }
+  video = video || Object.assign(document.createElement('video'), { muted: true, playsInline: true });
+  video.srcObject = s; await video.play(); stream = s; B.src = video; B.result = null; B.prompt = null;
+  $('cam').textContent = 'Stop webcam'; $('cam').classList.add('on');
+  const loop = () => {
+    if (!stream) return;
+    render();
+    if ($('follow').checked && B.prompt && !busy) run(B.prompt).catch(showError);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+/* pointer: drag = box, click = point */
+function toSrc(e) { const r = view.getBoundingClientRect(); return [(e.clientX - r.left) * view.width / r.width, (e.clientY - r.top) * view.height / r.height, r.width / view.width]; }
+view.addEventListener('pointerdown', e => { const [x, y, k] = toSrc(e); drag = { x0: x, y0: y, x, y, k, moved: false }; view.setPointerCapture(e.pointerId); });
+view.addEventListener('pointermove', e => {
+  const [x, y] = toSrc(e);
+  if (!drag) { if (e.pointerType === 'mouse') { hover = [x, y]; if (!stream) render(); } return; }
+  drag.x = x; drag.y = y; if (Math.hypot(x - drag.x0, y - drag.y0) * drag.k > 6) drag.moved = true; if (drag.moved && !stream) render();
+});
+view.addEventListener('pointerleave', () => { if (hover) { hover = null; if (!stream) render(); } });
+view.addEventListener('pointerup', e => {
+  if (!drag) return; const d = drag; drag = null;
+  const W = view.width, H = view.height, cl = (v, m) => Math.max(0, Math.min(m, v));
+  let p;
+  if (d.moved) {
+    const b = [cl(Math.min(d.x0, d.x), W), cl(Math.min(d.y0, d.y), H), cl(Math.max(d.x0, d.x), W), cl(Math.max(d.y0, d.y), H)];
+    if (b[2] - b[0] < 2 || b[3] - b[1] < 2) { render(); return; }
+    p = { box: b };
+  } else p = { point: [d.x0, d.y0], size: +$('size').value };
+  run(p).catch(showError);
+});
+view.addEventListener('pointercancel', () => { drag = null; render(); });
+
+$('size').addEventListener('input', () => { $('sizeV').textContent = $('size').value; });
+$('size').addEventListener('change', () => { if (B.prompt && B.prompt.point) run({ point: B.prompt.point, size: +$('size').value }).catch(showError); });
+$('showRoi').addEventListener('change', render);
+$('size').addEventListener('input', () => { if (hover && !stream) render(); });
+$('clear').addEventListener('click', () => { B.result = null; B.prompt = null; for (const id of ['rPrompt', 'rRoi', 'rMask', 'rBox', 'rCen', 'rProb', 'rCheck', 'rMs']) { $(id).textContent = '–'; $(id).className = ''; } render(); });
+$('resize').addEventListener('change', () => rerun().catch(showError));
+for (const id of ['ep']) $(id).addEventListener('change', () => loadModel().then(rerun).catch(showError));
+$('example').innerHTML = EXAMPLES.map((x, i) => `<option value="${i}">${x.name}</option>`).join('');
+$('example').addEventListener('change', () => pickExample().catch(showError));
+$('file').addEventListener('change', async () => {
+  const f = $('file').files[0]; if (!f) return;
+  const url = URL.createObjectURL(f);
+  try { await useStill(await loadImage(url), null); say(`${f.name}: drag a box or click a point.`); } catch (e) { showError(e); }
+});
+$('cam').addEventListener('click', () => (stream ? Promise.resolve(stopCam()) : startCam()).catch(showError));
+
+B.ready = (async () => {
+  if (typeof ort === 'undefined') throw new Error('ONNX Runtime (onnxruntime-web 1.31.1 from cdn.jsdelivr.net) did not load. Check the connection or a content blocker.');
+  ort.env.logLevel = 'error';
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 4) : 1;   // as index.html
+  B.ort = ort;
+  B.lock = typeof FEOCR !== 'undefined' ? new FEOCR.GpuLock() : null;                                       // the page's lock class
+  B.mod = await import('./picosam.js?v=2026-12-06b');
+  if (!navigator.gpu) $('ep').value = 'wasm';
+  await loadModel();
+  await pickExample();
+  return true;
+})();
+B.ready.catch(e => { say('Not ready: see the error above.'); showError(e); });
+</script>
+</body>
+</html>

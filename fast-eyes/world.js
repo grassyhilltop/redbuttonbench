@@ -1377,6 +1377,8 @@ export function armHost() {
         tofNear: g.live ? g.near : null, tofLive: !!g.live, tofWhy: g.why || '', tofSeen: g.seen, tofMasked: g.masked,
         tofLearnId: g.learnId || 0, tofLearnAuto: !!g.learnAuto, tofWatched: g.live ? g.watched : null, tofEdge: g.edge || 0, tofSwept: g.swept || 0,
         tofGrip: g.learned || 0, tofBlind: !!(g.live && g.blind), tofSweepFail: g.sweepFail || '', tofParts: g.live ? g.parts : 0, tofGone: g.live ? g.gone : 0, tofRefl: g.live ? g.refl : null,
+        // which zone set tofNear (so a hold names it), and where the stop looks: 'narrow' watches only tofStopN zones
+        tofNearZone: g.live ? g.nearZone || null : null, tofRegion: g.region || null, tofStopN: g.live ? g.stopN : null,
         hand: handNearGripper(), handLive: now() - (S.wristWatchT ?? -1e9) < 1000,
         personInReach: S.arm && S.arm.reachAlert() ? 'a joint inside the ring' : null,
         peopleLive: now() - (S.poseT ?? -1e9) < 1000 && !!(S.calib && S.calib.Rw) && !!(S.arm && S.arm.reachLive && S.arm.reachLive()),   // the reach check can fire
@@ -1396,11 +1398,24 @@ function project(w) {               // world point -> pixel of the analysed fram
 /* Swing the 3D camera round the target about the vertical by deg more (for recordings and a smooth look round). The
    swing is an angle added on top of the automatic placement, so the view still follows the calibration as it settles
    (a YouTube video's camera found 6 m up and tilted 38° a few seconds in left the old swing looking at empty floor);
-   once the viewer drags the view, the swing stops. */
-let swingAcc = 0;
+   once the viewer drags the view, the swing stops.
+   In the camera's own view the swing orbits a focus point in the middle of the scene (swingFocus), not the fixed point
+   2.5 m ahead the still view looks at: with people 4 m away that point sat in front of them, so the camera seemed to
+   turn on the spot instead of travelling round them, and the parallax that shows depth was weak. The focus eases
+   toward the scene's depth (about 2.5 s) so a swing that runs for a whole video (YouTube) settles on what it shows. */
+let swingAcc = 0, swingFocus = null;
 export function swing(deg) {
   if (userMovedView || !controls) return;
   swingAcc += deg; placeView(); dirty = true;
+}
+// How far ahead of the webcam the middle of the scene is: the median depth along its axis of the people's joints and
+// the things within 8 m (static things where they were frozen), clamped to 1-6 m; 2.5 m with nothing in view.
+function sceneDepth(camW, f) {
+  const ds = [];
+  for (const t of S.tracks) for (const w of t.j) if (w) ds.push(dot(sub(w, camW), f));
+  for (const o of S.objs) { const p = o.static ? o.frozen : o.pos; if (p) ds.push(dot(sub(p, camW), f)); }
+  const d = median(ds.filter(x => x > 0.3 && x < 8));
+  return isFinite(d) ? Math.min(6, Math.max(1, d)) : 2.5;
 }
 function swingApply() {
   if (!swingAcc) return;
@@ -1424,7 +1439,7 @@ export function setWristVideo(v) { wristVideo = v; }
 function camToWorld(P, q) { return [P.pos[0] + P.x[0] * q[0] + P.y[0] * q[1] + P.z[0] * q[2], P.pos[1] + P.x[1] * q[0] + P.y[1] * q[1] + P.z[1] * q[2], P.pos[2] + P.x[2] * q[0] + P.y[2] * q[1] + P.z[2] * q[2]]; }
 function wristTick() {
   if (!S.map) return;
-  S.map.setVisible(S.opt.mapOn !== false);
+  S.map.setVisible(S.opt.mapOn !== false); S.map.live.visible = true;   // the map only with mapOn; the wrist 8x8's live points always (nowhere else in the 3D view)
   const P = S.tof && S.tof.where() === 'wrist' && S.arm && S.arm.wristPose();
   if (!P) { S.map.render(); return; }
   const fc = S.tof.frameCount(); if (fc === lastTofFrame) { S.map.render(); return; }
@@ -1542,7 +1557,7 @@ export function drawWrist2d(ctx, k, W, H) {
 export function dispProbe(u, v) { return S.K && S.disp ? dispAt(u, v, S.K.W, S.K.H, 2) : NaN; }   // for tests
 export function intrinsicsNow() { return S.K; }
 export function setArm(m) { S.arm = m; dirty = true; zoneDirty = true; if (!userMovedView) placeView(); }
-export function resetView() { userMovedView = false; swingAcc = 0; zoneDirty = true; placeView(); dirty = true; }
+export function resetView() { userMovedView = false; swingAcc = 0; swingFocus = null; zoneDirty = true; placeView(); dirty = true; }
 function placeView() {
   if (!S.calib || !S.calib.Rw) return;
   const c = S.calib, camW = toWorld([0, 0, 0]), fwd = sub(toWorld([0, 0, 1]), camW);
@@ -1585,7 +1600,9 @@ function placeView() {
     const f = unit(fwd), vfov = 2 * Math.atan(S.K.H / 2 / S.K.f) * 180 / Math.PI;
     const dNear = Math.min(3, ...S.tracks.flatMap(t => t.j.filter(Boolean).map(w => norm(sub(w, camW))))), pull = Math.min(0.45, Math.max(0.08, 0.2 * dNear));
     cam3.fov = Math.min(90, vfov * 1.15); cam3.updateProjectionMatrix();
-    cam3.position.copy(W3(add(camW, mul(f, -pull)))); controls.target.copy(W3(add(camW, mul(f, 2.5)))); controls.update();
+    if (swingAcc) { const d = sceneDepth(camW, f); swingFocus = swingFocus == null ? d : swingFocus + 0.02 * (d - swingFocus); }   // eased: no jumps
+    const focus = swingAcc && swingFocus != null ? swingFocus : 2.5;   // the same line of sight either way: only the orbit's centre moves
+    cam3.position.copy(W3(add(camW, mul(f, -pull)))); controls.target.copy(W3(add(camW, mul(f, focus)))); controls.update();
   } else {
     if (cam3.fov !== 50) { cam3.fov = 50; cam3.updateProjectionMatrix(); }
     if (S.opt.view === 'top') { cam3.position.copy(W3([tgt[0], tgt[1] - 0.01, 6])); controls.target.copy(W3([tgt[0], tgt[1], 0])); controls.update(); }
