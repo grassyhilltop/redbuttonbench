@@ -573,7 +573,7 @@ export function solveIK(target, { from, down = 1 } = {}) {
   return best;
 }
 /* One pose that reaches `p` (raised as needed so no part of the arm goes under the desk margin), or an error. */
-function reachPose(p, from, what) {
+function reachPose(p, from, what, tol = 0.02) {   // tol: how far off the point may be (a place to look from need not be exact)
   let q = null, z = p[2];
   for (let k = 0; k < 6; k++) {
     q = solveIK([p[0], p[1], z], { from });
@@ -583,11 +583,22 @@ function reachPose(p, from, what) {
     z += DESK_MARGIN + 0.008 - low;
   }
   const miss = Math.hypot(q.tool[0] - p[0], q.tool[1] - p[1]), raised = q.tool[2] - p[2];   // measured on the solved pose
-  if (miss > 0.02 || raised < -0.02 || q.err > 0.02 + Math.max(0, z - p[2])) throw new Error(`${what} is out of reach (the nearest the gripper gets is ${(Math.max(miss, Math.abs(Math.min(0, raised)), q.err - Math.max(0, z - p[2])) * 100).toFixed(0)} cm away)`);
+  if (miss > tol || raised < -tol || q.err > tol + Math.max(0, z - p[2])) throw new Error(`${what} is out of reach (the nearest the gripper gets is ${(Math.max(miss, Math.abs(Math.min(0, raised)), q.err - Math.max(0, z - p[2])) * 100).toFixed(0)} cm away)`);
   if (lowestPoint(q.pose) < DESK_MARGIN) throw new Error(`${what} would take the gripper under the desk margin`);
   return { ...q, raised: Math.max(0, raised) };
 }
-/* A skill and its target ({ id, position: [x, y, z] centre, size: [sx, sy, sz] }) as a list of steps
+/* The first place of a list ([point, what]) the gripper reaches, nearest the wanted one first: a target near the edge
+   of reach is still reached from a little lower (or from the side). Throws the first place's error when none works. */
+function reachFirst(cands, from, tol) {
+  let err = null;
+  for (const [p, what] of cands) {
+    try { return { ...reachPose(p, from, what, tol), what }; }
+    catch (e) { if (/not drawn/.test(e.message)) throw e; if (!err) err = e; }
+  }
+  throw err;
+}
+/* A skill and its target ({ id, position: [x, y, z] centre, size: [sx, sy, sz], support?: z of the surface under it,
+   measured by the 8x8 sensor }) as a list of steps
    { label, pose, grip: 'open' | 'close' | 'keep', expect?: target top (the 8x8 stop expects it there) }. */
 export function planSkill(skill, target) {
   const m = A.motion; if (!A.ready) throw new Error('the arm is not drawn yet');
@@ -599,26 +610,31 @@ export function planSkill(skill, target) {
   const deskZ = baseNow().b[3] || 0, name = target ? target.id || 'the target' : 'the table';
   place(); A.root.updateMatrixWorld(true);
   const Minv = A.robot.matrixWorld.clone().invert(), local = p => { const v = A.host.W3(p).applyMatrix4(Minv); return [v.x, v.y, v.z]; };   // the 8x8 expectation, in the arm's own frame
-  const top = target && target.position ? [target.position[0], target.position[1], target.position[2] + ((target.size && target.size[2]) || 0.06) / 2] : null;
+  const h = (target && target.size && target.size[2]) || 0.06, sup = target && target.position && target.support != null && target.support < target.position[2] ? target.support : null;
+  const top = target && target.position ? [target.position[0], target.position[1], target.position[2] + h / 2] : null;
+  if (top && sup != null) top[2] = Math.max(target.position[2], Math.min(top[2], sup + h));   // it stands on the measured surface: no taller than its height above it
+  const bb = baseNow().b, toArm = top ? (() => { const dx = bb[0] - top[0], dy = bb[1] - top[1], n = Math.hypot(dx, dy) || 1; return [dx / n, dy / n]; })() : null;
+  const above = (dz, what) => [[top[0], top[1], top[2] + dz], `${(dz * 100).toFixed(0)} cm above ${what}`];
   const steps = [];
   if (skill === 'stop') return { skill, steps };
   if (skill === 'go_home') { if (!m.home) throw new Error('arm first'); return { skill, steps: [{ label: 'home', pose: { ...m.home, gripper: from.gripper }, grip: 'keep' }] }; }   // the gripper stays as it is (a held object stays held)
   if (skill === 'open_gripper') return { skill, steps: [{ label: 'open', pose: { ...from, gripper: open }, grip: 'open' }] };
   if (skill === 'look_at' || skill === 'follow') {
-    const a = reachPose([top[0], top[1], top[2] + LOOK_M], from, `15 cm above ${name}`);
-    return { skill, steps: [{ label: `above ${name}`, pose: { ...from, ...a.pose }, grip: 'keep', track: skill === 'follow' }], tilt: a.tilt };
+    const a = reachFirst([above(LOOK_M, name), above(0.10, name), above(0.06, name),
+      [[top[0] + 0.12 * toArm[0], top[1] + 0.12 * toArm[1], top[2] + 0.04], `12 cm in front of ${name}`]], from, 0.05);
+    return { skill, steps: [{ label: a.what, pose: { ...from, ...a.pose }, grip: 'keep', track: skill === 'follow' }], tilt: a.tilt };
   }
   if (skill === 'pick_up') {
     if (A.holding && m.armed) throw new Error('the gripper already holds something: put it down (or open the gripper) first');
-    const h = (target.size && target.size[2]) || 0.06, gz = Math.max(deskZ + 0.01, top[2] - Math.min(0.035, h / 2));
-    const a = reachPose([top[0], top[1], top[2] + HOVER_M], from, `10 cm above ${name}`);
+    const gz = Math.max(deskZ + 0.01, sup != null ? sup + 0.015 : -Infinity, top[2] - Math.min(0.035, h / 2));
+    const a = reachFirst([HOVER_M, 0.07, 0.05, 0.035].map(dz => above(dz, name)), from), hz = a.tool[2];   // the hover height reached
     const g = reachPose([top[0], top[1], gz], a.pose, name);
     if (g.raised > Math.min(0.03, h / 2)) throw new Error(`${name} is too low to grasp: the jaws would stop ${(g.raised * 100).toFixed(0)} cm above where they should close (the desk margin)`);
-    const mid = reachPose([top[0], top[1], (gz + top[2] + HOVER_M) / 2], a.pose, `half way down to ${name}`);
-    const l = reachPose([top[0], top[1], gz + LIFT_M], g.pose, `10 cm above where it grasps`);
+    const mid = reachPose([top[0], top[1], (gz + hz) / 2], a.pose, `half way down to ${name}`);
+    const l = reachFirst([LIFT_M, 0.07, 0.05].map(dz => [[top[0], top[1], gz + dz], `${(dz * 100).toFixed(0)} cm above where it grasps`]), g.pose);
     const ex = local(top), atU = local(target.position);
     steps.push({ label: 'open', pose: { ...from, gripper: open }, grip: 'open' },
-      { label: `above ${name}`, pose: { ...from, ...a.pose, gripper: open }, grip: 'open' },
+      { label: a.what, pose: { ...from, ...a.pose, gripper: open }, grip: 'open' },
       { label: `down to ${name}`, pose: { ...from, ...mid.pose, gripper: open }, grip: 'open', expect: ex, atU, via: true },
       { label: `down to ${name}`, pose: { ...from, ...g.pose, gripper: open }, grip: 'open', expect: ex },
       { label: 'close', pose: { ...from, ...g.pose, gripper: glo }, grip: 'close', expect: ex },
@@ -629,7 +645,7 @@ export function planSkill(skill, target) {
   if (skill === 'put_down') {
     const here = toolAt(from, (place(), A.root.updateMatrixWorld(true), A.robot.matrixWorld.clone())).p;
     const at = top ? [top[0], top[1], top[2] + 0.05] : [here[0], here[1], deskZ + 0.07];
-    const a = reachPose([at[0], at[1], at[2] + HOVER_M], from, `above ${name}`), d = reachPose(at, a.pose, name);
+    const a = reachFirst([HOVER_M, 0.07, 0.05].map(dz => [[at[0], at[1], at[2] + dz], `above ${name}`]), from), d = reachPose(at, a.pose, name);
     const ex = local(top || [at[0], at[1], deskZ]), atU = target && target.position ? local(target.position) : null;
     steps.push({ label: `above ${name}`, pose: { ...from, ...a.pose }, grip: 'keep' }, { label: `down to ${name}`, pose: { ...from, ...d.pose }, grip: 'keep', expect: ex, atU },
       { label: 'open', pose: { ...from, ...d.pose, gripper: open }, grip: 'open', expect: ex }, { label: 'up', pose: { ...from, ...a.pose, gripper: open }, grip: 'keep', expect: ex });

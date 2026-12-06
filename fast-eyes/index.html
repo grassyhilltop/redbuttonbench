@@ -2390,7 +2390,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-06c').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-06d').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -2566,7 +2566,26 @@ function skScene() {
       ...(a ? { from_arm_m: Math.round(Math.hypot(o.position[0] - a.base.x, o.position[1] - a.base.y) * 100) / 100 } : {}) })),
     people: g.people.map(p => ({ id: p.id, position: r2(p.position) })) };
 }
-function skObject(id) { const g = world.mod && world.mod.sceneGraph(); return g && g.objects.find(o => o.id === id) || null; }
+/* The surface a thing stands on: the second-lowest 8x8 return (one stray return aside) within 18 cm of it and lower than
+   its middle, with the sensor on the wrist (it sees round the thing it looks at); null when it sees under 3 such returns. */
+function skSupport(p) {
+  try {
+    if (!tof.mod || tof.mod.where() !== 'wrist' || !arm.mod || !arm.mod.wristPose) return null;
+    const P = arm.mod.wristPose(); if (!P || !P.pos) return null;
+    const zs = [];
+    for (const r of tof.mod.zoneRays()) {
+      if (!r.p || !(r.p[2] > 0)) continue;
+      const w = [0, 1, 2].map(i => P.pos[i] + r.p[0] * P.x[i] + r.p[1] * P.y[i] + r.p[2] * P.z[i]);
+      if (Math.hypot(w[0] - p[0], w[1] - p[1]) < 0.18 && w[2] < p[2] - 0.02) zs.push(w[2]);
+    }
+    return zs.length >= 3 ? zs.sort((a, b) => a - b)[1] : null;
+  } catch { return null; }
+}
+function skObject(id) {
+  const g = world.mod && world.mod.sceneGraph(), o = g && g.objects.find(o => o.id === id) || null;
+  const sup = o && o.position ? skSupport(o.position) : null;
+  return o && sup != null ? { ...o, support: +sup.toFixed(3) } : o;
+}
 function skFill() {
   if (!arm.mod || !arm.mod.SKILLS) return;
   if (!$('skSkill').options.length) for (const k of Object.keys(arm.mod.SKILLS)) $('skSkill').add(new Option(k.replace('_', ' '), k));
