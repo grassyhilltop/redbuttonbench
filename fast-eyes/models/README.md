@@ -16,7 +16,7 @@ replacement we are testing for SAM 3.1 in a computer-use agent's "eyes".
 | File | `yoloe26n-ui-640.onnx` (9.9 MB) |
 | Direct download | https://grassyhilltop.github.io/redbuttonbench/fast-eyes/models/yoloe26n-ui-640.onnx |
 | Mirror | https://raw.githubusercontent.com/grassyhilltop/redbuttonbench/main/fast-eyes/models/yoloe26n-ui-640.onnx |
-| sha256 | `0863961ec37f90f064dbc953e56223d9fb92956bf3bc00c1c5005d0b654e6d49` |
+| sha256 | `132a796b5d7a64a9b79d1c743ce63065fee7f309e5eca6d0967fe164e7a2a536` |
 | Size | about 2.4 M weights (2,432,013 values in the ONNX initialisers), fp32 |
 | Format | ONNX opset 17, static shapes, batch 1, exported by Ultralytics 8.4.225 |
 | Licence | AGPL-3.0 (Ultralytics YOLOE-26 and derivatives) |

@@ -1,6 +1,6 @@
 {
  "model": "yoloe26n-ui-640.onnx",
- "model_sha256": "0863961ec37f90f064dbc953e56223d9fb92956bf3bc00c1c5005d0b654e6d49",
+ "model_sha256": "132a796b5d7a64a9b79d1c743ce63065fee7f309e5eca6d0967fe164e7a2a536",
  "runtime": "onnxruntime 1.32.0 CPU",
  "source_image": "sample/redbutton-A1.png",
  "source_size": [
