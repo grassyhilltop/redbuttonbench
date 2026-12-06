@@ -150,10 +150,10 @@ export function setCalibration(json, name) {
   for (const j of JOINTS) if (!c[j] || !isFinite(c[j].range_min) || !isFinite(c[j].range_max)) throw new Error(`no range for ${j}`);
   const joints = {};
   JOINTS.forEach((j, k) => {
-    const f = c[j], h = +f.homing_offset || 0, mid0 = (f.range_min + f.range_max) / 2;
-    const sv = A.servos && A.servos[k], hs = sv && sv.found && isFinite(sv.homing) ? sv.homing : h;
+    const f = c[j], h = +f.homing_offset || 0, mid0 = Math.round((f.range_min + f.range_max) / 2);   // whole counts
+    const sv = A.servos && A.servos[k], hs = sv && sv.found && Number.isFinite(sv.homing) ? sv.homing : h;   // a timed-out read is null, not 0
     const center = Math.round(mid0 + h - hs);
-    joints[j] = { id: f.id ?? IDS[k], mid: center, center, dmin: f.range_min - mid0, dmax: f.range_max - mid0, flip: !!f.drive_mode };
+    joints[j] = fitTurn({ id: f.id ?? IDS[k], mid: center, center, dmin: Math.round(f.range_min) - mid0, dmax: Math.round(f.range_max) - mid0, flip: !!f.drive_mode });
   });
   A.pcal = { joints, at: new Date().toISOString().slice(0, 16).replace('T', ' '), from: `LeRobot file ${name || ''}`.trim() };
   saveCal();
@@ -334,7 +334,18 @@ export function rawToRad(j, raw, cal = A.pcal) {
 // downloadable in LeRobot's format. Nothing is written to the servos' memory.
 const CAL_KEY = 'fasteyes.arm.calibration';
 function saveCal() { try { if (A.pcal) localStorage.setItem(CAL_KEY, JSON.stringify(A.pcal)); else localStorage.removeItem(CAL_KEY); } catch (_) { /* storage blocked */ } }
-function loadCal() { try { const c = JSON.parse(localStorage.getItem(CAL_KEY) || 'null'); if (c && c.joints && JOINTS.every(j => c.joints[j])) A.pcal = c; } catch (_) { /* none */ } }
+function loadCal() { try { const c = JSON.parse(localStorage.getItem(CAL_KEY) || 'null'); if (c && c.joints && JOINTS.every(j => c.joints[j])) { JOINTS.forEach(j => fitTurn(c.joints[j])); A.pcal = c; saveCal(); } } catch (_) { /* none */ } }
+/* Whole counts, and a whole-turn range centred on the servo's middle (LeRobot gives the wrist roll 0..4095 with its
+   homing offset putting the middle at 2048) kept at exactly 0..4095, so no goal reaches the 0/4095 seam. A mid of
+   2047.5 used to make 0..4095 read as crossing the seam by half a count, and arming was refused. A whole turn centred
+   anywhere else (the servo's offset does not match the file, or a page calibration with the middle set off-centre) is
+   left as it is and still refused at arming: clipping it would leave a lopsided window that the ±2048 angle wrap and
+   the goals do not agree with. */
+function fitTurn(c) {
+  for (const k of ['mid', 'center', 'dmin', 'dmax']) if (Number.isFinite(c[k])) c[k] = Math.round(c[k]);
+  if (c.dmax - c.dmin >= 4000 && Math.abs(seamMid(c) - 2048) <= 2 && c.center === c.mid) { const m0 = seamMid(c); c.dmin = -m0; c.dmax = 4095 - m0; }
+  return c;
+}
 export function checkServos() {
   return job(async () => {
     const out = [];
@@ -358,7 +369,7 @@ export function checkServos() {
 function memoryCalibration(servos) {
   if (!servos || servos.length !== 6 || !servos.every(s => s.found && s.min != null && s.max != null && s.max > s.min && !(s.min === 0 && s.max === 4095 && s.joint !== 'wrist_roll'))) return null;
   const joints = {};
-  servos.forEach(s => { const mid = (s.min + s.max) / 2; joints[s.joint] = { id: s.id, mid: Math.round(mid), center: Math.round(mid), dmin: s.min - Math.round(mid), dmax: s.max - Math.round(mid), flip: !!(A.pcal && A.pcal.joints[s.joint] && A.pcal.joints[s.joint].flip) }; });
+  servos.forEach(s => { const mid = (s.min + s.max) / 2; joints[s.joint] = fitTurn({ id: s.id, mid: Math.round(mid), center: Math.round(mid), dmin: s.min - Math.round(mid), dmax: s.max - Math.round(mid), flip: !!(A.pcal && A.pcal.joints[s.joint] && A.pcal.joints[s.joint].flip) }); });
   return { joints, at: new Date().toISOString().slice(0, 16).replace('T', ' '), from: "the arm's own memory (its LeRobot calibration)" };
 }
 export function useMemoryCalibration() { calUnlocked(); if (!A.memCal) return false; A.pcal = A.memCal; saveCal(); return true; }
@@ -382,7 +393,7 @@ export function finishRange() {
   A.calRec = false;
   const w = A.calWork, joints = {}, small = [];
   JOINTS.forEach((j, k) => {
-    joints[j] = { id: IDS[k], mid: w.mid[k], dmin: w.dmin[k], dmax: w.dmax[k], center: w.mid[k] + Math.round((w.dmin[k] + w.dmax[k]) / 2), flip: w.flip[k] };
+    joints[j] = fitTurn({ id: IDS[k], mid: w.mid[k], dmin: w.dmin[k], dmax: w.dmax[k], center: w.mid[k] + Math.round((w.dmin[k] + w.dmax[k]) / 2), flip: w.flip[k] });
     if (w.dmax[k] - w.dmin[k] < 200) small.push(j);                     // under about 18 degrees
   });
   A.pcal = { joints, at: new Date().toISOString().slice(0, 16).replace('T', ' '), from: 'calibrated in this page' };
@@ -396,10 +407,12 @@ export function servos() { return A.servos; }
 // LeRobot's format, in the homed counts LeRobot uses (the middle of the range reads 2047): not yet checked with LeRobot.
 export function lerobotCalibration() {
   if (!A.pcal) return null;
+  if (!A.servos || !A.servos.every(s => s.found && Number.isFinite(s.homing))) throw new Error('press Check servos first (every servo must answer), so the file\'s homing offsets match the servos');
   const out = {};
   JOINTS.forEach((j, k) => {
-    const c = A.pcal.joints[j], sv = A.servos && A.servos[k], hs = sv && sv.found && isFinite(sv.homing) ? sv.homing : 0;
-    out[j] = { id: c.id, drive_mode: 0, homing_offset: hs + c.center - 2047, range_min: 2047 + c.mid - c.center + c.dmin, range_max: 2047 + c.mid - c.center + c.dmax };
+    const c = A.pcal.joints[j], hs = A.servos[k].homing;
+    if (c.dmax - c.dmin >= 4000) { out[j] = { id: c.id, drive_mode: 0, homing_offset: hs + c.center - 2048, range_min: 0, range_max: 4095 }; return; }   // a whole turn
+    out[j] = { id: c.id, drive_mode: 0, homing_offset: hs + c.center - 2047, range_min: Math.max(0, 2047 + c.mid - c.center + c.dmin), range_max: Math.min(4095, 2047 + c.mid - c.center + c.dmax) };
   });
   return out;
 }
@@ -423,7 +436,9 @@ export function calRows() {                          // for the page's table
    The arm holds when: STOP, Space or Esc; the page loses focus or is hidden; a hand within 35 cm of the gripper;
    anything within 10 cm of the 8x8 sensor (or the sensor covered); a person inside the arm's reach; a servo not
    answering or reading nonsense; a stop that was working when the mode started stops reporting. Scripted modes need
-   the 8x8 sensor on the wrist and reporting. Disarms after 10 minutes. Release turns the torque off (the arm drops:
+   the 8x8 sensor on the wrist and reporting; it learns the gripper's own returns when the arm is armed (only then), and
+   a mode starts only with that learning still in use, if it learned no more than 22 zones in one patch with nothing
+   flickering within 15 cm, and if it now sees nothing else within 15 cm. Disarms after 10 minutes. Release turns the torque off (the arm drops:
    hold it). Never writes the servos' memory (EEPROM). */
 const TORQUE_LIMIT = 300, ACCEL = 30, SOFT = 0.05, ARM_MINUTES = 10;
 const TRACK_DEG = { shoulder_pan: 12, shoulder_lift: 12, elbow_flex: 12, wrist_flex: 12, wrist_roll: 15, gripper: 30 };
@@ -507,6 +522,10 @@ export function armMotion() {
     JOINTS.forEach((j, k) => {                        // inside the calibrated range (with 3 % slack), or refuse
       const c = A.pcal.joints[j], d = wrap(raw[k] - c.mid), slack = 0.03 * (c.dmax - c.dmin);
       if (j !== 'wrist_roll' && (d < c.dmin - slack || d > c.dmax + slack)) throw new Error(`${j} reads ${raw[k]}, outside its calibrated range: recalibrate or power-cycle before moving`);
+      if (j === 'wrist_roll') {                         // a whole-turn roll is always "in range": near the seam it is outside the URDF's limits,
+        const a = rawToRad(j, raw[k]), [lo, hi] = A.limits[j];   // where the drawn arm and the desk check would not match it
+        if (!(a >= lo && a <= hi)) throw new Error(`the wrist roll reads ${raw[k]} (${Math.round(a * 180 / Math.PI)}°), past the arm model's ${Math.round(lo * 180 / Math.PI)}..${Math.round(hi * 180 / Math.PI)}°: turn it back towards the middle by hand, then arm`);
+      }
     });
     for (let k = 0; k < 6; k++) {                     // each servo's torque and cap now (to put back if arming fails), its error bits
       const p = await txrx(readPacket(IDS[k], 40, 10), IDS[k], 10); if (!p) throw new Error(`servo ${IDS[k]} (${JOINTS[k]}) does not answer`);
@@ -547,8 +566,10 @@ export function armMotion() {
     m.arming = false; m.armed = true; m.torqueOn = true; A.caps = []; A.servoErr.fill(0); m.armedAt = now(); m.reason = ''; m.mode = null; m.script = null; m.lastT = 0; m.missed = 0; m.need = null;
     m.cmd = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])]));
     m.target = { ...m.cmd };
-    if (A.host.tofBaseline) A.host.tofBaseline();
-    mlog('armed: holding the measured pose'); return true;
+    // the 8x8 learns the gripper now (only now); a mode starts only with this learning still in use
+    const learned = A.host.tofBaseline ? A.host.tofBaseline() : -1, g0 = safetyNow();
+    m.tofLearnId = (learned >= 0 || testSafety) && g0.tofLive && g0.tofLearnId && !g0.tofLearnAuto ? g0.tofLearnId : null;   // testSafety: simulated tests (it already overrides every stop)
+    mlog(`armed: holding the measured pose${m.tofLearnId ? `; the 8x8 learned ${learned} zones as the gripper` : '; the 8x8 learned nothing (not reporting): arm again with it on to start a mode'}`); return true;
   } finally { m.pending = false; } }).finally(() => { m.pending = false; });   // also when the job never ran (disconnected)
 }
 export function hold(reason = 'stop') {             // the commanded pose stops where it is; torque stays on
@@ -563,16 +584,22 @@ export async function releaseMotion() { const m = A.motion; m.armed = false; m.m
 export function cancelArming(why = 'stopped') { const m = A.motion; if (m.arming || m.pending) m.abort = why; }
 export function setSpeed(degPerS) { A.motion.maxDegPerS = Math.max(3, Math.min(45, degPerS)); }
 function safetyNow() { return testSafety || (A.host.safety ? A.host.safety() : {}); }
+const TOF_KNOWN_MAX = 22, START_CLEAR_M = 0.15;   // zones the 8x8 may learn at arming (the gripper: about 17); clearance to start
 export function startMode(mode) {
   const m = A.motion; if (!m.armed) throw new Error('arm first');
   const sf = safetyNow();
   if (sf.hidden || sf.focused === false) throw new Error('the page must be in front and focused (so Space and Esc reach it)');
   if (!sf.tofLive) throw new Error(`the 8x8 sensor on the wrist must be reporting: it is the close-range stop${sf.tofWhy ? ` (${sf.tofWhy})` : ''}`);
   if (mode === 'follow' && !sf.handTargetLive) throw new Error('Follow needs the webcam running with hands on');
-  if (A.host.tofBaseline) A.host.tofBaseline();     // what the sensor sees of the gripper itself right now
-  const g = safetyNow();
-  if (g.tofMasked != null && g.tofMasked > 16) throw new Error(`something is within 14 cm of the 8x8 sensor in ${g.tofMasked} zones (more than the gripper): clear it, then start`);
-  if (g.tofSeen != null && g.tofSeen < 8) throw new Error(`the 8x8 sensor sees almost nothing (${g.tofSeen} zones): is it covered? Point it at the room, then start`);
+  // The 8x8 learned the gripper when the arm was armed; starting never re-learns it, so a hand (or anything) close
+  // to the sensor now is an obstacle, not part of the gripper.
+  if (!m.tofLearnId || sf.tofLearnId !== m.tofLearnId) throw new Error('the 8x8 sensor has not learned the gripper since the arm was armed (it was not reporting then, or it was reconnected since): Release, and arm again with the sensor reporting');
+  if (sf.tofMasked != null && sf.tofMasked > TOF_KNOWN_MAX) throw new Error(`when the arm was armed the 8x8 sensor saw something within 16 cm in ${sf.tofMasked} zones (the gripper fills about 17): glare or something near the gripper. Clear it, Release, and arm again`);
+  if (sf.tofParts > 1) throw new Error(`when the arm was armed the 8x8 sensor saw something within 16 cm apart from the gripper (${sf.tofParts} separate patches): clear it, Release, and arm again`);
+  if (sf.tofFlicker && sf.tofFlicker.length) throw new Error(`when the arm was armed the 8x8 sensor had returns coming and going within 15 cm in zone${sf.tofFlicker.length > 1 ? 's' : ''} ${sf.tofFlicker.join(', ')} (glare, or something passing): a mode would stop at random. Clear it, Release, and arm again`);
+  if (sf.tofSeen != null && sf.tofSeen < 8) throw new Error(`the 8x8 sensor sees almost nothing (${sf.tofSeen} zones): is it covered? Point it at the room, then start`);
+  if (sf.tofNear != null && sf.tofNear < START_CLEAR_M) throw new Error(`something is ${sf.tofNear.toFixed(2)} m from the 8x8 sensor (it must be ${START_CLEAR_M * 100} cm or more to start): clear it, then start${sf.tofForgot ? ` (the sensor lost sight of the gripper in ${sf.tofForgot} zone${sf.tofForgot > 1 ? 's' : ''} since arming, so if nothing is there, Release and arm again)` : ''}`);
+  const why = holdReason(sf); if (why) throw new Error(`not started: ${why}`);
   m.need = { hands: !!sf.handLive, people: !!sf.peopleLive };   // stops working now must keep working
   m.mode = mode; m.reason = ''; m.script = { i: 0, t0: now(), start: { ...m.cmd } };
   mlog(`start: ${mode} (stops: 8x8 sensor${m.need.hands ? ', hands at the wrist' : ''}${m.need.people ? ', people in reach' : ''})`);
@@ -598,18 +625,19 @@ function scriptTarget(present, sf) {
     const near = sf.tofNear;
     if (near != null && near < 0.15) {
       if (!s.back) { s.back = true; s.backNear = near; m.target = { ...s.start }; s.t0 = now(); mlog(`obstacle ${near.toFixed(2)} m ahead: back to the start pose`); return; }
-      if (near < s.backNear - 0.02) { hold(`still closing in while backing off (${near.toFixed(2)} m)`); return; }
-      s.backNear = Math.min(s.backNear, near); return;
+      if (near < s.backNear - 0.02) { hold(`still closing in while backing off (${near.toFixed(2)} m, from ${s.backNear.toFixed(2)} m)`); return; }
+      return;                                            // backNear stays where the back-off began: 2 cm closer than that holds
     }
     if (reached() || now() - s.t0 > 7000) {
       s.back = false; s.t0 = now(); const r = () => (Math.random() * 2 - 1);
       m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + r() * 40 * deg, shoulder_lift: s.start.shoulder_lift + r() * 12 * deg, elbow_flex: s.start.elbow_flex + r() * 12 * deg, wrist_flex: s.start.wrist_flex + r() * 25 * deg };
     }
   } else if (m.mode === 'follow') {
-    const h = A.host.handTarget && A.host.handTarget();   // from the webcam: x -> pan, y -> lift, pinch -> gripper
+    // from the webcam: x -> pan, y -> lift. The gripper stays as it was when armed: the 8x8 learned its shape then,
+    // and a moving jaw would read as an obstacle (or hide one)
+    const h = A.host.handTarget && A.host.handTarget();
     if (!h) { m.target = { ...m.cmd }; return; }         // no hand: stop where it is
-    m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg,
-      gripper: h.pinch != null ? A.limits.gripper[0] + h.pinch * (A.limits.gripper[1] - A.limits.gripper[0]) * 0.8 : s.start.gripper };   // pinch (0) closes, open fingers (1) open
+    m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg };
   }
 }
 function holdReason(sf) {

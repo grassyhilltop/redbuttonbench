@@ -41,7 +41,7 @@ const now = () => performance.now();
 let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
-  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 3, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90 },
+  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 1.5, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90 },
   objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
   K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
@@ -146,7 +146,7 @@ export function setOptions(o) {
   if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
   if (o.depthSize && o.depthSize !== before.depthSize) { S.disp = null; }
   zoneDirty = true;
-  if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = false; S.cloudN = 0; }
+  if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; }
   if (o.view && o.view !== before.view && renderer) { userMovedView = false; placeView(); }
   if (S.opt.depthOn && !S.depth && !S.depthLoading && S.loaded) loadDepth();
   if (!S.opt.depthOn && before.depthOn) { S.disp = null; S.fit = S.calib && S.calib.mode === 'tag' ? S.fit : null; }
@@ -164,9 +164,10 @@ async function loadDepth() {
 }
 export function resetCalibration() {
   S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
-  S.fit = null; S.tracks = []; S.objs = []; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
+  S.fit = null; S.tracks = []; S.objs = []; S.bg = null; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
 }
-export function stop() { S.tracks = []; S.people = []; S.objs = []; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
+// (the source changing also comes through here: the scene points' memory and the camera-motion reference go with it)
+export function stop() { S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
 export function release() { for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.loaded = false; }
 
 /* ---------- per frame ---------- */
@@ -191,6 +192,7 @@ export async function frame(src, W, H, T, det) {
   t = now();
   const ppl = await runPose(src, W, H, T);
   T.wPose = now() - t; rec('pose', T.wPose); rec('poseInf', T.wPoseInf);
+  camMotion(src, W, H, ppl);         // is the webcam itself moving? (4 times a second, well under a millisecond)
   // 3. depth, every Nth frame
   T.wDepth = 0;
   if (S.depth && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
@@ -328,13 +330,13 @@ function lockTag(W, H) {
   }
   S.calib.samples = samples;
   if (fOk) memSet(camKey(W, H), { hfov: +S.calib.hfov.toFixed(1), at: new Date().toISOString().slice(0, 10) });
-  S.fit = null; resetView();
+  S.fit = null; S.bg = null; resetView();          // the scale changes: the scene points' memory goes
 }
 
 function assumeCalibration(W, H) {
   S.K = intrinsics(W, H, null);
   S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: S.K.hfov, fSrc: S.K.src, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
-  S.sizeK = null; S.objK = null; S.objCue = null; S.hHist = [];
+  S.sizeK = null; S.objK = null; S.objCue = null; S.hHist = []; S.bg = null;
   setPlaneFrame([0, -1, 0]);           // level camera until the depth shows a plane
   S.calib.plane = 'level (assumed)';
   resetView();
@@ -498,42 +500,159 @@ function ransacPlane(P) {
 
 /* ---------- the scene: the depth map as coloured points ---------- */
 // Every 2nd depth pixel (about 31,000 points at 476x266) back-projected with the current depth fit and coloured from the
-// video, rebuilt on each depth map. People are left out (they are the mannequins); points nearer than 15 cm or
-// farther than 12 m are dropped.
-const CLOUD_STEP = 2, CLOUD_MAX_M = 12;
-let cloud = null, cloudCv = null, cloudCtx = null;
+// video, rebuilt on each depth map. Each point is drawn as big as the patch of image it stands for (1.4 grid cells as
+// seen from the webcam, so its size grows with its distance from it): near and far surfaces both look solid.
+// People: only the cells on a person's body are left out (they are the mannequins): capsules round the pose skeleton,
+// a little generous for the depth model's soft edges, and only where the depth is not clearly behind the person
+// (0.45 m + 8% of their distance), so a wall seen between an arm and the body is drawn live. Behind a person the scene
+// is drawn from memory: each cell keeps the last point seen there while nobody was in the way, drawn fainter and greyer
+// while someone covers it (held over, not seen). The memory is dropped when the webcam moves, a calibration starts or
+// locks, or the source changes.
+// Dropped: points nearer than 15 cm or farther than CLOUD_MAX_M; "flying" points between a near and a far surface (the
+// depth model blurs each edge into a ramp, which back-projects as streaks); points far below the floor (no tag: more than
+// 0.5 m or 15% of their distance below it, depth noise; with a tag the plane is the table, so the room's floor under it
+// stays, down to 2.5 m).
+const CLOUD_STEP = 2, CLOUD_MAX_M = 30, CLOUD_CELL = 1.4, HELD_OPACITY = 0.4;
+let cloud = null, cloudHeld = null, cloudCv = null, cloudCtx = null, cloudMask = null, cloudHist = null;
 const SRGB = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+const cloudEye = { value: new THREE.Vector3() };   // the webcam in three.js coordinates (the points' sizes grow with the distance from it)
+/* Points of a fixed angular size as seen from the webcam (world size = size x distance from it); three.js's own points
+   have one world size for all, which left far surfaces as sparse dots. Drawn as plain points if the shader differs. */
+function cloudMaterial(held) {
+  const m = new THREE.PointsMaterial({ size: 0.04, vertexColors: true, sizeAttenuation: true, ...(held ? { transparent: true, opacity: HELD_OPACITY, depthWrite: false } : {}) });
+  m.onBeforeCompile = sh => {
+    if (!sh.vertexShader.includes('gl_PointSize = size;') || !sh.vertexShader.includes('#include <logdepthbuf_vertex>')) { m.userData.scaled = false; return; }
+    sh.uniforms.cloudEye = cloudEye;
+    sh.vertexShader = 'uniform vec3 cloudEye;\n' + sh.vertexShader
+      .replace('gl_PointSize = size;', 'gl_PointSize = size * distance( cloudEye, transformed ) * projectionMatrix[ 1 ][ 1 ];')
+      .replace('#include <logdepthbuf_vertex>', 'gl_PointSize = clamp( gl_PointSize, 1.0, 64.0 );\n\t#include <logdepthbuf_vertex>');
+    m.userData.scaled = true;
+  };
+  m.customProgramCacheKey = () => held ? 'fasteyes-cloud-held' : 'fasteyes-cloud';
+  return m;
+}
+function cloudPoints(n, held) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
+  const p = new THREE.Points(g, cloudMaterial(held)); p.frustumCulled = false; p.userData.n = n; scene.add(p); return p;
+}
+function personZ(p, W, H) {          // a person's depth from the depth map: the median over the face, shoulders and hips
+  const zs = [];
+  for (const j of [0, 1, 2, 3, 4, 5, 6, 11, 12]) if (p.kp[3 * j + 2] > VIS_MIN) { const z = zFromDisp(dispAt(p.kp[3 * j], p.kp[3 * j + 1], W, H)); if (z > 0) zs.push(z); }
+  return median(zs);
+}
+// a body as capsules: joint a, joint b, radius in shoulder widths (0.37 m on an adult: an upper arm's radius is about
+// 0.05 m = 0.14, a thigh's 0.08 m = 0.22), with some room for clothes
+const BODY_CAPS = [[5, 7, 0.16], [7, 9, 0.14], [6, 8, 0.16], [8, 10, 0.14], [11, 13, 0.24], [13, 15, 0.18], [12, 14, 0.24], [14, 16, 0.18],
+  [5, 6, 0.22], [11, 12, 0.26], [5, 11, 0.2], [6, 12, 0.2]];
+/* People on the cloud's grid (gw x gh cells of step depth pixels): bit 128 inside a person's box (2 cells of margin),
+   the person's index + 1 in the low 7 bits on their body (the nearest person wins where bodies overlap). */
+function bodyMask(M, ppl, zp, W, H, gw, gh, step) {
+  M.fill(0);
+  const k = S.dW / W / step, gx = u => u * k - 1.5 / step, gy = v => (v * S.dH / H - 1.5) / step;   // frame pixel -> grid cell
+  const cap = (ax, ay, bx, by, rad, id) => {
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx) - rad)), x1 = Math.min(gw - 1, Math.ceil(Math.max(ax, bx) + rad));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by) - rad)), y1 = Math.min(gh - 1, Math.ceil(Math.max(ay, by) + rad));
+    const ex = bx - ax, ey = by - ay, ee = ex * ex + ey * ey || 1e-9, r2 = rad * rad;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const t = Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / ee)), dx = x - ax - t * ex, dy = y - ay - t * ey;
+      if (dx * dx + dy * dy <= r2) M[y * gw + x] = (M[y * gw + x] & 128) | id;
+    }
+  };
+  for (const p of ppl) {
+    const x0 = Math.max(0, Math.floor(gx(p.box[0])) - 2), x1 = Math.min(gw - 1, Math.ceil(gx(p.box[2])) + 2);
+    const y0 = Math.max(0, Math.floor(gy(p.box[1])) - 2), y1 = Math.min(gh - 1, Math.ceil(gy(p.box[3])) + 2);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) M[y * gw + x] |= 128;
+  }
+  const Z = i => isFinite(zp[i]) ? zp[i] : 1e9;
+  const order = ppl.map((_, i) => i).filter(i => i < 127).sort((a, b) => Z(b) - Z(a));     // far first: the nearer overwrite
+  for (const i of order) {
+    const kp = ppl[i].kp, box = ppl[i].box, id = i + 1, vis = j => kp[3 * j + 2] > VIS_MIN;
+    const X = j => gx(kp[3 * j]), Y = j => gy(kp[3 * j + 1]), mid = (a, b) => [(X(a) + X(b)) / 2, (Y(a) + Y(b)) / 2];
+    // a shoulder width in cells: the shoulders, the torso's length (about 1.4 shoulder widths) or a fifth of the box,
+    // whichever is largest (a body turned sideways has narrow shoulders)
+    let sw = 0.2 * Math.max(box[2] - box[0], box[3] - box[1]) * k;
+    if (vis(5) && vis(6)) sw = Math.max(sw, Math.hypot(X(5) - X(6), Y(5) - Y(6)));
+    const torso = [5, 6, 11, 12].every(vis) ? [mid(5, 6), mid(11, 12)] : null;
+    if (torso) sw = Math.max(sw, 0.71 * Math.hypot(torso[0][0] - torso[1][0], torso[0][1] - torso[1][1]));
+    const R = r => 1.15 * r * sw + 1;                    // a little wider and one cell more: the depth model's edges are soft
+    for (const [a, b, r] of BODY_CAPS) if (vis(a) && vis(b)) cap(X(a), Y(a), X(b), Y(b), R(r), id);
+    if (torso) cap(torso[0][0], torso[0][1], torso[1][0], torso[1][1], R(0.4), id);
+    for (const [w, e] of [[9, 7], [10, 8]]) if (vis(w) && vis(e)) cap(X(w), Y(w), X(w) + 0.35 * (X(w) - X(e)), Y(w) + 0.35 * (Y(w) - Y(e)), R(0.15), id);   // hands
+    for (const a of [15, 16]) if (vis(a)) cap(X(a), Y(a), X(a), Y(a), R(0.18), id);                                         // feet
+    const face = [0, 1, 2, 3, 4].filter(vis);
+    if (face.length) {
+      const hx = face.reduce((s, j) => s + X(j), 0) / face.length, hy = face.reduce((s, j) => s + Y(j), 0) / face.length;
+      cap(hx, hy, hx, hy, R(0.34), id);                                                                                     // head
+      if (vis(5) && vis(6)) { const m = mid(5, 6); cap(m[0], m[1], hx, hy, R(0.18), id); }                                  // neck
+    }
+  }
+}
+// a "flying" point: its neighbours two depth pixels either side are a near and a far surface (their disparities differ
+// by more than 30% of its own) and it lies between them, more than 10% from both
+const flying = (d, a, b) => (a - d) * (d - b) > 0 && Math.abs(a - b) > 0.3 * d && Math.abs(a - d) > 0.1 * d && Math.abs(b - d) > 0.1 * d;
 function updateCloud(src, W, H, ppl) {
-  if (!S.opt.cloud || !S.disp || !S.fit || !S.calib || !S.calib.Rw) { if (cloud) cloud.visible = false; S.cloudN = 0; return; }
-  const gw = Math.floor(S.dW / CLOUD_STEP), gh = Math.floor(S.dH / CLOUD_STEP), n = gw * gh;
+  if (!S.opt.cloud || !S.disp || !S.fit || !S.calib || !S.calib.Rw) { if (cloud) cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; S.cloudP90 = 0; return; }
+  const step = CLOUD_STEP, gw = Math.floor(S.dW / step), gh = Math.floor(S.dH / step), n = gw * gh;
   if (!cloud || cloud.userData.n !== n) {
-    if (cloud) { scene.remove(cloud); cloud.geometry.dispose(); }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(3 * n), 3));
-    cloud = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.04, vertexColors: true, sizeAttenuation: true }));
-    cloud.frustumCulled = false; cloud.userData.n = n; scene.add(cloud);
+    for (const p of [cloud, cloudHeld]) if (p) { scene.remove(p); p.geometry.dispose(); p.material.dispose(); }
+    cloud = cloudPoints(n, false); cloudHeld = cloudPoints(n, true); cloudMask = new Uint8Array(n);
   }
   if (!cloudCv) { cloudCv = document.createElement('canvas'); cloudCtx = cloudCv.getContext('2d', { willReadFrequently: true }); }
   if (cloudCv.width !== gw || cloudCv.height !== gh) { cloudCv.width = gw; cloudCv.height = gh; }
   cloudCtx.drawImage(src, 0, 0, W, H, 0, 0, gw, gh);
   const px = cloudCtx.getImageData(0, 0, gw, gh).data, pos = cloud.geometry.attributes.position.array, col = cloud.geometry.attributes.color.array;
-  const K = S.K, c = S.calib, boxes = ppl.map(p => p.box);
-  let k = 0;
+  const hpos = cloudHeld.geometry.attributes.position.array, hcol = cloudHeld.geometry.attributes.color.array;
+  const K = S.K, c = S.calib, R = c.Rw, o = c.o, D = S.disp, dW = S.dW, dH = S.dH, tag = c.mode === 'tag';
+  // what was last seen in each cell with nobody in the way: depth along the camera axis and colour (camera frame, so a
+  // change of the floor's height or tilt does not stale it)
+  if (!S.bg || S.bg.n !== n || S.bg.W !== W || S.bg.H !== H) S.bg = { n, W, H, z: new Float32Array(n), col: new Float32Array(3 * n) };
+  const bz = S.bg.z, bc = S.bg.col, M = cloudMask, zp = ppl.map(p => personZ(p, W, H));
+  bodyMask(M, ppl, zp, W, H, gw, gh, step);
+  const hist = cloudHist || (cloudHist = new Uint32Array(Math.ceil(CLOUD_MAX_M * 4)));   // distances in 25 cm bins (for the fog)
+  hist.fill(0);
+  // the world point (X, Y, Z up) of pixel (u, v) at depth z, written as three.js (x, y up, z) at index k of arr; returns Z
+  const put = (arr, k, u, v, z) => {
+    const qx = z * (u - K.cx) / K.f - o[0], qy = z * (v - K.cy) / K.f - o[1], qz = z - o[2];
+    arr[3 * k] = R[0][0] * qx + R[0][1] * qy + R[0][2] * qz; arr[3 * k + 2] = -(R[1][0] * qx + R[1][1] * qy + R[1][2] * qz);
+    return (arr[3 * k + 1] = R[2][0] * qx + R[2][1] * qy + R[2][2] * qz);
+  };
+  let k = 0, kh = 0;
   for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
-    const x = gx * CLOUD_STEP + 1, y = gy * CLOUD_STEP + 1, u = (x + 0.5) * W / S.dW, v = (y + 0.5) * H / S.dH;
-    if (boxes.some(b => u > b[0] && u < b[2] && v > b[1] && v < b[3])) continue;
-    const z = zFromDisp(S.disp[y * S.dW + x]);
-    if (!(z > 0.15 && z < CLOUD_MAX_M)) continue;
-    const q = [z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z], d = sub(q, c.o);
-    const wx = dot(c.Rw[0], d), wy = dot(c.Rw[1], d), wz = dot(c.Rw[2], d);
-    if (wz < -0.3) continue;                                    // below the floor: depth noise
-    pos[3 * k] = wx; pos[3 * k + 1] = wz; pos[3 * k + 2] = -wy;   // world -> three.js (as W3)
-    const i = 4 * (gy * gw + gx); col[3 * k] = SRGB[px[i]]; col[3 * k + 1] = SRGB[px[i + 1]]; col[3 * k + 2] = SRGB[px[i + 2]];
-    k++;
+    const x = gx * step + 1, y = gy * step + 1, i = y * dW + x, cell = gy * gw + gx, u = (x + 0.5) * W / dW, v = (y + 0.5) * H / dH;
+    const d = D[i], m = M[cell], who = m & 127;
+    let z = zFromDisp(d);
+    if (!(z > 0.15 && z < CLOUD_MAX_M)) z = NaN;
+    else if (flying(d, x >= 2 ? D[i - 2] : d, x + 2 < dW ? D[i + 2] : d) || flying(d, y >= 2 ? D[i - 2 * dW] : d, y + 2 < dH ? D[i + 2 * dW] : d)) z = NaN;
+    const zq = who ? zp[who - 1] : NaN, behind = who > 0 && z > zq + 0.45 + 0.08 * zq;
+    if (who && !behind) {            // on a person's body: drawn from memory, if something was seen behind them
+      const zb = bz[cell];
+      if (zb > 0 && !(zb < zq + 0.15)) {
+        put(hpos, kh, u, v, zb);
+        const r = bc[3 * cell], g = bc[3 * cell + 1], b = bc[3 * cell + 2], l = 0.55 * (0.2126 * r + 0.7152 * g + 0.0722 * b);
+        hcol[3 * kh] = 0.8 * (0.45 * r + l); hcol[3 * kh + 1] = 0.8 * (0.45 * g + l); hcol[3 * kh + 2] = 0.8 * (0.45 * b + l);   // greyer and darker
+        kh++;
+      }
+      continue;
+    }
+    if (!(z > 0)) continue;
+    if (put(pos, k, u, v, z) < (tag ? -2.5 : -Math.max(0.5, 0.15 * z))) continue;   // far below the floor: depth noise
+    const j = 4 * cell, r = SRGB[px[j]], g = SRGB[px[j + 1]], b = SRGB[px[j + 2]];
+    col[3 * k] = r; col[3 * k + 1] = g; col[3 * k + 2] = b; k++;
+    hist[Math.min(hist.length - 1, (z * 4) | 0)]++;
+    if (!(m & 128) || behind) { bz[cell] = z; bc[3 * cell] = r; bc[3 * cell + 1] = g; bc[3 * cell + 2] = b; }   // nobody in the way: remembered
   }
-  cloud.geometry.setDrawRange(0, k); cloud.geometry.attributes.position.needsUpdate = true; cloud.geometry.attributes.color.needsUpdate = true;
-  cloud.visible = true; S.cloudN = k; dirty = true;
+  const size = CLOUD_CELL * step * W / (dW * K.f);    // the angle a grid cell spans from the webcam, with some overlap
+  for (const [p, cnt] of [[cloud, k], [cloudHeld, kh]]) {
+    const g = p.geometry; g.setDrawRange(0, cnt);
+    for (const a of [g.attributes.position, g.attributes.color]) { if (a.clearUpdateRanges) { a.clearUpdateRanges(); a.addUpdateRange(0, 3 * cnt); } a.needsUpdate = true; }
+    p.material.size = p.material.userData.scaled === false ? 0.04 : size; p.visible = cnt > 0;
+  }
+  cloudEye.value.copy(W3(toWorld([0, 0, 0])));
+  let acc = 0, p90 = 0;
+  for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc >= 0.9 * k) { p90 = (b + 1) / 4; break; } }
+  S.cloudP90 = k > 200 ? p90 : 0; S.cloudN = k; S.cloudHeldN = kh; dirty = true;
 }
 
 /* ---------- lifting and tracking ---------- */
@@ -547,6 +666,48 @@ class OneEuro {                      // Casiez et al. 2012; t in seconds
     const dt = Math.max(1e-3, t - this.t), al = c => 1 / (1 + 1 / (2 * Math.PI * c * dt));
     const dx = (x - this.x) / dt; this.dx += al(this.dCut) * (dx - this.dx);
     this.x += al(this.minCut + this.beta * Math.abs(this.dx)) * (x - this.x); this.t = t; return this.x;
+  }
+}
+
+/* Body limits: the longest a bone can plausibly be, for an adult with 0.37 m shoulders (ANSUR II-like means: upper arm
+   0.30, forearm 0.26, thigh 0.43, shin 0.42, COCO hip points 0.25 apart, the face's middle about 0.24 above the shoulder
+   line), with room for keypoint noise; scaled by the person's size s. A joint farther from its parent than that is pulled
+   back towards it along the same line, and the joints below it move with it. Only too-long bones are corrected: a short
+   one is usually foreshortened (pointing at the camera), so its true direction is unknown. A very long neck or arm meant
+   a wrong depth (an arm's depth comes from the depth map) or a keypoint from someone else in a crowd.
+   s: the shoulders' width / 0.37 or the torso's length / 0.52, whichever is larger (turning sideways narrows the
+   shoulders, leaning shortens the torso), the largest seen lately (decaying 0.2% a frame), 0.45..1.25: children get
+   tighter limits; at least 0.8 while the hips are hidden (only the shoulders, maybe turned, give the size). */
+const LIMB_MAX = [[5, 7, 0.40, [9]], [7, 9, 0.35, []], [6, 8, 0.40, [10]], [8, 10, 0.35, []],
+  [11, 13, 0.58, [15]], [13, 15, 0.55, []], [12, 14, 0.58, [16]], [14, 16, 0.55, []]];   // parent, child, max (m at s = 1), the child's children
+const SHOULDERS_MAX = 0.47, HIPS_MAX = 0.38, TORSO_MAX = 0.66, NECK_MAX = 0.33;
+function limitBody(J, tr, update) {
+  const mid = (a, b) => mul(add(J[a], J[b]), 0.5), move = (js, d) => { for (const j of js) if (J[j]) J[j] = add(J[j], d); };
+  const hips = !!(J[11] && J[12]), shoulders = !!(J[5] && J[6]);
+  if (update && shoulders) {
+    const cue = Math.max(norm(sub(J[5], J[6])) / SHOULDER_M, hips ? norm(sub(mid(5, 6), mid(11, 12))) / 0.52 : 0);
+    const sNow = Math.min(1.25, Math.max(hips ? 0.45 : 0.8, cue));
+    tr.sc = Math.max(sNow, (tr.sc || 0) * 0.998);
+  }
+  const s = tr.sc; if (!s) return;
+  const pair = (a, b, max, ka, kb) => {      // both ends towards their middle
+    if (!J[a] || !J[b]) return; const v = sub(J[b], J[a]), L = norm(v); if (L <= max) return;
+    const d = mul(v, (L - max) / (2 * L)); J[a] = add(J[a], d); move(ka, d); J[b] = sub(J[b], d); move(kb, mul(d, -1)); tr.limited = (tr.limited || 0) + 1;
+  };
+  pair(5, 6, SHOULDERS_MAX * s, [7, 9], [8, 10]);
+  pair(11, 12, HIPS_MAX * s, [13, 15], [14, 16]);
+  if (shoulders && hips) {                   // the shoulders (with the head and arms) towards the hips
+    const v = sub(mid(5, 6), mid(11, 12)), L = norm(v);
+    if (L > TORSO_MAX * s) { move([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], mul(v, TORSO_MAX * s / L - 1)); tr.limited = (tr.limited || 0) + 1; }
+  }
+  const face = [0, 1, 2, 3, 4].filter(j => J[j]);
+  if (shoulders && face.length) {            // the head (the middle of the face points) towards the shoulders' middle
+    const v = sub(mul(face.map(j => J[j]).reduce(add), 1 / face.length), mid(5, 6)), L = norm(v);
+    if (L > NECK_MAX * s) { move(face, mul(v, NECK_MAX * s / L - 1)); tr.limited = (tr.limited || 0) + 1; }
+  }
+  for (const [a, b, max, kids] of LIMB_MAX) {
+    if (!J[a] || !J[b]) continue; const v = sub(J[b], J[a]), L = norm(v); if (L <= max * s) continue;
+    const d = mul(v, max * s / L - 1); J[b] = add(J[b], d); move(kids, d); tr.limited = (tr.limited || 0) + 1;
   }
 }
 
@@ -619,7 +780,9 @@ function lift(ppl, W, H) {
     for (const tr of S.tracks) { if (used.has(tr)) continue; const v = iou(p.box, tr.box); if (v > bi) { bi = v; best = tr; } }
     if (!best) { best = { id: S.nextId++, f: Array.from({ length: 17 }, () => [new OneEuro(), new OneEuro(), new OneEuro()]), j: new Array(17).fill(null), seen: 0 }; S.tracks.push(best); }
     used.add(best); best.box = p.box; best.seen = tS; p.track = best.id; best.sitting = p.sitting;
+    limitBody(p.w, best, true);                  // body limits on what was seen (the filter gets sane joints)...
     for (let j = 0; j < 17; j++) best.j[j] = p.w[j] ? p.w[j].map((v, a) => best.f[j][a].f(v, tS)) : null;
+    limitBody(best.j, best, false);              // ...and on the smoothed joints that the drawing and the scene graph use
     const pel = best.j[11] && best.j[12] ? mul(add(best.j[11], best.j[12]), 0.5) : null;   // for the person's position and speed
     if (pel) { (best.hist = best.hist || []).push([tS, pel]); while (tS - best.hist[0][0] > 0.5) best.hist.shift(); }
   }
@@ -641,12 +804,78 @@ const SIZE_PRIOR = { cup: 0.10, mug: 0.10, wine: 0.20, bottle: 0.25, can: 0.12, 
   clock: 0.30, chair: 0.90, couch: 1.9, bed: 2.0, pillow: 0.55, door: 2.0, vase: 0.25, backpack: 0.45, handbag: 0.30, key: 0.06,
   remote: 0.18, cat: 0.45, apple: 0.08, banana: 0.19, orange: 0.08, lemon: 0.07, donut: 0.10, teddy: 0.30, toy: 0.25, ball: 0.22,
   guitar: 1.0, umbrella: 0.9, toothbrush: 0.19, microwave: 0.50, toaster: 0.28 };
-const MAX_THING_M = 12;            // farther than this (a guessed scale runs away on the background): not placed
-const STILL_M = 0.10, MOVE_M = 0.20, LOST_MOVING_S = 1.5, FORGET_STATIC_S = 300;   // static things are remembered 5 minutes unseen (the arm looks away and back)
-// depth noise grows with distance: still within 10 cm or 4% of the distance (whichever is larger); moved when 2.5 times that
-const stillM = p => Math.max(STILL_M, 0.04 * Math.hypot(p[0] - camPos()[0], p[1] - camPos()[1], p[2] - camPos()[2]));
+const MAX_THING_M = 20;            // farther than this (a guessed scale runs away on the background): not placed
+/* Still or moving. It is not a difference of pixel values: it is where each thing's box is.
+   With the webcam steady (camMotion), a thing is judged in the image, where it is measured best: it is still while its
+   box (smoothed, half of each new sighting) keeps its centre within 6% of the box's diagonal (at least 3 px) of where the
+   still spell began and its diagonal within 15%; two sightings in a row outside that and it moved (the spell restarts).
+   3D is the second check, for a move straight towards or away from the camera: the median of the last 0.6 s of 3D
+   sightings more than 0.3 m or 12% of the distance from the spell's start, AND the box's size changed by more than 5%
+   (a change of the depth scale moves everything in 3D but changes no box). The monocular depth wobbles by 5-10% of the
+   distance from map to map, which is why the earlier 3D-only test (10 cm or 4%) called a still vase "moving".
+   With the webcam moving (and for 1 s after), and for things placed from the wrist camera, boxes say nothing about the
+   world: then the median of the last 0.6 s of 3D sightings must stay within 10 cm or 6% of the distance.
+   Still for S.opt.staticS (1.5 s by default) and seen at least 3 times: static, frozen into the map. A static thing is
+   unfrozen by three sightings in a row that moved by the same tests (with the webcam moving: 20 cm, or 2.5 times the
+   still tolerance, from where it was frozen).
+   Unseen: a moving thing is dropped after 1.5 s; one that had been still for 0.5 s when last seen is kept 5 s (a
+   detection that flickers carries on with its still spell instead of coming back as a new, "moving" thing); a static
+   one 5 minutes (the arm looks away and back). Shown as "moving" for 1.5 s after a move, else "still" until frozen. */
+const IMG_STILL = 0.06, IMG_SIZE = 0.15, IMG_MIN_PX = 3, STILL_M = 0.10, STILL_FRAC = 0.06, MOVE_M = 0.20;
+const LOST_MOVING_S = 1.5, LOST_STILL_S = 5, FORGET_STATIC_S = 300, MOVING_SHOW_S = 1.5;
 const camPos = () => S.calib && S.calib.Rw ? toWorld([0, 0, 0]) : [0, 0, 0];
+const stillM = p => Math.max(STILL_M, STILL_FRAC * norm(sub(p, camPos())));   // the 3D test's tolerance (webcam moving, wrist camera)
+const far3 = p => Math.max(0.3, 0.12 * norm(sub(p, camPos())));                // the 3D second check's (webcam steady)
+const imgBox = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, Math.hypot(b[2] - b[0], b[3] - b[1])];   // centre and diagonal
+const imgMoved = (a, ref) => Math.hypot(a[0] - ref[0], a[1] - ref[1]) > Math.max(IMG_MIN_PX, IMG_STILL * ref[2]) || Math.abs(a[2] / ref[2] - 1) > IMG_SIZE;
+const stateOf = tr => tr.static ? 'static' : now() / 1000 - (tr.lastMoveT ?? -1e9) < MOVING_SHOW_S ? 'moving' : 'still';
 const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
+
+/* Is the webcam itself moving? Four times a second a 48 x 27 grey copy of the frame is compared with the one before
+   (0.25 s earlier), people's boxes left out (they move by themselves) and each copy's mean brightness taken off (auto
+   exposure). A pan or tilt shows as the copies fitting clearly better shifted by one or two cells (2-4% of the frame)
+   than in place; a shake, zoom or cut as most of the picture changing at once. While it moves and for 1 s after, things
+   are judged in 3D only and lose their image anchors, and the scene points' memory of what is behind people is dropped. */
+const MOT_W = 48, MOT_H = 27, MOT_EVERY_S = 0.25, MOT_STEADY_S = 1.0;
+let motCv = null, motCtx = null;
+const camSteady = () => !S.mot || now() / 1000 - S.mot.movedAt > MOT_STEADY_S;
+function camMotion(src, W, H, ppl) {
+  const tS = now() / 1000, M = S.mot || (S.mot = { ref: null, refT: -1e9, movedAt: -1e9, why: '', moves: 0 });
+  if (tS - M.refT < MOT_EVERY_S) return;
+  if (!motCv) { motCv = document.createElement('canvas'); motCv.width = MOT_W; motCv.height = MOT_H; motCtx = motCv.getContext('2d', { willReadFrequently: true }); }
+  motCtx.drawImage(src, 0, 0, W, H, 0, 0, MOT_W, MOT_H);
+  const px = motCtx.getImageData(0, 0, MOT_W, MOT_H).data, n = MOT_W * MOT_H, g = new Float32Array(n), ok = new Uint8Array(n).fill(1);
+  for (let i = 0; i < n; i++) g[i] = 0.299 * px[4 * i] + 0.587 * px[4 * i + 1] + 0.114 * px[4 * i + 2];
+  for (const p of ppl) {
+    const x0 = Math.max(0, Math.floor(p.box[0] * MOT_W / W) - 1), x1 = Math.min(MOT_W - 1, Math.ceil(p.box[2] * MOT_W / W) + 1);
+    const y0 = Math.max(0, Math.floor(p.box[1] * MOT_H / H) - 1), y1 = Math.min(MOT_H - 1, Math.ceil(p.box[3] * MOT_H / H) + 1);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) ok[y * MOT_W + x] = 0;
+  }
+  const prev = M.ref; M.ref = { g, ok }; M.refT = tS;
+  if (!prev) return;
+  const r = motionCheck(prev, M.ref, MOT_W, MOT_H); M.last = r;
+  if (r.moving) { M.movedAt = tS; M.why = r.why; M.moves++; S.bg = null; for (const tr of S.objs) { tr.ia = tr.ib = tr.fbox = null; tr.iOut = 0; } }
+}
+/* The comparison: copies a (earlier) and b (now) of w x h grey levels, with masks ok of the cells to use. */
+function motionCheck(a, b, w, h) {
+  let sa = 0, sb = 0, na = 0, nb = 0;
+  for (let i = 0; i < w * h; i++) { if (a.ok[i]) { sa += a.g[i]; na++; } if (b.ok[i]) { sb += b.g[i]; nb++; } }
+  const ma = sa / (na || 1), mb = sb / (nb || 1), need = 0.25 * (w - 4) * (h - 4);
+  const sad = (dx, dy) => {          // mean |b(x, y) - a(x + dx, y + dy)| over the inner cells both copies use
+    let s = 0, c = 0, big = 0;
+    for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+      const i = y * w + x, j = i + dy * w + dx; if (!b.ok[i] || !a.ok[j]) continue;
+      const e = Math.abs(b.g[i] - mb - (a.g[j] - ma)); s += e; c++; if (e > 30) big++;
+    }
+    return { e: c ? s / c : NaN, c, big: c ? big / c : 0 };
+  };
+  const z = sad(0, 0);
+  if (z.c < need) return { moving: false, why: 'too little background in view', e0: z.e };
+  let best = { e: Infinity, dx: 0, dy: 0 };
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (dx || dy) { const s = sad(dx, dy); if (s.c >= need && s.e < best.e) best = { e: s.e, dx, dy }; }
+  const pan = z.e > 4 && best.e < 0.7 * z.e, cut = z.big > 0.45;
+  return { moving: pan || cut, why: pan ? `picture shifted ${best.dx}, ${best.dy} cells` : cut ? `${Math.round(100 * z.big)}% of the picture changed` : '', e0: z.e, e1: best.e, big: z.big };
+}
 
 function liftObjects(det, W, H) {
   if (!S.calib || !S.calib.Rw) return;
@@ -716,20 +945,44 @@ function liftObjectsBySize(det, W, H) {
 }
 function updateObj(tr, o, tS) {
   tr.box = o.box; tr.lastSeen = tS; tr.seenN++; tr.score = o.score;
-  if (tr.static) {             // frozen in the map: not re-estimated, unless it is seen 20 cm away three times in a row
-    if (norm(sub(o.pos, tr.frozen)) > Math.max(MOVE_M, 2.5 * stillM(tr.frozen))) { if (++tr.moveVotes >= 3) { tr.static = false; tr.pos = o.pos; tr.anchor = o.pos.slice(); tr.stillSince = tS; tr.hist = []; tr.moveVotes = 0; tr.unfrozen = (tr.unfrozen || 0) + 1; } }
-    else tr.moveVotes = 0;
+  const ib = o.box ? imgBox(o.box) : null, steady = !!ib && camSteady();   // judged in the image: the webcam's boxes, webcam steady
+  tr.p3 = (tr.p3 || []).filter(h => tS - h[0] <= 0.6); tr.p3.push([tS, o.pos]);
+  const m3 = [0, 1, 2].map(a => median(tr.p3.map(h => h[1][a])));         // the median 3D sighting of the last 0.6 s
+  if (!steady) tr.ia = tr.ib = null;
+  tr.judged = steady ? 'image' : '3D';
+  if (tr.static) {             // frozen in the map: not re-estimated, unless three sightings in a row moved
+    let moved;
+    if (steady) {
+      if (!tr.fbox) tr.fbox = ib;                                            // (taken again after the webcam moved)
+      moved = imgMoved(ib, tr.fbox) || (norm(sub(m3, tr.frozen)) > far3(tr.frozen) && Math.abs(ib[2] / tr.fbox[2] - 1) > 0.05);
+    } else moved = norm(sub(o.pos, tr.frozen)) > Math.max(MOVE_M, 2.5 * stillM(tr.frozen));
+    if (!moved) tr.moveVotes = 0;
+    else if (++tr.moveVotes >= 3) {
+      tr.static = false; tr.pos = o.pos; tr.anchor = m3; tr.stillSince = tr.lastMoveT = tS; tr.hist = []; tr.moveVotes = 0; tr.unfrozen = (tr.unfrozen || 0) + 1;
+      tr.ia = tr.ib = steady ? ib : null; tr.iOut = 0; tr.fbox = null;
+    }
     return;
   }
-  tr.pos = tr.pos.map((v, i) => v + 0.5 * (o.pos[i] - v)); tr.size = tr.size.map((v, i) => v + 0.3 * (o.size[i] - v));
+  let settled = false;
+  if (steady) {
+    if (!tr.ia) { tr.ia = ib; tr.ib = ib; tr.anchor = m3; tr.iOut = 0; }   // the still spell's start in the image (new, or after the webcam moved)
+    else tr.ib = tr.ib.map((v, i) => v + 0.5 * (ib[i] - v));
+    const out = imgMoved(tr.ib, tr.ia) || (norm(sub(m3, tr.anchor)) > far3(tr.anchor) && Math.abs(tr.ib[2] / tr.ia[2] - 1) > 0.05);
+    tr.iOut = out ? (tr.iOut || 0) + 1 : 0;
+    if (tr.iOut >= 2) { tr.ia = tr.ib.slice(); tr.anchor = m3; tr.stillSince = tr.lastMoveT = tS; tr.iOut = 0; }   // moved: the still clock restarts
+    settled = tS - tr.stillSince > 0.5;
+  } else if (norm(sub(m3, tr.anchor)) > stillM(tr.anchor)) { tr.anchor = m3; tr.stillSince = tr.lastMoveT = tS; }
+  const a = settled ? 0.15 : 0.5;    // still in the image: the 3D position settles slowly instead of following the depth's wobble
+  tr.pos = tr.pos.map((v, i) => v + a * (o.pos[i] - v)); tr.size = tr.size.map((v, i) => v + 0.3 * (o.size[i] - v));
   tr.hist.push([tS, tr.pos.slice()]); while (tr.hist.length && tS - tr.hist[0][0] > 1.0) tr.hist.shift();
   if (tr.hist.length >= 2 && tS - tr.hist[0][0] > 0.2) tr.vel = mul(sub(tr.pos, tr.hist[0][1]), 1 / (tS - tr.hist[0][0]));
-  if (norm(sub(tr.pos, tr.anchor)) > stillM(tr.anchor)) { tr.anchor = tr.pos.slice(); tr.stillSince = tS; }   // moved: the still clock restarts
-  if (tS - tr.stillSince >= S.opt.staticS && tr.seenN >= 3) { tr.static = true; tr.frozen = tr.pos.slice(); tr.vel = [0, 0, 0]; tr.frozenAt = tS; }
+  if (tS - tr.stillSince >= S.opt.staticS && tr.seenN >= 3) {
+    tr.static = true; tr.frozen = tr.pos.slice(); tr.vel = [0, 0, 0]; tr.frozenAt = tS; tr.fbox = steady ? tr.ib.slice() : null; tr.moveVotes = 0;
+  }
 }
 function ageObjects() {
   const tS = now() / 1000;
-  S.objs = S.objs.filter(tr => tr.static ? tS - tr.lastSeen < FORGET_STATIC_S : tS - tr.lastSeen < LOST_MOVING_S);
+  S.objs = S.objs.filter(tr => tS - tr.lastSeen < (tr.static ? FORGET_STATIC_S : tr.lastSeen - tr.stillSince >= 0.5 ? LOST_STILL_S : LOST_MOVING_S));
 }
 
 /* ---------- stop zone (display only: it controls nothing) ----------
@@ -783,8 +1036,9 @@ function buildGraph() {
     let near = null;
     for (const p of S.tracks) for (const w of p.j) if (w) { const dd = norm(sub(w, pos)); if (dd < 0.6 && (!near || dd < near.distance)) near = { type: 'near', target: `person ${p.id}`, distance: Math.round(dd * 100) / 100 }; }
     if (near) rel.push(near);
-    return { id: `${tr.name} ${tr.id}`, class: tr.name, position: r3(pos), size: r3(tr.size), velocity: r3(tr.static ? [0, 0, 0] : tr.vel),
-             state: tr.static ? 'static' : 'moving', seen_s_ago: Math.round((tS - tr.lastSeen) * 10) / 10,
+    const st = stateOf(tr);            // static (frozen into the map), still (not yet frozen) or moving (moved in the last 1.5 s)
+    return { id: `${tr.name} ${tr.id}`, class: tr.name, position: r3(pos), size: r3(tr.size), velocity: r3(st === 'moving' ? tr.vel : [0, 0, 0]),
+             state: st, judged_in: tr.judged || null, seen_s_ago: Math.round((tS - tr.lastSeen) * 10) / 10,
              since_s: Math.round((tS - (tr.static ? tr.frozenAt : tr.firstSeen)) * 10) / 10, relations: rel };
   });
   return {
@@ -849,7 +1103,7 @@ export function draw2d(ctx, k = 1) {
   const placed = [];                 // labels pushed down until they do not overlap
   for (const tr of S.objs) {
     if (!tr.box || now() / 1000 - tr.lastSeen > 0.5) continue;
-    const s = `${tr.name} ${tr.id} · ${tr.static ? 'static' : 'moving'}`, w = ctx.measureText(s).width + 8 * k, x = tr.box[0];
+    const s = `${tr.name} ${tr.id} · ${stateOf(tr)}`, w = ctx.measureText(s).width + 8 * k, x = tr.box[0];
     let y = tr.box[3];
     for (let guard = 0; guard < 8 && placed.some(r => x < r[0] + r[2] && x + w > r[0] && y < r[1] + 16 * k && y + 16 * k > r[1]); guard++) y += 17 * k;
     placed.push([x, y, w]);
@@ -911,11 +1165,11 @@ function setupScene() {
   renderer = new THREE.WebGLRenderer({ canvas: el.canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
   scene = new THREE.Scene(); scene.background = new THREE.Color(0x0e1013);
-  scene.fog = new THREE.Fog(0x0e1013, 6, 14);
-  cam3 = new THREE.PerspectiveCamera(50, 16 / 9, 0.05, 60);
+  scene.fog = new THREE.Fog(0x0e1013, 6, 14);          // moved out to the scene's extent as it fills in (updateFog)
+  cam3 = new THREE.PerspectiveCamera(50, 16 / 9, 0.05, 200);
   scene.add(new THREE.HemisphereLight(0xdfe6ee, 0x1a1c20, 1.6));
   const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(2, 5, 3); scene.add(sun);
-  grid = new THREE.GridHelper(8, 32, 0x5b6470, 0x2a2f36); scene.add(grid);
+  grid = new THREE.GridHelper(20, 80, 0x5b6470, 0x2a2f36); scene.add(grid);   // 25 cm squares, 20 m across (the fog hides its edge)
   tagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.35, side: THREE.DoubleSide }));
   tagMesh.rotation.x = -Math.PI / 2; tagMesh.position.y = 0.002; tagMesh.visible = false; scene.add(tagMesh);
   frustum = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x8aa4c8 })); scene.add(frustum);
@@ -948,12 +1202,13 @@ export function armHost() {
       const g = S.tof && S.tof.where() === 'wrist' ? S.tof.guard() : { live: false, why: S.tof ? 'it is set to sit by the webcam, not on the wrist' : 'not connected' };
       return { hidden: document.hidden, focused: document.hasFocus(),
         tofNear: g.live ? g.near : null, tofLive: !!g.live, tofWhy: g.why || '', tofSeen: g.seen, tofMasked: g.masked,
+        tofLearnId: g.learnId || 0, tofLearnAuto: !!g.learnAuto, tofForgot: g.forgot || 0, tofParts: g.parts || 0, tofFlicker: g.flicker || [],
         hand: handNearGripper(), handLive: now() - (S.wristWatchT ?? -1e9) < 1000,
         personInReach: S.arm && S.arm.reachAlert() ? 'a joint inside the ring' : null,
         peopleLive: now() - (S.poseT ?? -1e9) < 1000 && !!(S.calib && S.calib.Rw) && !!(S.arm && S.arm.reachLive && S.arm.reachLive()),   // the reach check can fire
         handTargetLive: now() - (S.handsMainT ?? -1e9) < 1500 };
     },
-    tofBaseline: () => (S.tof && S.tof.setBaseline ? S.tof.setBaseline() : 0),
+    tofBaseline: () => (S.tof && S.tof.where() === 'wrist' && S.tof.setBaseline ? S.tof.setBaseline() : -1),   // -1: nothing learned (sensor off, not on the wrist, or not reporting)
     // "follow my hand": the webcam's first hand, x and y in -1..1 of the frame, pinch 0 (closed) .. 1 (open)
     handTarget: () => S.handTeleop && now() - S.handTeleop.t < 400 ? S.handTeleop : null };
 }
@@ -1234,7 +1489,7 @@ function drawObjects() {
     m.box.visible = m.edges.visible = !dup;
     m.label.visible = !dup && (S.opt.labels === 'always' || (S.opt.labels === 'hover' && S.hoverObj === tr.id));
     m.label.position.copy(W3([pos[0], pos[1], pos[2] + tr.size[2] / 2 + 0.12]));
-    setLabel(m.label, `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : 'moving'}`, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
+    setLabel(m.label, `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : stateOf(tr)}`, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
     if (!dup) live.add(tr.id); else live.add(tr.id);
   }
   for (const [id, m] of objMeshes) if (!live.has(id)) { scene.remove(m.box, m.edges, m.label); m.box.material.dispose(); m.label.material.map.dispose(); m.label.material.dispose(); objMeshes.delete(id); }
@@ -1243,6 +1498,21 @@ function drawObjects() {
   el.canvas.parentElement.classList.toggle('alert', red);
 }
 
+/* The fog starts beyond what is in the scene, so a big room or a YouTube hall is not faded away: the scene's extent is
+   the 90th percentile of the scene points' distance from the webcam, or the farthest person or thing if farther, plus
+   how far the 3D view's camera is from the webcam. Fog from 1.15 times that to twice that + 4 m (never nearer than the
+   old 6 to 14 m), eased in over about a second so it does not pump. */
+function updateFog() {
+  const f = scene.fog; if (!S.calib || !S.calib.Rw) return;
+  const camW = toWorld([0, 0, 0]);
+  let ext = cloud && cloud.visible && S.cloudP90 > 0 ? S.cloudP90 : 0;
+  for (const tr of S.tracks) for (const w of tr.j) if (w) ext = Math.max(ext, norm(sub(w, camW)));
+  for (const o of S.objs) { const p = o.static ? o.frozen : o.pos; if (p) ext = Math.max(ext, norm(sub(p, camW))); }
+  ext += cam3.position.distanceTo(W3(camW));
+  const near = Math.max(6, 1.15 * ext), far = Math.max(14, 2 * ext + 4);
+  if (Math.abs(near - f.near) > 0.01 || Math.abs(far - f.far) > 0.01) { f.near += 0.05 * (near - f.near); f.far += 0.05 * (far - f.far); }
+  S.fogNear = f.near; S.fogFar = f.far;
+}
 function loop3() {
   if (!running3) return;
   raf = requestAnimationFrame(loop3);
@@ -1260,6 +1530,7 @@ function loop3() {
   wristTick();
   if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
   controls.update();
+  updateFog();
   renderer.render(scene, cam3);
   rec('render', now() - t);
   if (now() - S.lastHud > 250) { S.lastHud = now(); hud(); }
@@ -1276,7 +1547,9 @@ export function stats() {
            calib: S.calib && { ...S.calib, samples: S.calib.samples ? S.calib.samples.length : 0, Rw: undefined, o: undefined, corners: undefined, nrm: undefined },
            fit: S.fit, err: S.err, frames: S.frameN,
            objects: S.objs.length, staticN: S.objs.filter(o => o.static).length, objMs: med('objects'),
-           graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert, cloudN: S.cloudN || 0 };
+           graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert, cloudN: S.cloudN || 0,
+           cloudHeldN: S.cloudHeldN || 0, cloudP90: S.cloudP90 || 0, fog: [S.fogNear, S.fogFar], camSteady: camSteady(), camMoves: S.mot ? S.mot.moves : 0, camMotion: S.mot && S.mot.last,
+           limited: S.tracks.reduce((n, t) => n + (t.limited || 0), 0) };
 }
 export function calibText() {
   const c = S.calib, fit = S.fit;
@@ -1307,11 +1580,11 @@ function hud() {
     `depth  ${f1(s.depth)} ms, ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}`,
     `masks  ${f1(s.masks)} ms (detector${s.depthEvery > 1 ? ', frames without depth' : ''})`,
     `lift   ${f1(s.lift)} ms · 3D render ${f1(s.render)} ms (CPU side)`,
-    `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB`,
+    `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB · webcam ${s.camSteady ? 'steady: still/moving judged in the image' : `moving (${S.mot.why}): judged in 3D`}`,
     `zone   ${!S.opt.zoneShow ? 'not shown' : S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
     ...(S.arm ? [S.arm.hudLine(KP)] : []),
     ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
-    `scene  ${S.cloudN || 0} points from the depth map (${S.opt.cloud ? 'on' : 'off'})  ▾`,
+    `scene  ${S.cloudN || 0} points from the depth map${S.cloudHeldN ? ` + ${S.cloudHeldN} held behind people (faint)` : ''} (${S.opt.cloud ? 'on' : 'off'}) · fog from ${f1(S.fogNear)} m  ▾`,
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
   if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
