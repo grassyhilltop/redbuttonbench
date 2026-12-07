@@ -395,7 +395,7 @@ export function releaseTorque() {
   return job(async () => { stopGoals('torque off'); const ok = []; for (const id of IDS) ok.push(!!await txrx(torqueOffPacket(id), id, 0, 30)); if (A.servos) A.servos.forEach((s, k) => { if (ok[k]) s.torque = 0; }); A.motion.torqueOn = !ok.every(Boolean) && !!A.motion.torqueOn; return ok; });
 }
 function calUnlocked() { if (A.motion.armed || A.motion.arming || A.motion.pending) throw new Error('the arm is armed: press STOP, then Release (torque off) or untick Allow motion before changing the calibration'); }
-function stopGoals(why) { const m = A.motion; if (m.arming || m.pending) m.abort = why; endSweep(); if (m.armed) { m.armed = false; m.mode = null; m.script = null; m.need = null; mlog(`${why}: goals stopped`); } }
+function stopGoals(why) { const m = A.motion; if (m.arming || m.pending) m.abort = why; endSweep(); if (m.armed) { const was = m.mode, t = now(); m.holds = (m.holds || 0) + 1; m.armed = false; m.mode = null; m.script = null; m.need = null; mlog(`${why}: goals stopped`); holdSaid(`${why}: goals stopped`, was, t); } }
 export function setMiddle() {
   calUnlocked();
   if (!A.raw || A.raw.some(v => v == null)) throw new Error('no position from every servo yet');
@@ -525,12 +525,26 @@ export function lowestPoint(pose) {
 const IK_J = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex'];
 const GRIP_OPEN = 0.75, HOVER_M = 0.10, LOOK_M = 0.15, LOOK_JAW_M = HOVER_M, LIFT_M = 0.10, SKILL_STEP_MS = 15000;
 export const SKILLS = {
-  pick_up: 'grasp the target and lift it 10 cm',
+  pick_up: 'aim the wrist camera at the target and measure where it is (wrist camera and 8x8 sensor), then grasp it and lift it 10 cm',
   look_at: 'turn the wrist camera onto the target from about where the arm is (the camera no nearer than 15 cm, the jaws 10 cm)',
-  follow: 'keep the wrist camera turned onto the target as it moves',
+  follow: 'keep the wrist camera turned onto the target (a thing in the scene, not a hand or a person) as it moves',
   put_down: 'lower what the gripper holds onto the target (or onto the table below the gripper) and open',
+  find: 'look around until a thing of the kind in target (a word such as "toy", not an id) is seen by the wrist camera or the webcam, then hold and name it; a later step can use it as target "found"',
+  look_around: 'turn the wrist camera left and right once (the Look around mode), then hold',
+  explore: 'swing the base back and forth, about 90° each side of the middle of its range (about 180° in all), at the top speed, until stopped (the Explore mode): the space round the arm must be clear',
   open_gripper: 'open the gripper where it is', go_home: 'back to the pose the arm was armed in', stop: 'hold where it is',
 };
+// skills the page runs as a motion mode (Look around, Explore), not as planned poses; find looks around while it watches
+export const SKILL_MODES = { look_around: 'look', explore: 'explore', find: 'look' };
+// skills that move the gripper: with the 8x8 stop on they need Learn gripper sweep first (gripperFree)
+export const GRIP_SKILLS = ['pick_up', 'put_down', 'open_gripper'];
+const GRIP_SAME_RAD = 0.5 * Math.PI / 180;   // a step whose gripper differs by more than this from where it is moves it
+/* '' while the gripper may move (or the arm is not armed); else why a skill that moves it cannot start: planSkill,
+   startSkill and the page's Ask row (its "Not yet", and Do it refusing at once) all say this. */
+export function gripFixedWhy(skill) {
+  const m = A.motion; if (!m.armed || gripperFree()) return '';
+  return `${String(skill || 'it').replace('_', ' ')} moves the gripper, and the gripper is fixed: press Learn gripper sweep (once after arming), then Do it again${GRIP_WHY()}`;
+}
 function toolAt(pose, M) {
   fkPose(pose);
   const p = new THREE.Vector3(), q = new THREE.Vector3();
@@ -679,41 +693,72 @@ export function solveIK(target, { from, down = 1 } = {}) {
   }
   return best;
 }
-/* One pose that reaches `p` (raised as needed so no part of the arm goes under the desk margin), or an error. */
+/* One pose that reaches `p` (raised as needed so no part of the arm goes under the desk margin), or an error (its
+   missBy: how far off the nearest pose is, m). The jaws straight down first; when that misses by more than tol, with
+   less of "jaws down" (0.3, then position only): the IK's jaws-down term costs as much as 2-3 cm of position at the
+   edge of reach and near the base, so a pose with the jaws tilted further reached points refused as "out of reach
+   (2-3 cm)" (Joel, 6 Dec: "10 cm above cat 618 is out of reach (the nearest the gripper gets is 3 cm away)"). */
 function reachPose(p, from, what, tol = 0.02) {   // tol: how far off the point may be (a place to look from need not be exact)
-  let q = null, z = p[2];
-  for (let k = 0; k < 6; k++) {
-    q = solveIK([p[0], p[1], z], { from });
-    if (!q) throw new Error('the arm is not drawn yet');
-    const low = lowestPoint(q.pose);
-    if (low >= DESK_MARGIN + 0.005) break;
-    z += DESK_MARGIN + 0.008 - low;
+  let worst = null;
+  for (const down of [1, 0.3, 0]) {
+    let q = null, z = p[2];
+    for (let k = 0; k < 6; k++) {
+      q = solveIK([p[0], p[1], z], { from, down });
+      if (!q) throw new Error('the arm is not drawn yet');
+      const low = lowestPoint(q.pose);
+      if (low >= DESK_MARGIN + 0.005) break;
+      z += DESK_MARGIN + 0.008 - low;
+    }
+    const miss = Math.hypot(q.tool[0] - p[0], q.tool[1] - p[1]), raised = q.tool[2] - p[2];   // measured on the solved pose
+    const off = Math.max(miss, Math.abs(Math.min(0, raised)), q.err - Math.max(0, z - p[2]));
+    let why = '';
+    if (miss > tol || raised < -tol || q.err > tol + Math.max(0, z - p[2])) why = `${what} is out of reach (the nearest the gripper gets is ${(off * 100).toFixed(0)} cm away)`;
+    else if (lowestPoint(q.pose) < DESK_MARGIN) why = `${what} would take the gripper under the desk margin`;
+    if (!why) return { ...q, raised: Math.max(0, raised) };
+    if (!worst || off < worst.off) worst = { why, off };
+    if (off > 0.06) break;                            // far out of reach: tilting the jaws does not bring it 6 cm nearer
   }
-  const miss = Math.hypot(q.tool[0] - p[0], q.tool[1] - p[1]), raised = q.tool[2] - p[2];   // measured on the solved pose
-  if (miss > tol || raised < -tol || q.err > tol + Math.max(0, z - p[2])) throw new Error(`${what} is out of reach (the nearest the gripper gets is ${(Math.max(miss, Math.abs(Math.min(0, raised)), q.err - Math.max(0, z - p[2])) * 100).toFixed(0)} cm away)`);
-  if (lowestPoint(q.pose) < DESK_MARGIN) throw new Error(`${what} would take the gripper under the desk margin`);
-  return { ...q, raised: Math.max(0, raised) };
+  const e = new Error(worst.why); e.missBy = worst.off; throw e;
+}
+/* The waypoint half way down from the hover a to the grasp g (each reachPose's): the point between them, else (near the
+   base, where both ends are reached but the point between is not: review of 7 Dec, "half way down to toy is out of
+   reach (2-3 cm)") the pose half way between the two in joint angles, which is where the arm passes going straight from
+   one to the other, when that keeps every part above the desk margin and the jaws within 3 cm of the line between. */
+function midPose(p, a, g, what) {
+  try { return reachPose(p, a.pose, what); }
+  catch (e) {
+    if (/not drawn/.test(e.message)) throw e;
+    const q = { ...a.pose }; for (const j of IK_J) q[j] = (a.pose[j] + g.pose[j]) / 2;
+    const t = toolAt(q, A.robot.matrixWorld.clone()).p, u = a.tool, v = g.tool, d = [v[0] - u[0], v[1] - u[1], v[2] - u[2]], n2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] || 1e-9;
+    const k = Math.max(0, Math.min(1, ((t[0] - u[0]) * d[0] + (t[1] - u[1]) * d[1] + (t[2] - u[2]) * d[2]) / n2));
+    const off = Math.hypot(t[0] - u[0] - k * d[0], t[1] - u[1] - k * d[1], t[2] - u[2] - k * d[2]);
+    if (off > 0.03 || lowestPoint(q) < DESK_MARGIN) throw e;
+    return { pose: q, tool: t, err: off, raised: 0 };
+  }
 }
 /* The first place of a list ([point, what]) the gripper reaches, nearest the wanted one first: a target near the edge
-   of reach is still reached from a little lower (or from the side). Throws the first place's error when none works. */
+   of reach is still reached from a little lower (or from the side). Throws, when none works, the error of the place it
+   came nearest to (the first place's when they tie). */
 function reachFirst(cands, from, tol) {
   let err = null;
   for (const [p, what] of cands) {
-    try { return { ...reachPose(p, from, what, tol), what }; }
-    catch (e) { if (/not drawn/.test(e.message)) throw e; if (!err) err = e; }
+    try { return { ...reachPose(p, from, what, tol), what, p }; }
+    catch (e) { if (/not drawn/.test(e.message)) throw e; if (!err || (e.missBy ?? 1) < (err.missBy ?? 1) - 0.005) err = e; }
   }
   throw err;
 }
 /* A skill and its target ({ id, position: [x, y, z] centre, size: [sx, sy, sz], support?: z of the surface under it,
    measured by the 8x8 sensor }) as a list of steps
-   { label, pose, grip: 'open' | 'close' | 'keep', expect?: target top (the 8x8 stop expects it there) }. */
-export function planSkill(skill, target) {
+   { label, pose, grip: 'open' | 'close' | 'keep', expect?: target top (the 8x8 stop expects it there) }.
+   opt.preview: plan it even while the gripper is fixed, only to show the steps (the Ask row; never started). */
+export function planSkill(skill, target, opt) {
   const m = A.motion; if (!A.ready) throw new Error('the arm is not drawn yet');
   if (!SKILLS[skill]) throw new Error(`no skill "${skill}"`);
+  if (SKILL_MODES[skill]) return { skill, steps: [], mode: SKILL_MODES[skill] };   // no poses: the page starts the mode (startMode)
   const from = m.armed && m.cmd ? { ...m.cmd } : { ...A.rad }, [glo, ghi] = ikLimits('gripper'), open = glo + GRIP_OPEN * (ghi - glo);
   const needT = ['pick_up', 'look_at', 'follow'].includes(skill);
   if (needT && !(target && target.position)) throw new Error(`${skill} needs a target with a position`);
-  if (['pick_up', 'put_down', 'open_gripper'].includes(skill) && m.armed && !gripperFree()) throw new Error(`${skill} moves the gripper, which is fixed while the 8x8 stop is on until Learn gripper sweep has run: run the sweep first, or switch the 8x8 stop off`);
+  if (GRIP_SKILLS.includes(skill) && !(opt && opt.preview)) { const why = gripFixedWhy(skill); if (why) { const e = new Error(why); e.code = 'gripper-fixed'; throw e; } }
   const deskZ = baseNow().b[3] || 0, name = target ? target.id || 'the target' : 'the table';
   place(); A.root.updateMatrixWorld(true);
   const Minv = A.robot.matrixWorld.clone().invert(), local = p => { const v = A.host.W3(p).applyMatrix4(Minv); return [v.x, v.y, v.z]; };   // the 8x8 expectation, in the arm's own frame
@@ -742,11 +787,23 @@ export function planSkill(skill, target) {
   if (skill === 'pick_up') {
     if (A.holding && m.armed) throw new Error('the gripper already holds something: put it down (or open the gripper) first');
     const gz = Math.max(deskZ + 0.01, sup != null ? sup + 0.015 : -Infinity, top[2] - Math.min(0.035, h / 2));
-    const a = reachFirst([HOVER_M, 0.07, 0.05, 0.035].map(dz => above(dz, name)), from), hz = a.tool[2];   // the hover height reached
-    const g = reachPose([top[0], top[1], gz], a.pose, name);
+    // the hover: straight above it (10, 7, 5, 3.5 cm), else from a little further out from the base (near the base the
+    // elbow cannot fold enough to hold the jaws high over it, though it reaches the grasp itself: Joel's "10 cm above
+    // cat 618 is out of reach (3 cm)" of 6 Dec, a toy about 12 cm from the base)
+    const b0 = baseNow().b, rx = top[0] - b0[0], ry = top[1] - b0[1], rn = Math.hypot(rx, ry) || 1, ux = rx / rn, uy = ry / rn;
+    const side = [[0.07, 0.04], [0.05, 0.06], [0.035, 0.08]].map(([dz, r]) => [[top[0] + ux * r, top[1] + uy * r, top[2] + dz], `${(dz * 100).toFixed(0)} cm above ${name}, ${(r * 100).toFixed(0)} cm further out`]);
+    let a, g;
+    const where = `${name} is ${(rn * 100).toFixed(0)} cm from the arm's base, its top ${((top[2] - deskZ) * 100).toFixed(0)} cm above the desk`;
+    const hovers = [...[HOVER_M, 0.07, 0.05, 0.035].map(dz => above(dz, name)), ...side], hk = hovers.findIndex(c => c[1] === target.hoverFirst);
+    if (hk > 0) hovers.unshift(...hovers.splice(hk, 1));   // the page's hint: the hover that worked for it a moment ago (each refused one costs about 0.1 s)
+    try { a = reachFirst(hovers, from); }
+    catch (e) { if (/not drawn/.test(e.message)) throw e; throw new Error(`${e.message}: ${where} (pick_up needs the jaws within 2 cm of a hover point 3.5-10 cm above it)`); }
+    const hz = a.tool[2];                              // the hover height reached
+    try { g = reachPose([top[0], top[1], gz], a.pose, name); }
+    catch (e) { if (/not drawn/.test(e.message)) throw e; throw new Error(`${e.message}: ${where} (the jaws reach above it but not down to where they would close on it)`); }
     if (g.raised > Math.min(0.03, h / 2)) throw new Error(`${name} is too low to grasp: the jaws would stop ${(g.raised * 100).toFixed(0)} cm above where they should close (the desk margin)`);
-    const mid = reachPose([top[0], top[1], (gz + hz) / 2], a.pose, `half way down to ${name}`);
-    const l = reachFirst([LIFT_M, 0.07, 0.05].map(dz => [[top[0], top[1], gz + dz], `${(dz * 100).toFixed(0)} cm above where it grasps`]), g.pose);
+    const mid = midPose([(top[0] + a.p[0]) / 2, (top[1] + a.p[1]) / 2, (gz + hz) / 2], a, g, `half way down to ${name}`);
+    const l = reachFirst([...[LIFT_M, 0.07, 0.05].map(dz => [[top[0], top[1], gz + dz], `${(dz * 100).toFixed(0)} cm above where it grasps`]), [a.p, 'back up to where it came down from']], g.pose);   // near the base: back up the way it came
     const ex = local(top), atU = local(target.position);
     steps.push({ label: 'open', pose: { ...from, gripper: open }, grip: 'open' },
       { label: a.what, pose: { ...from, ...a.pose, gripper: open }, grip: 'open' },
@@ -773,6 +830,13 @@ export function planSkill(skill, target) {
 export function startSkill(plan, getTarget) {
   if (!plan || !plan.steps) throw new Error('no plan');
   if (plan.skill === 'stop') { hold('stop (asked)'); return; }
+  if (plan.mode) { startMode(plan.mode); return; }    // look_around, explore, find: the mode, with its own checks
+  const m0 = A.motion;
+  // the gripper fixed (8x8 stop on, no sweep): no step may open, close or move it, however long ago the plan was made
+  // (planSkill checks too, but the page starts a plan a tick or more later, and the 8x8 stop may be switched on meanwhile)
+  if (m0.armed && !gripperFree() && plan.steps.some(s => s.grip === 'open' || s.grip === 'close' || (s.pose && s.pose.gripper != null && m0.cmd && Math.abs(s.pose.gripper - m0.cmd.gripper) > GRIP_SAME_RAD))) {
+    const e = new Error(gripFixedWhy(plan.skill)); e.code = 'gripper-fixed'; throw e;
+  }
   let sf = checkStart('skill'); const m = A.motion;
   if (m.mode === 'sweep') { hold('gripper sweep cut short by a skill'); sf = checkStart('skill'); }
   m.need = { hands: !!sf.handLive, people: !!sf.peopleLive };
@@ -918,7 +982,9 @@ export function armMotion() {
     // the 8x8 learns the gripper now (only now); a mode starts only with this learning still in use
     const learned = A.host.tofBaseline ? A.host.tofBaseline() : -1, g0 = safetyNow();
     m.tofLearnId = (learned >= 0 || testSafety) && g0.tofLive && g0.tofLearnId && !g0.tofLearnAuto ? g0.tofLearnId : null;   // testSafety: simulated tests (it already overrides every stop)
-    mlog(`armed: holding the measured pose${m.tofLearnId ? `; the 8x8 stop watches ${g0.tofRegion === 'narrow' && g0.tofStopN != null ? `${g0.tofStopN} zones in the centre in front of the jaws (${g0.tofWatched} of the whole view clear for 3 s; not the gripper's ${learned} or the 2 zones round them)` : `${g0.tofWatched} zones (clear for 3 s; not the gripper's ${learned} or the ${g0.tofEdge || 0} at its edge)`}` : `; the 8x8 learned nothing (not reporting)${stopOn.tof ? ': arm again with it on to start a mode, or switch its stop off' : ''}`}`); return true;
+    mlog(`armed: holding the measured pose${m.tofLearnId ? `; the 8x8 stop watches ${g0.tofRegion === 'narrow' && g0.tofStopN != null ? `${g0.tofStopN} zones in the centre in front of the jaws (${g0.tofWatched} of the whole view clear for 3 s; not the gripper's ${learned} or the 2 zones round them)` : `${g0.tofWatched} zones (clear for 3 s; not the gripper's ${learned} or the ${g0.tofEdge || 0} at its edge)`}` : `; the 8x8 learned nothing (not reporting)${stopOn.tof ? ': arm again with it on to start a mode, or switch its stop off' : ''}`}`);
+    const reuse = reuseSweep(); if (reuse) mlog(reuse);
+    return true;
   } finally { m.pending = false; } }).finally(() => { m.pending = false; });   // also when the job never ran (disconnected)
 }
 // fault: the hold is a fault of the arm itself (a joint blocked or overloaded, a servo not answering), which backOff
@@ -926,10 +992,20 @@ export function armMotion() {
 // them makes the way back clear); only a motion that starts (a mode, a Move click, a skill) or arming again clears it.
 export function hold(reason = 'stop', fault = false) {   // the commanded pose stops where it is; torque stays on
   const m = A.motion; if (!m.armed) return;
+  const was = m.mode, t = now();
+  m.holds = (m.holds || 0) + 1;     // every hold counts, also one with the same reason as the last (the page's Ask row: a hold ends its plan)
   endSweep(); m.mode = null; m.script = null; m.need = null; m.reason = reason; if (fault) m.fault = reason;
   m.target = m.cmd ? { ...m.cmd } : { ...A.rad };
   mlog(`hold: ${reason}`);
+  holdSaid(reason, was, t);
 }
+/* The page's stop flash (index.html, round 14): fn(reason, { mode, t }) runs the moment a hold stops a motion (t:
+   performance.now() when the hold began), after the hold is in place; not when a mode ends by itself or is cut short
+   by the next start. Whatever fn does, the hold stands. */
+let onHoldFn = null;
+export function onHold(fn) { onHoldFn = typeof fn === 'function' ? fn : null; }
+const NOT_A_STOP = /^look around done$|^found | cut short (by|to back off)/;   // find ends its own Look around with hold('found <id>')
+function holdSaid(reason, mode, t) { if (onHoldFn && mode && !NOT_A_STOP.test(reason)) { try { onHoldFn(reason, { mode, t }); } catch (_) { /* the flash only */ } } }
 export function disarm(reason = 'disarmed') { const m = A.motion; if (!m.armed) return; hold(reason); m.armed = false; mlog(`${reason} (torque stays on, holding the last pose)`); }
 // Torque off on every servo. Goals stop first (a goal write would switch torque back on). Returns which servos confirmed.
 export async function releaseMotion() { const m = A.motion; endSweep(); m.armed = false; m.mode = null; m.script = null; m.need = null; const ok = await releaseTorque(); mlog(ok.every(Boolean) ? 'released: torque off' : `release NOT confirmed by servo(s) ${IDS.filter((_, k) => !ok[k]).join(', ')}`); return ok; }
@@ -944,6 +1020,7 @@ export function setStop(k, on) {
   if (!(k in stopOn) || stopOn[k] === !!on) return;
   stopOn[k] = !!on; mlog(`stop ${on ? 'on' : 'OFF'}: ${STOP_NAMES[k]}`);
   const m = A.motion, sf = eff(safetyNow());
+  if ((k === 'tof' || k === 'hand') && !on && m.mode === 'wristfollow') { hold(`the ${STOP_NAMES[k]} stop was switched off: Follow hand needs it on`); return; }
   if (k === 'tof' && !on && m.mode === 'sweep') { hold('the 8x8 stop was switched off mid-sweep: the gripper sweep needs it on, so it does not count'); return; }
   if (k === 'tof' && on && m.mode) { hold('the 8x8 stop was switched on mid-run: start again so its checks run'); return; }   // its start checks and the gripper lock apply from the next start
   if (m.need) { if (k === 'hand') m.need.hands = !!sf.handLive; if (k === 'people') m.need.people = !!sf.peopleLive; }   // switched on mid-run: kept to while it works
@@ -952,7 +1029,7 @@ export function stops() { return { ...stopOn }; }
 function eff(sf) {                                   // what the motion sees: the stops that are off report nothing
   const o = { ...sf };
   if (!stopOn.tof) { o.tofNear = null; o.tofNearZone = null; }
-  if (!stopOn.hand) { o.hand = null; o.handLive = false; }
+  if (!stopOn.hand) { o.hand = null; o.handLive = false; o.handDist = null; o.handBox = null; }
   if (!stopOn.people) { o.personInReach = null; o.peopleLive = false; }
   return o;
 }
@@ -985,9 +1062,16 @@ function checkStart(mode) {
   if (m.arming || m.pending) throw new Error('still arming');
   const sf = eff(safetyNow());
   if (sf.hidden || sf.focused === false) throw new Error('the page must be in front and focused (so Space and Esc reach it)');
-  if (mode === 'follow' && !sf.handTargetLive) throw new Error('Follow needs the webcam running with hands on');
+  if (mode === 'follow' && !sf.handTargetLive) throw new Error('Hand control needs the webcam running with hands on (World view card)');
+  if (mode === 'wristfollow') {   // it relies on both stops: the hand it follows is in view on purpose
+    if (!stopOn.tof) throw new Error('Follow hand needs the 8x8 stop on (it holds for anything within 20 cm of the 8x8 sensor, about 7 cm past the jaw tips): switch it on first');
+    if (!stopOn.hand) throw new Error('Follow hand needs the hand stop on (it holds when the hand comes within 20 cm of the wrist camera, about 7 cm past the jaw tips): switch it on first');
+    if (A.holding) throw new Error('Follow hand: put down what the jaws hold first (it holds for anything within 20 cm of the 8x8 sensor)');
+    if (!sf.handLive) throw new Error('Follow hand needs the wrist camera running with hands on');
+    if (!camJac(m.cmd)) throw new Error('Follow hand needs the arm model\'s wrist camera (to know which way to turn): turn the arm on in the 3D view');
+  }
   if (mode === 'sweep' && !stopOn.tof) throw new Error('the gripper sweep teaches the 8x8 stop where the jaws go: switch that stop on first');
-  if (mode === 'sweep' && m.sweptId && m.sweptId === m.tofLearnId) throw new Error("the jaws' path is already learned for this arming (one sweep per arming): Release and arm again to learn it afresh");
+  if (mode === 'sweep' && m.sweptId && m.sweptId === m.tofLearnId && m.sweptHow !== 'reused') throw new Error("the jaws' path is already learned for this arming (one sweep per arming): Release and arm again to learn it afresh");
   if (mode === 'sweep' && stopOn.hand && !sf.handLive) throw new Error("the gripper sweep needs the wrist camera's hand stop working (while the jaws move, the 8x8 stop counts a hand beside them late): start the wrist camera with hands on, or switch the hand stop off for this test");
   if (stopOn.tof) {
     if (!sf.tofLive) throw new Error(`the 8x8 sensor on the wrist must be reporting: it is the close-range stop${sf.tofWhy ? ` (${sf.tofWhy})` : ''}; or switch the 8x8 stop off for this test`);
@@ -1005,13 +1089,14 @@ function checkStart(mode) {
     const clear = holdingNow ? Math.min(START_CLEAR_M, A.heldNear - 0.02) : START_CLEAR_M;
     if (sf.tofNear != null && sf.tofNear < clear) throw new Error(`something is ${sf.tofNear.toFixed(2)} m from the 8x8 sensor${zoneSay(sf)} (it must be ${(clear * 100).toFixed(0)} cm or more to start${holdingNow ? ', nearer than what the jaws hold' : ''}): clear it, or Back off, then start`);
   }
-  const why = holdReason(sf); if (why) throw new Error(`not started: ${why}`);
+  const why = holdReason(sf, mode); if (why) throw new Error(`not started: ${why}`);
   return sf;
 }
 export function startMode(mode) {
   let sf = checkStart(mode); const m = A.motion;
   if (m.mode === 'sweep') { hold(`gripper sweep cut short by ${mode}`); sf = checkStart(mode); }   // undone: checked again against the floors that now apply
   if (mode === 'sweep' && A.host.tofSweep && A.host.tofSweep(true) < 0) throw new Error('the 8x8 sensor could not start the gripper sweep (one sweep per arming: Release and arm again to learn it afresh)');
+  if (mode === 'sweep') { m.sweptId = null; m.sweptHow = null; m.sweepRec = null; m.sweepWhy = ''; }   // a new sweep replaces the last one (and a reused one); cut short, the gripper stays fixed
   m.need = { hands: !!sf.handLive, people: !!sf.peopleLive };   // stops working now must keep working
   m.mode = mode; m.reason = ''; m.fault = ''; m.script = { i: 0, t0: now(), start: { ...m.cmd } }; markStart(mode);
   mlog(`start: ${mode} (${stopsSay(m.need)})`);
@@ -1021,7 +1106,7 @@ export function startMode(mode) {
 export function jog(joint, deg) {
   const m = A.motion; if (!JOINTS.includes(joint)) throw new Error(`no joint ${joint}`);
   let sf = checkStart('jog'), from = m.mode === 'jog' && m.target ? m.target : m.cmd; const [lo, hi] = softLimits(joint);
-  if (joint === 'gripper' && !gripperFree()) throw new Error('the gripper is fixed: the 8x8 stop is on and Learn gripper sweep has not run since arming (run it, or switch the 8x8 stop off)');
+  if (joint === 'gripper' && !gripperFree()) throw new Error(`the gripper is fixed: press Learn gripper sweep (once after arming), then try again${GRIP_WHY()}`);
   // inside the soft limits; a joint that starts outside them (arming accepts a little slack) may only move back in
   const to = f => Math.max(Math.min(lo, f), Math.min(Math.max(hi, f), f + deg * Math.PI / 180));
   if (Math.abs(to(from[joint]) - from[joint]) < 1e-4) throw new Error(`${joint.replace('_', ' ')} is at its soft limit that way`);
@@ -1123,16 +1208,156 @@ function endSweep() {                                 // a sweep that does not g
 /* For tests: override what the host reports to motion (null to restore). */
 let testSafety = null;
 export function testSetSafety(v) { testSafety = v; }
-export function testSwept() { A.motion.sweptId = A.motion.tofLearnId; }   // tests: as if the gripper sweep had run
+export function testSwept() { A.motion.sweptId = A.motion.tofLearnId; A.motion.sweptHow = 'learned'; }   // tests: as if the gripper sweep had run
+/* Whether a start would find the 8x8 sensor reporting (or its stop off). A page that has just planned for a while (the
+   IK, up to about a second; the 8x8's serial reader waits meanwhile, so its reading goes stale) starts the plan once
+   this is true again, not at once. */
+export function tofReady() { return !stopOn.tof || !!safetyNow().tofLive; }
 // canBackOff: backOff() would start now; backOffWhy: why not, or (when it can) where it would go.
 export function motionState() {
   const m = A.motion, bp = backOffPlan();
-  return { canBackOff: !bp.why, backOffWhy: bp.why || `back to where ${bp.label} started, ${bp.deg.toFixed(0)}° back`, allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, reason: m.reason, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
-    stops: { ...stopOn }, gripperFree: gripperFree(), pose: m.cmd ? { ...m.cmd } : null,
+  return { canBackOff: !bp.why, backOffWhy: bp.why || `back to where ${bp.label} started, ${bp.deg.toFixed(0)}° back`, allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, modeSay: m.mode ? modeSay() : '', reason: m.reason, holds: m.holds || 0, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
+    stops: { ...stopOn }, gripperFree: gripperFree(), gripper: gripperState(), pose: m.cmd ? { ...m.cmd } : null,
     skill: m.mode === 'skill' && m.script ? { name: m.script.name, step: m.script.i, of: m.script.steps.length, label: (m.script.steps[m.script.i] || {}).label || 'done', expect: m.script.expect } : null, skillId: m.skillId || 0, skillDone: m.skillDone || 0, holding: !!A.holding };
 }
-// the gripper may move in a mode when the 8x8 stop is off, or once a sweep has taught it the jaws' path (this arming)
+// the gripper may move in a mode when the 8x8 stop is off, or once a sweep has taught it the jaws' path (this arming,
+// or reused at this arming: reuseSweep)
 function gripperFree() { const m = A.motion; return !stopOn.tof || (!!m.sweptId && m.sweptId === m.tofLearnId); }
+/* Hand control's open hand / fist from how open the hand is (world.js handOpen: fingertips from the wrist over the palm's
+   length, about 1.8 open, under 1.1 as a fist), with hysteresis: open above GRIP_OPEN_AT, a fist below GRIP_FIST_AT, in
+   between it stays as it was; a change counts once GRIP_FRAMES sightings in a row agree. v null (no hand): forgotten.
+   Hand control forgets it only after GRIP_LOST_MS with no hand (the webcam's hands come every 3rd frame, with a person
+   in view, so a slow loop or a flickering person must not reset the count between sightings). */
+export const GRIP_OPEN_AT = 1.5, GRIP_FIST_AT = 1.15, GRIP_FRAMES = 3, GRIP_LOST_MS = 1000;
+export function gripVote(st, v, frames = GRIP_FRAMES) {
+  if (v == null || !isFinite(v)) return { state: null, cand: null, n: 0 };
+  const s = st || { state: null, cand: null, n: 0 }, want = v > GRIP_OPEN_AT ? 'open' : v < GRIP_FIST_AT ? 'fist' : null;
+  if (!want || want === s.state) return { state: s.state, cand: null, n: 0 };
+  const n = s.cand === want ? s.n + 1 : 1;
+  return n >= frames ? { state: want, cand: null, n: 0 } : { state: s.state, cand: want, n };
+}
+/* Follow hand (mode 'wristfollow'): keeps a hand in the middle of the wrist camera by turning only the base (pan) and
+   the wrist (wrist flex); shoulder, elbow, wrist roll and gripper stay as they were when it started, so it never
+   reaches towards the hand. On each new sighting (world.js wristHand: the biggest hand) it turns WF_GAIN of the angle
+   to the hand's middle, at most WF_STEP_DEG, from where the joints are, at most WF_DEG_S, and no further than
+   WF_RANGE_DEG from where it started; within WF_DEAD of the middle it stays. No hand: it stays where it is. The hand
+   it follows is in the picture on purpose, so here the hand stop holds for that hand only when it comes near (holdReason:
+   nearer than WF_NEAR_M, or its box over WF_BOX of the picture), and also for anything the 8x8 sensor sees nearer than
+   WF_NEAR_M (20 cm from the wrist camera and the sensor: the jaw tips sit 12.8 cm in front, so about 7 cm past them); it
+   starts only with the 8x8 and hand stops on and working, and switching either off holds it.
+   Which way it turns comes from the 3D model's wrist camera. If the camera were mounted otherwise, the hand would drift
+   further from the middle each time the arm turns towards it; so would a hand faster than the arm. To tell them apart:
+   after WF_GROW sightings in a row where the arm turned more than 1° towards the hand and the hand still got further off
+   by at least half that turn, the arm stands still (up to WF_PAUSE sightings, until it has settled) and watches. A hand
+   that moves on by itself (over WF_STILL) was only faster: the count starts again. One that stays put drifted because the
+   arm turned: it holds. A sighting with no turn (in the middle, at the range edge) counts nothing. */
+const WF_GAIN = 0.5, WF_STEP_DEG = 4, WF_DEG_S = 10, WF_RANGE_DEG = 40, WF_DEAD = 0.07, WF_NEAR_M = 0.20, WF_BOX = 0.40, WF_GROW = 4, WF_PAUSE = 4, WF_STILL = 0.025;
+let testJac = null;
+export function testCamJac(J) { testJac = J; }        // tests: how the camera axis turns per radian of pan and wrist flex (null: from the model)
+export function testHolding(on) { A.holding = !!on; A.heldNear = on ? 0.06 : null; A.heldGrip = null; }   // tests: as if a skill had left something in the jaws
+/* How the wrist camera's axis turns per radian of pan and of wrist flex at a pose, in the camera's own x (right) and y
+   (down): [[x per pan, x per flex], [y per pan, y per flex]], from forward kinematics on the private copy; null without
+   the arm model's wrist camera. */
+function camJac(pose) {
+  if (testJac) return typeof testJac === 'function' ? testJac(pose) : testJac;
+  const l = A.fk && A.fk.links && A.fk.links.wrist_camera_link; if (!l) return null;
+  const unitV = v => { const k = Math.hypot(...v) || 1; return v.map(x => x / k); }, dot3 = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const axes = q => { fkPose(q); const e = l.matrixWorld.elements; return { x: unitV([e[0], e[1], e[2]]), y: unitV([e[4], e[5], e[6]]), z: unitV([e[8], e[9], e[10]]) }; };
+  const a0 = axes(pose), h = 1e-3, col = j => { const z = axes({ ...pose, [j]: pose[j] + h }).z, dz = [z[0] - a0.z[0], z[1] - a0.z[1], z[2] - a0.z[2]]; return [dot3(dz, a0.x) / h, dot3(dz, a0.y) / h]; };
+  const cp = col('shoulder_pan'), cf = col('wrist_flex');
+  return [[cp[0], cf[0]], [cp[1], cf[1]]].every(r => r.every(isFinite)) ? [[cp[0], cf[0]], [cp[1], cf[1]]] : null;
+}
+function wristFollowStep(present) {
+  const m = A.motion, s = m.script, deg = Math.PI / 180, h = A.host.wristHand && A.host.wristHand();
+  if (!h || h.box <= 0) { m.target = { ...m.cmd }; s.last = null; s.grow = 0; s.pause = 0; return; }   // no hand: stop where it is
+  if (h.t === s.ht) return;                                          // the target set on the last sighting stands
+  s.ht = h.t;
+  const J = camJac(present); if (!J) { hold('follow hand: the arm model has no wrist camera, so it cannot tell which way to turn'); return; }
+  const e = [Math.atan(h.u), Math.atan(h.v)], q = [present.shoulder_pan, present.wrist_flex], L = s.last; s.last = { e, q };
+  let still = false;                                                 // this sighting: stand still and watch the hand
+  if (L) {
+    const dq = [q[0] - L.q[0], q[1] - L.q[1]], turned = Math.hypot(dq[0], dq[1]), turn = [J[0][0] * dq[0] + J[0][1] * dq[1], J[1][0] * dq[0] + J[1][1] * dq[1]];
+    const de = Math.hypot(e[0] - L.e[0], e[1] - L.e[1]), grew = Math.hypot(e[0], e[1]) - Math.hypot(L.e[0], L.e[1]);
+    if (s.pause) {
+      if (turned < 0.5 * deg) {                                      // the arm stood still since the last sighting: did the hand?
+        if (de < WF_STILL) { hold(`follow hand: the hand got further from the middle each time the arm turned towards it, and stayed put while the arm stood still: the wrist camera may be mounted other than the 3D model has it (or the hand moved faster than Follow hand turns, ${WF_DEG_S}°/s, and stopped just then)`); return; }
+        s.pause = 0; s.grow = 0;                                     // it moves by itself: it was only faster than the arm
+      } else if (s.pause >= WF_PAUSE) { s.pause = 0; s.grow = 0; }   // the arm did not settle: carry on
+      else { s.pause++; still = true; }
+    } else if (turned > deg && turn[0] * L.e[0] + turn[1] * L.e[1] > 0) {   // the arm turned towards the hand since the last sighting
+      s.grow = grew > 0.5 * Math.hypot(turn[0], turn[1]) ? (s.grow || 0) + 1 : 0;
+      if (s.grow >= WF_GROW) { s.pause = 1; still = true; }
+    } else if (de > WF_STILL) s.grow = 0;                            // no turn, and the hand moved by itself
+  }
+  if (still) { m.target = { ...m.cmd }; return; }
+  if (Math.abs(h.u) < WF_DEAD && Math.abs(h.v) < WF_DEAD) { m.target = { ...m.cmd }; return; }   // in the middle
+  // damped least squares: the pan and wrist flex that turn the camera's axis WF_GAIN of the way to the hand
+  const g = [WF_GAIN * e[0], WF_GAIN * e[1]], [[a, b], [c, d]] = J, lam = 0.01;
+  const p11 = a * a + c * c + lam, p12 = a * b + c * d, p22 = b * b + d * d + lam, q1 = a * g[0] + c * g[1], q2 = b * g[0] + d * g[1], det = p11 * p22 - p12 * p12;
+  const cap = WF_STEP_DEG * deg, R = WF_RANGE_DEG * deg, lim = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const dp = lim((p22 * q1 - p12 * q2) / det, -cap, cap), df = lim((p11 * q2 - p12 * q1) / det, -cap, cap);
+  m.target = { ...s.start, shoulder_pan: lim(present.shoulder_pan + dp, s.start.shoulder_pan - R, s.start.shoulder_pan + R), wrist_flex: lim(present.wrist_flex + df, s.start.wrist_flex - R, s.start.wrist_flex + R) };
+}
+// the hand stop as Follow hand applies it to the hand it follows: '' or why it holds
+function wfHandSay(sf) {
+  if (sf.handDist != null && sf.handDist < WF_NEAR_M) return `a hand ${sf.handDist.toFixed(2)} m from the wrist camera (Follow hand holds nearer than ${(WF_NEAR_M * 100).toFixed(0)} cm, about 7 cm past the jaw tips)`;
+  if (sf.handBox != null && sf.handBox > WF_BOX) return `a hand fills ${(sf.handBox * 100).toFixed(0)} % of the wrist camera's picture (Follow hand holds over ${(WF_BOX * 100).toFixed(0)} %)`;
+  return '';
+}
+// what the status lines call the running mode: Hand control says hand open or fist, Follow hand where the hand is
+function modeSay() {
+  const m = A.motion, s = m.script || {};
+  if (m.mode === 'follow') { const h = A.host.handTarget && A.host.handTarget(), g = s.grip && s.grip.state; return `hand control (${!h ? (now() - (s.gripT ?? -1e9) <= GRIP_LOST_MS ? 'hand lost' : 'no hand in the webcam') : g === 'open' ? 'hand open' : g === 'fist' ? 'fist' : 'hand seen'})`; }
+  if (m.mode === 'wristfollow') {
+    const h = A.host.wristHand && A.host.wristHand();
+    return `follow hand (${!h || h.box <= 0 ? 'no hand in the wrist camera' : `${h.d != null ? `hand ${h.d.toFixed(2)} m, ` : ''}${s.pause ? 'pausing to check its turn' : Math.abs(h.u) < WF_DEAD && Math.abs(h.v) < WF_DEAD ? 'in the middle' : 'turning to it'}`})`;
+  }
+  return m.mode;
+}
+/* Reusing the last gripper sweep (round 14; Joel, 6 Dec ~23:00 ET: "I already ran the gripper sweep"). Right after
+   an arming learns, the last sweep that got to its end counts again when the gripper was armed within GRIP_SAME_DEG of
+   the opening it was swept at and the 8x8 learned the same jaws (tof.js reuseSweep says what "the same" takes, and
+   puts the sweep's floors back); else the gripper stays fixed until Learn gripper sweep runs again, and the log and
+   the gripper state say why. Returns the log line ('' when there is no sweep on record). */
+const GRIP_SAME_DEG = 3;
+const clockET = t => new Date(t).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true }) + ' ET';   // "1:33 AM ET", as the log's own times
+function reuseSweep() {
+  const m = A.motion, r = m.sweepRec; m.sweptHow = null; m.sweepWhy = '';
+  if (!r) return '';
+  const at = clockET(r.at), dg = (m.armGrip - r.armGrip) * 180 / Math.PI;
+  let why = '';
+  if (!m.tofLearnId) why = 'the 8x8 sensor learned nothing at this arming';
+  else if (!(Math.abs(dg) <= GRIP_SAME_DEG)) why = `the gripper is ${Math.abs(dg).toFixed(0)}° ${dg > 0 ? 'more open' : 'more closed'} than when it was swept`;
+  else {
+    const t = A.host.tofSweepReuse ? A.host.tofSweepReuse(r.learnId, m.tofLearnId) : null;
+    if (t && t.ok) { m.sweptId = m.tofLearnId; m.sweptHow = 'reused'; return `gripper sweep from ${at} reused: the 8x8 learned the same jaws (${t.n} zone${t.n === 1 ? '' : 's'} of the jaws' path); the gripper may move`; }
+    why = t ? t.why : 'this page cannot reuse it';
+  }
+  m.sweepWhy = `the sweep from ${at} was not reused: ${why}`;
+  return `gripper sweep from ${at} not reused: ${why}. Press Learn gripper sweep before the gripper moves`;
+}
+// After "press Learn gripper sweep (once after arming), then ...": why the last sweep was not reused, if one was on record.
+const GRIP_WHY = () => (A.motion.sweepWhy ? ` (${A.motion.sweepWhy})` : '');
+// For the page: is the gripper free, and why. how: 'off' (the 8x8 stop is off), 'learned', 'reused', 'sweeping', 'fixed', 'idle' (not armed)
+// Not armed, with a sweep on record: usable says whether the next arming can reuse it as things are now (the 8x8 still
+// keeps it: same connection and settings; the gripper, read live while released, within GRIP_SAME_DEG of the opening it
+// was swept at; a pick or put down moves it), why says why not, dg how far the gripper is from that opening (°, + more open).
+function gripperState() {
+  const m = A.motion, rec = m.sweepRec ? clockET(m.sweepRec.at) : null;
+  if (!m.armed) {
+    if (!rec) return { free: false, how: 'idle', at: null, why: '', usable: false };
+    const kept = A.host && A.host.tofSweepKept ? A.host.tofSweepKept(m.sweepRec.learnId) : '';
+    const live = A.src === 'usb' && A.raw && A.raw[JOINTS.indexOf('gripper')] != null, dg = live ? (A.rad.gripper - m.sweepRec.armGrip) * 180 / Math.PI : null;
+    const moved = !kept && dg != null && !(Math.abs(dg) <= GRIP_SAME_DEG), why = kept || (moved ? `the gripper is ${Math.abs(dg).toFixed(0)}° ${dg > 0 ? 'more open' : 'more closed'} than then` : '');
+    return { free: false, how: 'idle', at: rec, why, usable: !why, dg, moved };
+  }
+  if (m.mode === 'sweep') return { free: false, how: 'sweeping', at: null, why: '' };
+  if (!stopOn.tof) return { free: true, how: 'off', at: rec, why: '' };
+  // armed with a sweep: away, how far the gripper is now from the opening the sweep was learned at (°, + more open;
+  // more than GRIP_SAME_DEG: Release there and the next arming will not reuse it)
+  if (gripperFree()) return { free: true, how: m.sweptHow || 'learned', at: rec, why: '', away: m.sweepRec && m.cmd ? (m.cmd.gripper - m.sweepRec.armGrip) * 180 / Math.PI : null };
+  return { free: false, how: 'fixed', at: rec, why: m.sweepWhy || '' };
+}
 // scripted targets: offsets in degrees from the pose when the mode started
 const LOOK = [{ shoulder_pan: -35, wrist_flex: 10 }, { shoulder_pan: -35, wrist_flex: -15 }, { shoulder_pan: 0, wrist_flex: -15 }, { shoulder_pan: 35, wrist_flex: -15 }, { shoulder_pan: 35, wrist_flex: 10 }, { shoulder_pan: 0, wrist_flex: 0 }];
 function scriptTarget(present, sf) {
@@ -1142,27 +1367,45 @@ function scriptTarget(present, sf) {
     const w = LOOK[s.i], tgt = { ...s.start }; for (const j in w) tgt[j] = s.start[j] + w[j] * deg;
     m.target = tgt; if (reached() || now() - s.t0 > 6000) { s.i++; s.t0 = now(); }
   } else if (m.mode === 'explore') {
-    // a new random target near the start pose when the last is reached; something within 15 cm sends it back to the
-    // start pose, and if it gets closer still while going back, it holds
+    // a sweep of the base, back and forth, about 90° each side of the middle of its range (inside its soft limits), the
+    // other joints as they were when it started, at the top speed, until a stop (round 14, Joel: a loop to test the
+    // stops on). It goes first to the nearer end. Each leg is a move of its own for Back off (to where the leg began).
+    // Something within 15 cm sends it back to the start pose, then on to the end on the far side of the start from
+    // where it was seen (not just the other way: met on a leg heading back, or just after a turn at an end, that would
+    // swing it straight back into it); if that comes 2 cm closer while going back, it holds.
     const near = sf.tofNear;
     if (near != null && near < 0.15) {
-      if (!s.back) { s.back = true; s.backNear = near; m.target = { ...s.start }; s.t0 = now(); mlog(`obstacle ${near.toFixed(2)} m ahead: back to the start pose`); return; }
+      if (!s.back) {
+        const off = (present.shoulder_pan ?? m.cmd.shoulder_pan) - s.start.shoulder_pan;   // seen this side of the start
+        s.back = true; s.backNear = near; s.dir = Math.abs(off) > 0.5 * deg ? (off > 0 ? -1 : 1) : -(s.dir || 1); s.leg = null; m.target = { ...s.start }; s.t0 = now();
+        mlog(`obstacle ${near.toFixed(2)} m ahead: back to the start pose, then the side away from it`); return;
+      }
       if (near < s.backNear - 0.02) { hold(`still closing in while backing off (${near.toFixed(2)} m, from ${s.backNear.toFixed(2)} m)`); return; }
       return;                                            // backNear stays where the back-off began: 2 cm closer than that holds
     }
-    if (reached() || now() - s.t0 > 7000) {
-      s.back = false; s.t0 = now(); const r = () => (Math.random() * 2 - 1);
-      m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + r() * 40 * deg, shoulder_lift: s.start.shoulder_lift + r() * 12 * deg, elbow_flex: s.start.elbow_flex + r() * 12 * deg, wrist_flex: s.start.wrist_flex + r() * 25 * deg };
+    if (s.back) { if (!reached() && now() - s.t0 < 7000) return; s.back = false; }
+    if (!s.ends) {
+      const [lo, hi] = softLimits('shoulder_pan'), mid = (lo + hi) / 2, half = 90 * deg;
+      s.ends = [Math.max(lo, mid - half), Math.min(hi, mid + half)]; s.dir = s.dir || (m.cmd.shoulder_pan >= mid ? 1 : -1); s.legs = 0;
     }
+    const end = s.ends[s.dir > 0 ? 1 : 0];
+    if (s.leg == null) { s.leg = end; s.legs++; s.at = now(); markStart('explore sweep'); }
+    m.target = { ...s.start, shoulder_pan: end };
+    if (Math.abs(m.cmd.shoulder_pan - end) > 1e-6) s.at = now();   // the clock starts once the command is there
+    else if (Math.abs(present.shoulder_pan - end) < 2.5 * deg || now() - s.at > 1500) { s.dir = -s.dir; s.leg = null; }
   } else if (m.mode === 'follow') {
-    // from the webcam: x -> pan, y -> lift, pinch -> gripper (0 closed .. 1 open, to 80 % of its range). The gripper
-    // moves only when the 8x8 stop is off or a sweep has taught it the jaws' path (else a moving jaw reads as an
-    // obstacle in the zones it watches): otherwise it stays as it was
+    // Hand control, from the webcam: x -> pan, y -> lift, an open hand opens the gripper (to 80 % of its range) and a
+    // fist closes it (gripVote: a few sightings in a row; never more than 12° past the jaws, so a held thing is
+    // squeezed, not a blocked-joint hold). The gripper moves only when the 8x8 stop is off or a sweep has taught it the
+    // jaws' path (else a moving jaw reads as an obstacle in the zones it watches): otherwise it stays as it was
     const h = A.host.handTarget && A.host.handTarget();
-    if (!h) { m.target = { ...m.cmd }; return; }         // no hand: stop where it is
-    const [glo, ghi] = A.limits.gripper;
+    if (!h) { m.target = { ...m.cmd }; if (!(now() - (s.gripT ?? -1e9) <= GRIP_LOST_MS)) s.grip = gripVote(null, null); return; }   // no hand: stop where it is; its open/fist is forgotten after GRIP_LOST_MS
+    if (h.t !== s.ht) { s.ht = h.t; s.gripT = now(); s.grip = gripVote(s.grip, h.open); }       // once per sighting
+    const [glo, ghi] = A.limits.gripper, g = s.grip && s.grip.state;
     m.target = { ...s.start, shoulder_pan: s.start.shoulder_pan + h.x * 45 * deg, shoulder_lift: s.start.shoulder_lift - h.y * 20 * deg, elbow_flex: s.start.elbow_flex + h.y * 20 * deg,
-      gripper: gripperFree() && h.pinch != null ? glo + h.pinch * (ghi - glo) * 0.8 : s.start.gripper };
+      gripper: !gripperFree() ? s.start.gripper : g === 'open' ? glo + (ghi - glo) * 0.8 : g === 'fist' ? Math.max(glo, present.gripper - 12 * deg) : m.cmd.gripper };
+  } else if (m.mode === 'wristfollow') {
+    wristFollowStep(present);
   } else if (m.mode === 'skill') {
     skillStep(present, sf);
   } else if (m.mode === 'jog') {
@@ -1192,7 +1435,8 @@ function scriptTarget(present, sf) {
       if (now() - s.t0 < 400) return;
       const n = A.host.tofSweep ? A.host.tofSweep(false, 'done') : -1; m.mode = null; m.script = null;
       if (n < 0) { hold(n === -2 ? 'the gripper sweep was undone: something besides the jaws changed the 8x8 view' : 'the gripper sweep could not be checked (8x8 not reporting)'); return; }
-      m.sweptId = m.tofLearnId; m.reason = ''; mlog(`gripper sweep done: ${n} more zones of the 8x8 stop now count only what is nearer than the jaws; the gripper may move`); return;
+      m.sweptId = m.tofLearnId; m.sweptHow = 'learned'; m.sweepWhy = ''; m.sweepRec = { learnId: m.tofLearnId, armGrip: m.armGrip, at: Date.now() };   // kept for the next arming (reuseSweep)
+      m.reason = ''; mlog(`gripper sweep done: ${n} more zones of the 8x8 stop now count only what is nearer than the jaws; the gripper may move (kept for the next arming while the 8x8 sees the same jaws and the gripper is armed as open as it was at this arming, within ${GRIP_SAME_DEG}°)`); return;
     }
     const tgt = s.i < N ? way[s.i] : home;
     m.target = { ...s.start, gripper: tgt };
@@ -1203,16 +1447,18 @@ function scriptTarget(present, sf) {
     else if (now() - s.t0 > 3000) hold(`the gripper did not follow its goal to ${s.i === N ? 'where it was' : tgt === ghi ? 'open' : 'closed'} within 3 s (${(off / deg).toFixed(0)}° short, top speed ${m.maxDegPerS}°/s): the sweep does not count, the gripper stays fixed`);
   }
 }
-function holdReason(sf) {                             // sf: as eff() gives it (the stops that are off report nothing)
-  const m = A.motion, bo = m.mode === 'backoff' && m.script ? m.script : null;
+function holdReason(sf, mode = A.motion.mode) {       // sf: as eff() gives it (the stops that are off report nothing); mode: the one running or starting
+  const m = A.motion, bo = m.mode === 'backoff' && m.script ? m.script : null, wf = mode === 'wristfollow';
   if (sf.hidden) return 'the tab is hidden';
   if (sf.focused === false) return 'the page lost focus (Space and Esc would not reach it)';
-  if (sf.hand != null) return `a hand ${sf.hand.toFixed(2)} m from the gripper`;
+  if (wf) { const w = wfHandSay(sf); if (w) return w; }               // Follow hand: the hand it follows holds it only when near
+  else if (sf.hand != null) return `a hand ${sf.hand.toFixed(2)} m from the gripper`;
   const ex = expectedNear(), nearLim = ex != null ? Math.min(0.10, ex - 0.04) : 0.10;   // a target reached for, or a held object: only what is nearer than it
   // backing off out of an 8x8 hold: what held it is still there at first, so only getting nearer than when the back-off
   // began (by BACK_NEARER_M) holds it, and the blind and gone checks count only if they were not on already
   if (bo && bo.near0 != null && sf.tofNear != null && sf.tofNear < Math.min(nearLim, bo.near0 - BACK_NEARER_M)) return `nearer while backing off: something ${sf.tofNear.toFixed(2)} m from the 8x8 sensor${zoneSay(sf)}, ${bo.near0.toFixed(2)} m when it began`;
   if (!(bo && bo.near0 != null) && sf.tofNear != null && sf.tofNear < nearLim) return sf.tofNear <= COVERED_M ? 'the 8x8 sensor is covered or touching something' : `something ${sf.tofNear.toFixed(2)} m in front of the gripper${zoneSay(sf)}`;
+  if (wf && sf.tofNear != null && sf.tofNear < WF_NEAR_M) return `something ${sf.tofNear.toFixed(2)} m from the 8x8 sensor${zoneSay(sf)} (Follow hand holds nearer than ${(WF_NEAR_M * 100).toFixed(0)} cm, about 7 cm past the jaw tips)`;
   if (sf.personInReach) return `a person inside the arm's keep-out (${sf.personInReach})`;
   if (m.mode && stopOn.tof && sf.tofBlind && expectedNear() == null && !(bo && bo.blind0)) return 'the 8x8 sensor no longer sees the gripper (covered?)';
   if (m.mode && m.mode !== 'sweep' && goneNow(sf) && !(bo && bo.gone0)) return GONE_SAY(sf);
@@ -1248,7 +1494,7 @@ async function motionTick(raw) {
   else if (m.mode) scriptTarget(present, sf);
   if (!m.armed) return;
   const dt = Math.min(0.05, Math.max(0.01, (now() - (m.lastT || now())) / 1000)); m.lastT = now();
-  const speed = m.mode === 'backoff' ? Math.min(m.maxDegPerS, BACK_DEG_S) : m.maxDegPerS;   // backing off: slowly
+  const speed = m.mode === 'backoff' ? Math.min(m.maxDegPerS, BACK_DEG_S) : m.mode === 'wristfollow' ? Math.min(m.maxDegPerS, WF_DEG_S) : m.maxDegPerS;   // backing off, following a hand: slowly
   const maxStep = speed * Math.PI / 180 * dt, next = {};
   let lag = null; const lagJ = [];
   const goal = j => goalOf(j, m.cmd[j], m.target[j]);

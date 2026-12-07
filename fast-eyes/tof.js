@@ -31,6 +31,7 @@ export async function connect(port) {
   if (!port && !('serial' in navigator)) throw new Error('this browser has no Web Serial (Chrome or Edge on a desktop has it)');
   const p = port || await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x2E8A }] });   // RP2040 boards (the SEN0628); cancelling keeps the sensor that is open
   await disconnect();
+  T.conn = (T.conn || 0) + 1; lastSweep = null;   // a new connection: no gripper sweep to reuse (see reuseSweep)
   baseline = null; T.rets = null; T.near = null; T.prev = null; T.prevRets = null; T.prevScore = null; T.frame = null; T.hist = [];   // a (re)connected sensor is learned afresh: arm again
   T.opening = true;
   try { await p.open({ baudRate: 115200 }); }         // USB CDC: the rate is ignored by the RP2040, but must not be 1200 (that reboots it into BOOTSEL)
@@ -291,7 +292,8 @@ const median = a => { if (!a.length) return 1; const s = a.slice().sort((x, y) =
      went, or stayed a while and left); a zone kept gets the floor of its second-nearest visit (never under the floor
      the sweep gave it, never over the arming floor), so one visit by something else does not set it.
      A sweep that does not get to the end (stopped, cut short, timed out) is undone too.
-   One sweep counts per arming (sweep(true) refuses another: the 3 cm limits hold from the arming floors).
+   One sweep counts per arming (sweep(true) refuses another: the 3 cm limits hold from the arming floors), unless the
+   arming reused the last one (reuseSweep, below): then sweep(true) first puts back this arming's own floors.
    What it cannot tell apart: something beside the jaws, in their range, that comes and goes twice (0.5 s apart), or
    stays through 3 passes (13 s at 15°/s), and is gone by the end: its zones keep floors (at most 3 cm under the arming
    floor in the gripper's own zones). And
@@ -302,7 +304,9 @@ const median = a => { if (!a.length) return 1; const s = a.slice().sort((x, y) =
 export function sweep(on, how = 'undo') {
   const B = baseline; if (!B) return -1;
   if (on) {
-    if (B.sweptDone) return -1;                                        // one sweep per arming
+    if (B.sweptDone && !B.reused) return -1;                           // one sweep per arming
+    if (B.reused) { B.floor = B.own.floor; B.watch = B.own.watch; B.edge = B.own.edge; B.own = null; B.reused = null; B.sweptDone = false; B.swept = 0; }   // a reused sweep: this arming's own floors first
+    lastSweep = null;                                                  // a new sweep replaces the last one, whether it gets to its end or not
     B.pre = { floor: Float32Array.from(B.floor), watch: Uint8Array.from(B.watch), edge: B.edge.slice() };
     B.swept = 0; B.sweepFail = ''; B.cand = new Float32Array(64); B.base = new Float32Array(64); B.chg = new Uint8Array(64);
     B.visits = new Uint8Array(64); B.steps = new Uint8Array(64); B.lastM = new Int32Array(64).fill(-99); B.fi = 0; B.leg = 0;
@@ -331,8 +335,94 @@ export function sweep(on, how = 'undo') {
     commitV(B, z);
     if (isFinite(B.v2[z]) && B.v2[z] > B.floor[z]) B.floor[z] = Math.min(B.v2[z], B.pre.watch[z] ? Infinity : B.pre.floor[z]);
   }
+  lastSweep = { fromId: B.id, conn: T.conn, port: T.port, set: stopSettings(), b: Float32Array.from(B.b), floor0: Float32Array.from(B.pre.floor),
+    chg: [...Array(64).keys()].filter(z => B.chg[z]).map(z => ({ z, floor: B.floor[z], was: B.pre.watch[z] ? 'watched' : B.b[z] > 0 ? 'gripper' : 'edge' })) };
   B.sweptDone = true; B.pre = null;
   return B.swept;
+}
+/* Reusing the last gripper sweep at the next arming (round 14; Joel, 6 Dec ~23:00 ET: "I already ran the gripper
+   sweep"). Each arming learns the gripper afresh (setBaseline), and the floors a sweep gave belonged to that learning,
+   so every Release and Arm meant another sweep. Now the last sweep that got to its end is kept (lastSweep: the
+   learning it was taught on, the zones it changed and the floors it gave them, the stop's settings), and arm.js asks,
+   right after an arming learns, whether it still applies (reuseSweep). It does only when this learning shows the same
+   jaws, so their path is where the sweep found it:
+   - the same sensor connection (a replug or a reload learns afresh), and the same settings that change the stop
+     (where it sits, orientation, mirror, region, frames running, sharpener, return order, reflectance);
+   - the same gripper zones, each band starting within 10 mm of where it started then (6 Dec night capture: within
+     4 mm from one 3 s to the next), but for at most one zone at the gripper's edge that is learned as gripper one time
+     and as edge the other, its floor within 10 mm (it flickers: zone 63 in the capture), never a zone the sweep changed;
+   - every zone the sweep changed learned as it was then (watched, edge or gripper; a floor within 10 mm), or clearer:
+     edge then (something within 20 cm at arming, often the jaw's edge flickering beside it: zone 20 in the capture) and
+     watched now, where the sweep's floor is what a new sweep would give at most (the floor it gave came from the jaws,
+     and was never more than 3 cm under that arming's floor); never watched then and edge now (something new near the
+     jaws' path). And none of them showing anything nearer than its floor now (within 15 cm where it is watched) in 2
+     or more frames of the 3 s, as at the sweep's own end.
+   arm.js also asks that the gripper be armed within 3° of the opening the sweep was learned at.
+   Then each zone the sweep changed gets the floor the sweep gave it, never over this arming's floor nor more than 3 cm
+   under it (as in a sweep); a zone the sweep took (watched at arming) gets the floor it had. The stop is then what it
+   was after that sweep: what comes nearer than the jaws in those zones still counts. Otherwise nothing changes and the
+   reason is returned. Every later arming is compared with the learning the sweep was taught on (no drift). A sweep
+   started afresh forgets the last one (and puts back this arming's own floors first); so does a new connection. */
+let lastSweep = null;
+const REUSE_MM = 10;
+function stopSettings() {
+  return { where: where(), orient: T.orient, mirror: !!T.mirror, region: wide() ? 'wide' : 'narrow', frames: steadyN(),
+    sharp: T.cfg && T.cfg.sharp != null ? +T.cfg.sharp : null, order: (T.cfg && T.cfg.order) || null, refl: !!T.hasRefl };
+}
+const SETTING_SAY = { where: 'where it sits', orient: 'its orientation', mirror: 'its mirror setting', region: 'where its stop looks', frames: 'frames running for its stop',
+  sharp: 'its sharpener', order: 'its return order', refl: 'its firmware (reflectance)' };
+const cmOf = mm => `${(mm / 10).toFixed(1)} cm`;
+// While the arm is released, for the gripper state beside Learn gripper sweep: '' while the sweep arm.js recorded (fromId)
+// is still kept here for the next arming, with the same connection and stop settings; else why it cannot be reused.
+export function sweepKept(fromId) {
+  const S = lastSweep;
+  if (!S) return 'the 8x8 sensor was reconnected since';             // connect() forgets it (arm.js forgets its own when a sweep starts)
+  if (fromId != null && S.fromId !== fromId) return 'the 8x8 sensor has another sweep on record';
+  if (!T.port) return 'the 8x8 sensor is not connected';
+  if (S.port !== T.port || S.conn !== T.conn) return 'the 8x8 sensor was reconnected since';
+  const set = stopSettings(); for (const k in set) if (set[k] !== S.set[k]) return `the 8x8 sensor's setting changed since (${SETTING_SAY[k] || k})`;
+  return '';
+}
+// { ok, why, n (zones the sweep changed), taken (of them, zones that were watched at arming) }; fromId: the learning the
+// sweep was taught on, as arm.js recorded it (the sweep this file kept must be that one); learnId: the learning arm.js
+// recorded at this arming (the floors changed must be that learning's, not an earlier one's)
+export function reuseSweep(fromId, learnId) {
+  const B = baseline, S = lastSweep, no = why => ({ ok: false, why });
+  if (!B || B.auto) return no('the 8x8 sensor did not learn the gripper at this arming');
+  if (learnId != null && B.id !== learnId) return no('the 8x8 sensor\'s learning is not the one made at this arming');
+  if (!S) return no('the 8x8 sensor was reconnected since');           // connect() forgets it (a sweep started afresh too, but then arm.js has none to ask for)
+  if (fromId != null && S.fromId !== fromId) return no('the 8x8 sensor has another sweep on record');
+  if (B.sweeping || B.sweptDone) return no('a sweep already ran at this arming');
+  if (S.port !== T.port || S.conn !== T.conn) return no('the 8x8 sensor was reconnected since');
+  const set = stopSettings(); for (const k in set) if (set[k] !== S.set[k]) return no(`the 8x8 sensor's setting changed since (${SETTING_SAY[k] || k})`);
+  const chg = new Set(S.chg.map(c => c.z)), odd = [];
+  for (let z = 0; z < 64; z++) {
+    const g0 = S.b[z] > 0, g1 = B.b[z] > 0;
+    if (g0 !== g1) odd.push(z);
+    else if (g0 && Math.abs(B.b[z] - S.b[z]) > REUSE_MM) return no(`the jaws read differently: zone ${z} starts at ${cmOf(B.b[z])} now, ${cmOf(S.b[z])} then`);
+  }
+  if (odd.length > 1) return no(`the jaws show in other zones (${odd.join(', ')})`);
+  for (const z of odd) if (chg.has(z) || !(Math.abs(B.floor[z] - S.floor0[z]) <= REUSE_MM)) return no(`the jaws show in other zones (zone ${z})`);   // gripper one time, edge the other, at the same distance
+  for (const c of S.chg) {
+    const z = c.z, now0 = B.watch[z] ? 'watched' : B.b[z] > 0 ? 'gripper' : 'edge';
+    if (now0 !== c.was && !(c.was === 'edge' && now0 === 'watched')) return no(`zone ${z}, on the jaws' path, was learned as ${c.was} then and as ${now0} now`);   // clearer now is fine
+    if (now0 !== 'watched' && !(Math.abs(B.floor[z] - S.floor0[z]) <= REUSE_MM)) return no(`zone ${z}, on the jaws' path, reads ${cmOf(B.floor[z] + FLOOR_MM)} now, ${cmOf(S.floor0[z] + FLOOR_MM)} then`);
+  }
+  const H = T.hist.filter(h => now() - h.t < 3500);
+  for (const c of S.chg) {
+    const fl = Math.min(B.floor[c.z], LOST_MM); let n = 0;
+    for (const h of H) if (nearestCounting(h.rets, h.score, c.z, fl)) n++;
+    if (n >= 2) return no(`something was within ${cmOf(fl)} in zone ${c.z}, on the jaws' path, while the arm was armed`);
+  }
+  B.own = { floor: Float32Array.from(B.floor), watch: Uint8Array.from(B.watch), edge: B.edge.slice() };
+  let taken = 0;
+  for (const c of S.chg) {
+    const z = c.z;
+    if (B.watch[z]) { B.watch[z] = 0; if (!B.edge.includes(z)) B.edge.push(z); B.floor[z] = c.floor; taken++; }   // watched now: the floor the sweep gave
+    else B.floor[z] = Math.max(Math.min(c.floor, B.floor[z]), B.floor[z] - SWEEP_DROP_MM);
+  }
+  B.swept = taken; B.sweptDone = true; B.sweepFail = ''; B.reused = { fromId: S.fromId };
+  return { ok: true, why: '', n: S.chg.length, taken };
 }
 // arm.js says which step the gripper is on, every tick: that is the sweep's heartbeat (no call for 3 s ends it)
 export function sweepLeg(i) { if (baseline && baseline.sweeping) { baseline.leg = Math.max(0, Math.min(7, i | 0)); baseline.until = now() + SWEEP_MS; } }
@@ -527,7 +617,7 @@ export function guard() {
   if (lost >= (wide() ? PALM_N : Math.min(PALM_N, Math.max(3, stopN)))) { near = 0; nz = -1; }   // a palm on the sensor: many zones, none in particular
   const gs = median(grip);
   return { live: true, near: isFinite(near) ? near / 1000 : null, nearZone: nz >= 0 ? zoneInfo(nz, near) : null, age, seen, ...learn, swept: L.swept || 0, sweeping: !!L.sweeping, sweepFail: L.sweepFail || '',
-    parts: L.parts || 0, gone: gripGone(), sweptDone: !!L.sweptDone, refl: !!T.hasRefl, gripSeen: gs, blind: !!(L.n0 && grip.length >= 3 && gs < BLIND_FRAC) };
+    parts: L.parts || 0, gone: gripGone(), sweptDone: !!L.sweptDone, sweepReused: !!L.reused, refl: !!T.hasRefl, gripSeen: gs, blind: !!(L.n0 && grip.length >= 3 && gs < BLIND_FRAC) };
 }
 /* Which zone set the stop's `near`, for the page: zone = row * 8 + col in the sensor's own order, ix/iy where it sits
    in the picture (zoneIndex: orientation applied), d in metres; kind: 'gripper' (nearer than the jaws' band there),
@@ -567,7 +657,7 @@ export function status() {
   if (!T.frame) return `connected, waiting for the first frame${T.note ? ` (${T.note})` : ''}`;
   const shown = Array.from(T.frame).filter(d => d > 30 && d < 4000).length, n = nearest(), g = guard(), when = baseline && baseline.auto ? 'learned when the sensor started (arming learns again)' : 'learned at arming';
   const sh = T.cfg && T.cfg.sharp != null ? `, sharpener ${T.cfg.sharp} %${T.cfg.order ? `, ${T.cfg.order} return first` : ''}${T.sharpAsked && +T.cfg.sharp === PAGE_SHARP ? ' (set by this page; a replug restores airqual\'s defaults)' : ''}` : '';
-  const swept = baseline && baseline.swept ? ` (${baseline.swept} of them from the gripper sweep)` : '', part = g.stopN - g.stopWhole;
+  const swept = baseline && baseline.swept ? ` (${baseline.swept} of them from the gripper sweep${baseline.reused ? ', reused at arming' : ''})` : '', part = g.stopN - g.stopWhole;
   const zones = !baseline ? '' : g.region === 'wide' ? `the stop watches ${watchedN()} zones whole (clear at arming) and the gripper's ${baseline.n0} and ${baseline.edge.length} at its edge only nearer than what they showed${swept}`
     : `the stop watches only the centre in front of the jaws: ${g.stopN} zones${part ? ` (${part} of them only nearer than what they showed)` : ''}, not the gripper's ${baseline.n0} or the 2 zones round them${g.stopN ? '' : ' (nothing left: arm again with the view clear, or watch the whole view)'}`;
   const learnt = baseline ? `; ${zones} (${when})${g.steadyFrames > 2 ? `, a reading needs ${g.steadyFrames} frames running` : ''}${g.blind ? '; it does NOT see the gripper now (covered?)' : ''}` : '';
@@ -586,7 +676,7 @@ export function zoneRays(maxAgeMs = 600) {
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
     const d = T.frame[r * 8 + c]; if (!(d > 30 && d < 3500)) continue;
     const [ix, iy] = zoneIndex(r, c), tx = Math.tan((ix - 3.5) * step), ty = Math.tan((iy - 3.5) * step), L = Math.hypot(tx, ty, 1);
-    const z = d / 1000; out.push({ p: [z * tx, z * ty, z], dir: [tx / L, ty / L, 1 / L], d: z * L, zone: r * 8 + c, ix, iy });
+    const z = d / 1000; out.push({ p: [z * tx, z * ty, z], dir: [tx / L, ty / L, 1 / L], d: z * L, zone: r * 8 + c, ix, iy, grip: !!baseline && !baseline.watch[r * 8 + c] });   // grip: a gripper or edge zone (the jaws within EDGE_MM)
   }
   return out;
 }

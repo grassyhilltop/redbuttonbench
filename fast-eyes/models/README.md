@@ -328,3 +328,29 @@ Prepared by `scripts/ocr_web/prepare_models.py` in tiny-cua; file list with sha2
   channel order (`(B/255 - 0.485) / 0.229`, then G with 0.456 / 0.224, R with 0.406 / 0.225). Output: a text
   probability map `[1, 1, H, W]`; boxes = components above 0.3 with mean score at least 0.6, grown by DB's unclip
   (ratio 1.5).
+
+
+## World view depth: Depth Pro 2 S (7 Dec 2026)
+
+The world view's default depth model is Apple's Depth Pro 2 S (24M parameters; Nov 2026, arXiv 2611.26603), in the browser
+on WebGPU. It gives **metric** inverse depth and keeps a 4-frame temporal window, so depth is steady from frame to frame.
+Depth Anything V2 Small stays selectable (Depth model menu) and is used automatically when WebGPU is missing.
+
+- `depthpro2-s_384x672_w4_fp16_mha.onnx` + `.onnx.data` (parts aa, ab): unmodified copy of
+  [obraia/depthpro2-s-onnx-webgpu](https://huggingface.co/obraia/depthpro2-s-onnx-webgpu) (revision 2dff1e2), the
+  ONNX conversion of Apple's streaming step with the window caches as explicit inputs and outputs (float16, fused attention).
+  The page joins the parts and passes them as external data named `depthpro2-s_384x672_w4_fp16_mha.onnx.data`.
+  The caches stay on the GPU between runs and start from zeros for each new video or camera.
+- `depthpro2-focal-384x672-fp16.onnx` (parts aa, ab, ac): unmodified copy of
+  [christianengel/DepthPro2-focal-ONNX](https://huggingface.co/christianengel/DepthPro2-focal-ONNX) (revision 813ad18),
+  `onnx/384x672/focal_fp16.onnx`. Depth in metres needs the focal length: `z = f_px / (672 * inverse_depth)` for the
+  672-wide frame. With no tag measurement, the page runs this network on 5 frames, takes the median and remembers it for the
+  camera.
+- Measured on an M5 Max (7 Dec): 28 ms per frame in Chrome on WebGPU with the window (20 ms without), against 12 ms for
+  Depth Anything V2 Small at 476x266. The same S model through Apple's Core ML package takes 9 ms at 640x360; B 16 ms,
+  L 42 ms, H+ 75 ms.
+
+**Licence.** Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License
+Agreement ([LICENSE-DepthPro2-apple-amlr.txt](LICENSE-DepthPro2-apple-amlr.txt)): research use only, no commercial use.
+Both files are Model Derivatives made by their uploaders (format conversion; see their repositories for the changes); we
+redistribute them unchanged. Not affiliated with or endorsed by Apple.

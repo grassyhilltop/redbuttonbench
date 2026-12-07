@@ -274,6 +274,10 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 .ctlbar button { padding: 3px 8px; font-size: 13px; }
 .ctlbar label { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; white-space: nowrap; }
 .ctlbar .jogs button { min-width: 30px; font-family: var(--f-mono); }
+/* the gripper's state beside Learn gripper sweep (bar and arm card): free, or fixed until the sweep */
+.gripst { font-size: 12px; color: var(--ink-2); white-space: nowrap; } .gripst.fixed { color: var(--warn); font-weight: 600; } .gripst.free { color: var(--ok); }
+.motion .gripst { white-space: normal; flex: 1 1 100%; min-width: 0; } .motion .gripst:empty { display: none; }   /* the arm card is narrow: its own line, wrapped */
+@media (max-width: 720px) { .ctlbar .gripst { white-space: normal; flex: 1 1 100%; min-width: 0; } }
 /* The bar's two message lines keep a fixed height (two lines, the rest cut; the whole text is in the tooltip and in the
    cards' status lines): the views below are sized to the bar, so a message that wraps must not move them. */
 .ctlbar .msg { flex-basis: 100%; font-size: 12.5px; line-height: 1.35; color: var(--ink-2); height: 2.7em; overflow: hidden;
@@ -290,6 +294,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 .stopsoff { flex-basis: 100%; background: #FEF3C7; color: #7C2D12; border: 1px solid #F59E0B; border-radius: 6px; padding: 4px 8px; font-size: 13px; font-weight: 600; }
 .stopsoff[hidden] { display: none; }
 #armedBar button { background: #fff; color: #7f1d1d; border-color: #fff; font-weight: 800; }
+#stopFlash { position: fixed; inset: 0; z-index: 2147483647; background: #fff; color: #000; pointer-events: none; display: flex; align-items: center; justify-content: center; font: 800 min(6vw, 64px)/1.2 system-ui, sans-serif; text-align: center; padding: 24px; }
 #worldCard a { color: var(--accent); }
 .world.alert::after { content: ''; position: absolute; inset: 0; border: 3px solid #ef4444; border-radius: 10px; pointer-events: none; }
 .main.world-on #textCard { display: none; }     /* OCR is off while the world view runs */
@@ -321,6 +326,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 </head>
 <body>
 <div id="armedBar" hidden role="alert"><span id="armedText">ARMED</span><button id="armedStop" type="button">STOP</button></div>
+<div id="stopFlash" hidden aria-hidden="true"></div>
 <div class="wrap">
   <header>
     <h1>Fast Eyes</h1>
@@ -331,9 +337,9 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
   </header>
 
   <p class="lede" id="worldLede"><b>New: the world view.</b> An ordinary webcam and this tab, nothing else: no install, no cloud,
-    no depth camera. Three small models run on the laptop's GPU inside the page (YOLO26n-pose 12 MB, Depth Anything V2 Small
-    50 MB, YOLOE-26n 11 MB) and turn the video into a live 3D model of the room at about 28 frames a second (measured on an
-    M5 Max): people as upright 3D skeletons, things as tracked boxes that are remembered once they stop moving, the room
+    no depth camera. Three small models run on the laptop's GPU inside the page (YOLO26n-pose 12 MB, Apple's Depth Pro 2 S
+    50 MB for depth in metres, YOLOE-26n 11 MB) and turn the video into a live 3D model of the room:
+    people as upright 3D skeletons, things as tracked boxes that are remembered once they stop moving, the room
     itself as points, a robot arm in the same frame, and a JSON scene graph (positions, speeds, who is near what) that a
     robot or a safety guard can read. Without a printed tag it says what it assumes; with a tag, an 8×8 depth sensor or
     the arm's own encoders the numbers become measured.</p>
@@ -457,6 +463,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <button id="cbConnect" type="button" title="Turns the 3D view and the arm on and connects the arm over USB">Connect arm…</button>
           <label><input id="cbTof" type="checkbox" autocomplete="off"> 8×8 sensor</label><button id="cbTofConn" type="button" hidden title="Choose the sensor's USB port">connect…</button>
           <label title="Depth model and scene points in the 3D view"><input id="cbDepth" type="checkbox" autocomplete="off"> depth points</label>
+          <label id="cbMirrorLbl" title="Show the webcam as a mirror (as laptops do). Only the picture flips: the models, the 3D view and Hand control get the camera's own frame. Not for a back camera, a screen, a video or the wrist camera. Remembered on this computer."><input id="cbMirror" type="checkbox" checked autocomplete="off"> mirror webcam</label>
           <span class="baseyaw" title="Which way the arm's base faces in the 3D view (no tag: assumed). Turn it until the drawn arm points where the real one does: seen from above, ⟲ turns it counter-clockwise. Remembered on this computer; the arm card's base box has the numbers."><button id="cbYawL" type="button" aria-label="Turn the arm's base 15 degrees counter-clockwise">⟲</button><span id="cbYaw" class="note">base</span><button id="cbYawR" type="button" aria-label="Turn the arm's base 15 degrees clockwise">⟳</button></span></div>
         <div class="grp"><span class="lbl">Motion</span>
           <label><input id="cbAllow" type="checkbox" autocomplete="off"> <b>Allow</b></label>
@@ -465,7 +472,8 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <label title="Anything within 10 cm in the zones the wrist's 8x8 sensor watches"><input id="stTof" type="checkbox" checked autocomplete="off"> 8×8 sensor</label>
           <label title="A hand within 35 cm of the gripper in the wrist camera"><input id="stHand" type="checkbox" checked autocomplete="off"> hands at the wrist</label>
           <label title="A person's joint inside the keep-out cylinder round the base (webcam)"><input id="stPeople" type="checkbox" checked autocomplete="off"> people</label>
-          <label title="Hold when this window loses focus (another window or app, or a click into a video player). Off by default. A hidden tab always holds: there the cameras' models stop, so the other stops would be blind."><input id="stBlur" type="checkbox" autocomplete="off"> page focus</label></div>
+          <label title="Hold when this window loses focus (another window or app, or a click into a video player). Off by default. A hidden tab always holds: there the cameras' models stop, so the other stops would be blind."><input id="stBlur" type="checkbox" autocomplete="off"> page focus</label>
+          <label title="When a stop holds the arm (any stop, STOP, Esc), the whole window flashes white for 0.15 s with the time to the millisecond, so a slow-motion video shows when the stop was decided. Off by default."><input id="stFlash" type="checkbox" autocomplete="off"> flash on stop</label></div>
         <div class="grp jogs" id="cbJogs"><span class="lbl">Move</span>
           <button type="button" data-j="shoulder_pan" data-s="-1" title="Base turn −">pan−</button><button type="button" data-j="shoulder_pan" data-s="1" title="Base turn +">pan+</button>
           <button type="button" data-j="shoulder_lift" data-s="-1" title="Shoulder −">lift−</button><button type="button" data-j="shoulder_lift" data-s="1" title="Shoulder +">lift+</button>
@@ -474,8 +482,8 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <button type="button" data-j="gripper" data-s="-1" title="Close the gripper">close</button><button type="button" data-j="gripper" data-s="1" title="Open the gripper">open</button>
           <label><input type="radio" name="cbStep" value="2" autocomplete="off">2°</label><label><input type="radio" name="cbStep" value="5" checked autocomplete="off">5°</label><label><input type="radio" name="cbStep" value="10" autocomplete="off">10°</label></div>
         <div class="grp"><span class="lbl">Modes</span>
-          <button id="cbLook" type="button" disabled>Look around</button><button id="cbExplore" type="button" disabled>Explore</button><button id="cbFollow" type="button" disabled>Follow hand</button>
-          <button id="cbSweep" type="button" disabled title="Opens and closes the gripper twice, then brings it back, so the 8x8 stop learns where the jaws go (once per arming; it needs the wrist camera's hand stop working, or that stop off); after it the gripper may move (Follow's pinch, the open/close buttons)">Learn gripper sweep</button></div>
+          <button id="cbLook" type="button" disabled>Look around</button><button id="cbExplore" type="button" disabled title="Turns the base back and forth, about 90° each side of the middle, the other joints where they are, at the top speed, until a stop, STOP or Esc. Clear the space round the arm first: the base turns about 180°. Something within 15 cm sends it back to where it started, then on to the side away from it.">Explore</button><button id="cbFollow" type="button" disabled title="Steer the arm with your hand in the webcam: move it left or right to turn the base, up or down to raise or lower the arm. An open hand opens the gripper, a fist closes it (the gripper moves only after Learn gripper sweep, or with the 8x8 stop off).">Hand control</button><button id="cbWFollow" type="button" disabled title="Keeps your hand in the middle of the wrist camera by turning only the base and the wrist: it never reaches towards the hand. Here the hand stop holds when the hand comes within 20 cm of the wrist camera (about 7 cm past the jaw tips) or fills 40 % of the wrist picture, and the 8x8 stop stays fully on and also holds for anything within 20 cm of the sensor. Needs the wrist camera with hands on, and the 8x8 and hand stops on.">Follow hand</button>
+          <button id="cbSweep" type="button" disabled title="Opens and closes the gripper twice, then brings it back, so the 8x8 stop learns where the jaws go (once after arming; it needs the wrist camera's hand stop working, or that stop off); after it the gripper may move (pick up, Hand control's fist, the open/close buttons). The next arming reuses it when the 8x8 sees the same jaws and the gripper is as open as it was.">Learn gripper sweep</button><span class="gripst" id="cbGrip"></span></div>
         <div class="stopsoff" id="stopsOff" hidden role="alert"></div>
         <div class="msg" id="cbMsg" aria-live="polite"></div>
       </div>
@@ -545,8 +553,9 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         <p class="note" style="margin:0">Type what the arm should do in the <b>Ask</b> box (Enter or Ask the model): a local language model picks a skill and a target from the 3D scene; this page plans the motion (inverse kinematics) and runs it with every stop on, as for any mode. The model never gives angles. Or choose them here:</p>
         <div class="row"><select id="skSkill" aria-label="Skill" style="flex:1 1 120px;width:auto"></select><select id="skTarget" aria-label="Target" style="flex:1 1 140px;width:auto"><option value="">(no target)</option></select><button id="skPick" type="button">Plan this</button></div>
         <div class="row"><label class="note" for="skUrl">Model server</label><input id="skUrl" type="text" value="http://127.0.0.1:8090/v1/chat/completions" style="flex:1 1 220px;width:auto;min-width:0"></div>
-        <div class="check"><input id="skImg" type="checkbox"><label for="skImg">send the camera image too</label></div>
-        <p class="note" style="margin:0">Skills: pick up, look at, follow, put down, open the gripper, go home, stop. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini and Gemma 4 26B-A4B); Chrome asks once to let this page reach it (local network access). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
+        <div class="check"><input id="skImg" type="checkbox" autocomplete="off"><label for="skImg" title="Off by default: the scene list already has what the model needs, and with Inkling 2 Mini the picture makes it think longer (about 1-3 s more)">send the camera image too</label></div>
+        <p class="note" style="margin:0">Skills: pick up, look at, follow, put down, find, look around, explore, open the gripper, go home, stop. Pick up first aims the wrist camera at the thing and measures it (wrist camera and 8x8 sensor); if neither confirms it there, it holds and says so instead of grasping. Find looks around until it sees the kind of thing asked for; "pick up what you found" then uses it. Explore turns the base about 90° each side of the middle (about 180°) at the top speed until you press Stop: clear the space round the arm first. To have the arm follow your hand, press <b>Follow hand</b> (wrist camera) or <b>Hand control</b> (webcam): Ask cannot start them, and its follow skill keeps the wrist camera on a thing, not a hand. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini and Gemma 4 26B-A4B); Chrome asks once to let this page reach it (local network access). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
+        <p class="note" style="margin:0">Learn gripper sweep is needed once after arming. After Release and Arm it is reused when the 8×8 sees the same jaws and the gripper is as open as it was (a pick or put down moves it); the state beside the button says which.</p>
       </div>
 
       <div class="card" id="worldCard">
@@ -558,13 +567,15 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="row" style="justify-content:space-between"><label for="wCamH" class="note">No tag: camera height above the floor or table, m (assumed)</label><input id="wCamH" type="number" min="0.1" max="5" step="0.05" value="1.2"></div>
           <div class="row" style="justify-content:space-between"><label for="wEvery" class="note">Depth runs</label>
             <select id="wEvery" style="width:auto"><option value="1">every frame</option><option value="2" selected>every 2nd frame</option><option value="3">every 3rd frame</option></select></div>
-          <div class="row" style="justify-content:space-between"><label for="wSize" class="note">Depth input</label>
+          <div class="row" style="justify-content:space-between"><label for="wDepthModel" class="note">Depth model</label>
+            <select id="wDepthModel" style="width:auto" autocomplete="off" title="Depth Pro 2 S (Apple, Nov 2026): depth in metres without a tag, steady from frame to frame (it remembers the last 3 depth frames); needs WebGPU; 50 MB, plus 53 MB once for its focal-length network when no tag has measured the camera. Research-only licence. Depth Anything V2 Small: relative depth, scaled by the tag, the 8x8 sensor, people's size or the floor; Apache-2.0."><option value="dp2" selected>Depth Pro 2 S (metric, 672×384)</option><option value="dav2">Depth Anything V2 S (relative)</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wSize" class="note">Depth input (Depth Anything only)</label>
             <select id="wSize" style="width:auto"><option value="s">364×210</option><option value="m" selected>476×266</option><option value="l">644×364</option></select></div>
           <div class="row"><button id="wRecal" type="button">Recalibrate</button><button id="wView" type="button">Reset 3D view</button><a href="world-tag.html" target="_blank" rel="noopener">Print a tag</a></div>
           <div class="status" id="worldCalib" aria-live="polite"></div>
           <div class="row" style="justify-content:space-between"><label for="wStatic" class="note">A thing still for this long is static (frozen into the map), s</label><input id="wStatic" type="number" min="0.5" max="120" step="0.5" value="1.5"></div>
           <div class="check"><input id="wHands" type="checkbox" checked><label for="wHands">Hands with fingers (MediaPipe, 22 MB, loaded with the world view)</label></div>
-          <div class="check"><input id="wDepth" type="checkbox"><label for="wDepth">Depth model (Depth Anything V2, 50 MB, loaded when ticked): things at their depth, the room as points</label></div>
+          <div class="check"><input id="wDepth" type="checkbox"><label for="wDepth">Depth model (50 MB, loaded when ticked): things at their depth, the room as points</label></div>
           <div class="check"><input id="wCloud" type="checkbox" checked><label for="wCloud">Scene points (needs the depth model): the room in the video's colours</label></div>
           <div class="row" style="justify-content:space-between"><label for="wPtSize" class="note">Point size (× the patch each stands for)</label><input id="wPtSize" autocomplete="off" type="range" min="0.3" max="2" step="0.05" value="1" style="flex:1;max-width:160px"><span class="mono" id="wPtSizeV">1.00</span></div>
           <div class="row" style="justify-content:space-between"><label for="wPtAlpha" class="note">Point opacity</label><input id="wPtAlpha" autocomplete="off" type="range" min="0.2" max="1" step="0.05" value="0.9" style="flex:1;max-width:160px"><span class="mono" id="wPtAlphaV">0.90</span></div>
@@ -628,11 +639,13 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
               <div class="motion" id="motionBox">
                 <div class="check"><input id="mAllow" type="checkbox"><label for="mAllow"><b>Allow motion</b>: live tests only, the arm will move</label></div>
                 <div class="row"><button id="mArm" type="button" disabled>Arm…</button><button id="mStop" type="button" class="danger" disabled>STOP (hold)</button></div>
-                <div class="row"><button id="mLook" type="button" disabled>Look around</button><button id="mExplore" type="button" disabled>Explore</button><button id="mFollow" type="button" disabled>Follow my hand</button><button id="mSweep" type="button" disabled>Learn gripper sweep</button></div>
+                <div class="row"><button id="mLook" type="button" disabled>Look around</button><button id="mExplore" type="button" disabled title="Turns the base back and forth, about 90° each side of the middle, the other joints where they are, at the top speed, until a stop, STOP or Esc. Clear the space round the arm first: the base turns about 180°. Something within 15 cm sends it back to where it started, then on to the side away from it.">Explore</button><button id="mFollow" type="button" disabled title="Steer the arm with your hand in the webcam: move it left or right to turn the base, up or down to raise or lower the arm. An open hand opens the gripper, a fist closes it (the gripper moves only after Learn gripper sweep, or with the 8x8 stop off).">Hand control</button><button id="mWFollow" type="button" disabled title="Keeps your hand in the middle of the wrist camera by turning only the base and the wrist: it never reaches towards the hand. Here the hand stop holds when the hand comes within 20 cm of the wrist camera (about 7 cm past the jaw tips) or fills 40 % of the wrist picture, and the 8x8 stop stays fully on and also holds for anything within 20 cm of the sensor. Needs the wrist camera with hands on, and the 8x8 and hand stops on.">Follow hand</button><button id="mSweep" type="button" disabled>Learn gripper sweep</button><span class="gripst" id="mGrip"></span></div>
+                <p class="note" style="margin:0"><b>Hand control</b> steers the arm from the webcam: your hand left or right turns the base, up or down raises or lowers the arm; an open hand opens the gripper, a fist closes it. <b>Follow hand</b> keeps a hand in the middle of the wrist camera by turning only the base and the wrist, never reaching towards it; there the hand stop holds when the hand comes within 20 cm of the wrist camera (about 7 cm past the jaw tips) or fills 40 % of the wrist picture, and the 8×8 stop also holds for anything within 20 cm of the sensor. If the hand gets further off each time the arm turns towards it, the arm stops a moment to look: a hand that stayed put means the wrist camera is mounted other than the 3D model has it, and it holds.</p>
                 <div class="row" style="justify-content:space-between"><label for="mSpeed" class="note">Top speed, °/s</label><input id="mSpeed" type="range" min="5" max="45" step="1" value="15" style="flex:1"><span class="mono" id="mSpeedV">15</span></div>
                 <div class="status" id="mStatus"></div>
                 <div class="row" style="justify-content:flex-end"><button id="mRelease" type="button" disabled>Release (torque off)…</button></div>
-                <p class="note" style="margin:0">The control bar above the views has the same controls, plus Move (one joint by 2, 5 or 10° per click, at the top speed), the stop switches and <b>Back off</b> (next to STOP, and in the Ask row): after the 8×8 stop holds for something in front of the gripper, it takes the arm back the way it came, to where its last move started, with the stops on (not after a hand, a person or a fault, nor with the 8×8 covered; its tooltip says why not). Esc stops (hold) anywhere; Space stops too, except while typing in a text box (the Ask box takes spaces); so does the red bar at the bottom while armed. It always holds when the page loses focus or is hidden, a joint falls more than 12° behind its goal (blocked), a step would take the gripper towards the desk, or a servo does not answer; it disarms after 10 minutes. Three sensor stops can each be switched off for a test (all on when the page loads; a yellow banner shows while any is off): the <b>8×8 sensor</b> (anything within 10 cm in the zones it watches, or the sensor covered), <b>hands at the wrist</b> (a hand within 35 cm of the gripper in the wrist camera) and <b>people</b> (a person's joint inside the keep-out cylinder round the base, 20 cm by default). With the 8×8 stop on, a move needs the sensor on the wrist and reporting: when you press Arm it learns from the last 3 s what each zone sees within 20 cm (the gripper, its edge), and from then on counts in each zone only what comes nearer than that, and everything in the zones that saw nothing (like a camera's focus points), so keep hands away from the gripper for 3 s before the second click; a move starts only with that learning in use, the gripper still seen, at least 12 zones with a clear view and nothing within 15 cm. The gripper moves (Follow's pinch, open/close) only with the 8×8 stop off or after Learn gripper sweep, which opens and closes it twice, then brings it back, so the jaws' path is learned too (at most 16 more zones, next to the gripper; more undoes it, as does anything still there at the end; once per arming, with the wrist camera's hand stop working or switched off). Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. Explore backs off when it sees something within 15 cm, and holds if that comes 2 cm closer while backing off.</p>
+                <p class="note" style="margin:0">The control bar above the views has the same controls, plus Move (one joint by 2, 5 or 10° per click, at the top speed), the stop switches and <b>Back off</b> (next to STOP, and in the Ask row): after the 8×8 stop holds for something in front of the gripper, it takes the arm back the way it came, to where its last move started, with the stops on (not after a hand, a person or a fault, nor with the 8×8 covered; its tooltip says why not). Esc stops (hold) anywhere; Space stops too, except while typing in a text box (the Ask box takes spaces); so does the red bar at the bottom while armed. It always holds when the page is hidden, a joint falls more than 12° behind its goal (blocked), a step would take the gripper towards the desk, or a servo does not answer, and when the page loses focus if <b>page focus</b> is ticked under Stops (off by default); it disarms after 10 minutes. Three sensor stops can each be switched off for a test (all on when the page loads; a yellow banner shows while any is off): the <b>8×8 sensor</b> (anything within 10 cm in the zones it watches, or the sensor covered), <b>hands at the wrist</b> (a hand within 35 cm of the gripper in the wrist camera) and <b>people</b> (a person's joint inside the keep-out cylinder round the base, 20 cm by default). With the 8×8 stop on, a move needs the sensor on the wrist and reporting: when you press Arm it learns from the last 3 s what each zone sees within 20 cm (the gripper, its edge), and from then on counts in each zone only what comes nearer than that, and everything in the zones that saw nothing (like a camera's focus points), so keep hands away from the gripper for 3 s before the second click; a move starts only with that learning in use, the gripper still seen, at least 12 zones with a clear view and nothing within 15 cm. The gripper moves (Hand control's fist, open/close) only with the 8×8 stop off or after Learn gripper sweep, which opens and closes it twice, then brings it back, so the jaws' path is learned too (at most 16 more zones, next to the gripper; more undoes it, as does anything still there at the end; once per arming, with the wrist camera's hand stop working or switched off). Torque capped at 30 %, goals move at the top speed at most, soft limits 5 % inside the calibrated range. Release turns the torque off and the arm drops: hold it. Explore backs off when it sees something within 15 cm, and holds if that comes 2 cm closer while backing off.</p>
+                <p class="note" style="margin:0"><b>Gripper sweep after Release and Arm:</b> the last sweep is reused when the 8×8 learns the same jaws (same zones and distances, same sensor connection and settings) and the gripper is as open as it was (within 3°; a pick or put down moves it); otherwise the log says why: press Learn gripper sweep again. A page reload always needs a new sweep. The state shows beside the button: <b>Gripper: free</b> or <b>Gripper: fixed until Learn gripper sweep</b>.</p>
               </div>
               <div class="row"><label class="note" for="armCal">Or load a LeRobot calibration (.json)</label><input id="armCal" type="file" accept=".json,application/json" style="max-width:220px"><span class="note" id="armCalUse"></span></div>
               <p class="note" style="margin:0"><b>Calibrate a fresh arm here:</b> connect, Check servos (finds ids 1–6, model, voltage, torque); if the torque is on, hold the arm and Release torque (it goes limp); move every joint to the middle of its travel (upright, gripper half open) and press 1 · Set middle; press 2 · Record range and move each joint slowly to both ends, then press it again to stop. If a joint turns the wrong way in 3D, tick it. The calibration stays in this browser; Download gives it in LeRobot's format (not yet checked with LeRobot). Calibrating never turns torque on and never writes the servos' memory. Moving the arm is separate (Motion, below): off until you tick Allow and press Arm twice, and the servos' memory is never written.</p>
@@ -644,7 +657,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           </div>
           </div>
         </div>
-        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Depth Anything V2 Small. It works with no setup: without a tag the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads 62 MB once (licences: pose AGPL-3.0, depth Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
+        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Apple's Depth Pro 2 S (or Depth Anything V2 Small, see Depth model). It works with no setup: Depth Pro 2 gives depth in metres once its focal-length network has looked at a few frames (remembered for the camera); with Depth Anything the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads about 62 MB once, plus 53 MB for the focal-length network (licences: pose AGPL-3.0, Depth Pro 2 research only, Depth Anything Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
 
       <div class="card">
@@ -833,7 +846,11 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
     <div class="card note"><b>Models.</b> The UI fine-tune was trained in 10 minutes on a laptop on 250 HealthAdminBench
       screens labelled by SAM 3.1; on 21 held-out RedButtonBench pages it found all 38 buttons and all 16 dangerous
       controls. Detector weights: AGPL-3.0 (Ultralytics YOLOE-26 and a derivative); training code, licence and file
-      hashes in <a href="src/">src/</a>. Typed prompts use Apple's MobileCLIP2-B text encoder (research-only licence).</div>
+      hashes in <a href="src/">src/</a>. Typed prompts use Apple's MobileCLIP2-B text encoder (research-only licence).
+      The world view's depth is Apple's Depth Pro 2 S by default (Apple Machine Learning Research Model is licensed under the
+      Apple Machine Learning Research Model License Agreement; research use only): obraia's ONNX of Apple's streaming step and
+      christianengel's ONNX of its focal-length network, both unmodified Model Derivatives; licence and notices in
+      <a href="models/">models/</a>. Depth Anything V2 Small (Apache-2.0) remains selectable.</div>
   </div>
   </section>
 
@@ -866,7 +883,7 @@ const STAGES = [
   ['bgTextDet', 'Text detection, page (background, not in total)', '--s6', true], ['bgRec', 'Recognition, page lines (background, not in total)', '--s5', true],
   // world view only (rows shown while it is on)
   ['wTag', 'World: tag search (until calibrated)', '--s7', false, true], ['wPose', 'World: pose (YOLO26n-pose, incl. preprocess)', '--s3', false, true],
-  ['wDepth', 'World: depth (Depth Anything V2 S, every Nth frame)', '--s6', false, true], ['wLift', 'World: depth fit + lift + filter', '--s4', false, true],
+  ['wDepth', 'World: depth (Depth Pro 2 S or Depth Anything V2 S, every Nth frame)', '--s6', false, true], ['wLift', 'World: depth fit + lift + filter', '--s4', false, true],
   ['wObj', 'World: things, stop zone, scene graph', '--s5', false, true],
 ];
 const isBg = k => !!(STAGES.find(s => s[0] === k) || [])[3];
@@ -1297,12 +1314,36 @@ function tag(text, x, y, fs, bg, fg, k, H) {     // a filled label with its top-
   return h;
 }
 
+/* The laptop webcam is shown as a mirror ("mirror webcam" in the bar's Robot row: on by default, remembered). Only the
+   picture and what is drawn on it flip, and their text is turned back so it reads (readableText); the models get the
+   frame as the camera gives it, so every coordinate (Hand control, the 3D view, the people stop, hover and taps: canvasPt
+   turns the pointer back) stays the camera's own. §2's webcam (Fig. 4a) and §1's webcam (2) only: not a back camera,
+   a screen, a video or the wrist camera. */
+let mirrorCam = lsGet('fasteyes.mirror') !== '0';
+function mirrored(c) {
+  const st = !mirrorCam ? null : c === mainView ? (mainSrc.kind === 'cam' ? stream : null) : c === ytView ? (yt.mode === 'cam' ? yt.stream : null) : null;
+  const tr = st && st.getVideoTracks()[0], set = tr && tr.getSettings ? tr.getSettings() : {};
+  return !!tr && set.facingMode !== 'environment';
+}
+function mirrorCtx(ctx, c) { const m = mirrored(c); ctx.setTransform(m ? -1 : 1, 0, 0, 1, m ? c.width : 0, 0); return m; }
+function readableText(ctx) {                      // text drawn mirrored is drawn the right way round, where the mirrored text would be
+  const fill = ctx.fillText;
+  ctx.fillText = function (t, x, y, maxW) {
+    if (!(this.getTransform().a < 0)) return fill.call(this, t, x, y, maxW);
+    let w = this.measureText(t).width; if (maxW != null && w > maxW) w = maxW;
+    const al = this.textAlign, x0 = al === 'center' ? x - w / 2 : al === 'right' || al === 'end' ? x - w : x;
+    this.save(); this.translate(x0 + w, y); this.scale(-1, 1); this.textAlign = 'left'; fill.call(this, t, 0, 0, maxW); this.restore();
+  };
+}
+readableText(mainView.getContext('2d')); readableText(ytCtx);
+
 /* One paint: frame, masks, page-text lines, then boxes with class, confidence and the read text ("unread" until it
    lands). Sizes are in CSS pixels times k, so labels read the same on a phone as on a laptop. */
 function paint(vis, lb) {
   lastPaint = { vis, lb };
   const W = snap.width, H = snap.height;
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
+  mirrorCtx(vctx, view);                                          // the webcam as a mirror; anything else as it comes
   if (active === 'yt' && ytPlayerMode()) vctx.clearRect(0, 0, view.width, view.height); else vctx.drawImage(snap, 0, 0);   // over the player: only the drawing
   if (maskGeom && disp.masks) { vctx.save(); vctx.globalAlpha = +disp.maskA; vctx.imageSmoothingEnabled = true; vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r), (-lb.dy / lb.r), (IW / lb.r), (IH / lb.r)); vctx.restore(); }
   // k = canvas pixels per CSS pixel. Webcam labels are 11 CSS px (one at a time, on tap); screen labels keep their size
@@ -1390,7 +1431,7 @@ function repaintSoon() {                                          // stills: rep
   if (running || repaintQ || !lastPaint || active !== 'main' || mainSrc.kind) return;   // a paused feed is drawn by rawPaint
   repaintQ = true; requestAnimationFrame(() => { repaintQ = false; if (!running && lastPaint) paint(lastPaint.vis, lastPaint.lb); });
 }
-function canvasPt(e) { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) * view.width / r.width, y: (e.clientY - r.top) * view.height / r.height }; }
+function canvasPt(e) { const r = view.getBoundingClientRect(), x = (e.clientX - r.left) * view.width / r.width; return { x: mirrored(view) ? view.width - x : x, y: (e.clientY - r.top) * view.height / r.height }; }   // a mirrored webcam: back to the camera's own x
 mainView.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && view === mainView) { pickPt = canvasPt(e); repaintSoon(); } });
 mainView.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && view === mainView) { pickPt = null; repaintSoon(); } });
 mainView.addEventListener('pointerup', e => {                     // touch: a tap shows that box's label until the next tap
@@ -1842,7 +1883,7 @@ async function loop(gen) {
   } else if (!session && !rp && v.videoWidth && !(active === 'yt' && !ytOwn())) {   // a source started before its model was ready: show the feed meanwhile
     const W = Math.min(MAXW, v.videoWidth), H = Math.round(v.videoHeight * W / v.videoWidth);
     if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-    vctx.drawImage(v, 0, 0, W, H);
+    mirrorCtx(vctx, view); vctx.drawImage(v, 0, 0, W, H);       // the webcam as a mirror here too
   }
   const next = () => loop(gen);
   if (rp) nextTick(next);
@@ -2098,7 +2139,7 @@ function rawPaint() {
     if (!v.videoWidth) return;
     const W = Math.min(MAXW, v.videoWidth), H = Math.round(v.videoHeight * W / v.videoWidth);
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
-    c.getContext('2d').drawImage(v, 0, 0, W, H);
+    const ctx = c.getContext('2d'); mirrorCtx(ctx, c); ctx.drawImage(v, 0, 0, W, H);   // the webcam as a mirror
   };
   const tick = () => {
     const m = mainSrc.kind && mainSrc.kind !== 'replay' && !(active === 'main' && running), y = ytOwn() && !(active === 'yt' && running);
@@ -2810,7 +2851,7 @@ function worldOpts() {
   if (!band || !(band[1] > band[0])) { bad.push('height band (min,max in metres, min < max)'); band = [0, 0.35]; }
   if (bad.length) status(`Stop zone: could not read the ${bad.join(' or the ')}; using the defaults.`, true);
   return { tagSide: Math.max(0.02, parseFloat($('wTag').value) / 100 || 0.16), camH: Math.max(0.1, parseFloat($('wCamH').value) || 1.2),
-           depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value,
+           depthEvery: parseInt($('wEvery').value, 10) || 2, depthSize: $('wSize').value, depthModel: $('wDepthModel').value,
            staticS: Math.max(0.5, parseFloat($('wStatic').value) || 1.5), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked,
            depthOn: $('wDepth').checked, view: $('wViewMode').value, labels: $('wLabels').value, mapOn: $('wMap').checked, wristHfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)),
            pointScale: +$('wPtSize').value || 1, pointAlpha: +$('wPtAlpha').value || 0.9, cloudStep: +$('wPtStep').value === 1 ? 1 : 2, maskPeople: $('wMaskPeople').checked,
@@ -2829,7 +2870,7 @@ async function setWorld(on, forS1) {                             // forS1: secti
   if (ocr.mode !== 'off' && active === 'main') { world.prevMode = ocr.mode; await setMode('off'); }   // section 1 keeps reading text with it (throttled)
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-06g').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-07i').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const st = active === 'yt' ? (yt.mode === 'cam' ? yt.stream : null) : (camLive ? stream : null), tr = st && st.getVideoTracks()[0]; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -2849,7 +2890,7 @@ async function setWorld(on, forS1) {                             // forS1: secti
   }
 }
 $('worldOn').addEventListener('change', e => { remember('world', e.target.checked); setWorld(e.target.checked); });
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wDepthModel', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
 for (const id of ['wPtSize', 'wPtAlpha']) $(id + 'V').textContent = (+$(id).value).toFixed(2);   // as the browser restored them
 for (const id of ['wPtSize', 'wPtAlpha']) $(id).addEventListener('input', () => { $(id + 'V').textContent = (+$(id).value).toFixed(2); if (world.mod) world.mod.setOptions(worldOpts()); });   // live, no stats reset
 $('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
@@ -2889,7 +2930,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = $('askCard').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-06h').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-07g').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -2981,7 +3022,7 @@ async function setTofOn(on) {
   $('tofOpts').hidden = !on; clearInterval(tof.timer);
   if (!on) { remember('tof', false); if (tof.mod) await tof.mod.disconnect(true); if (world.mod) world.mod.setTof(null); $('tofPanel').hidden = true; $('main').classList.toggle('dash', !!cam2.video); return; }
   if (!world.mod) { $('tofStatus').textContent = 'The world view is still loading; try again in a moment.'; $('tofOn').checked = false; $('tofOpts').hidden = true; return; }
-  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-06g'); tofMapFill(); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
+  try { tof.mod = tof.mod || await import('./tof.js?v=2026-12-07f'); tofMapFill(); tof.mod.setOptions(tofOpts()); world.mod.setTof(tof.mod); }
   catch (e) { $('tofStatus').textContent = `The sensor code did not load: ${e.message || e}`; return; }
   remember('tof', true); tof.mod.autoConnect().catch(() => {});
   $('tofPanel').hidden = false; $('main').classList.add('dash');
@@ -3050,11 +3091,29 @@ $('armCalDl').addEventListener('click', () => {
   if (!c) { calSay('Nothing to download yet: calibrate first.', true); return; }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(c, null, 2)], { type: 'application/json' })); a.download = 'so101_follower_fast_eyes.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 });
+/* The gripper's state beside Learn gripper sweep (arm.js motionState().gripper): free (the sweep learned at this arming,
+   or reused from an earlier one; or the 8x8 stop off), or fixed until the sweep; the tooltip says why a sweep was not reused. */
+function gripUi(g) {
+  const say = !g ? ['', ''] : g.how === 'idle' ? (!g.at ? ['', ''] : g.usable ? [`Gripper: sweep from ${g.at} kept for the next arming`, 'Arm: it is reused if the 8x8 learns the same jaws and the gripper is as open as it was (within 3°)']
+      : [`Gripper: sweep from ${g.at} not usable: ${g.why}`, g.moved ? `The next arming reuses the sweep only with the gripper within 3° of where it was then (a pick or put down moves it). ${g.dg > 0 ? 'Close' : 'Open'} it by about ${Math.abs(g.dg).toFixed(0)}° by hand while released (this turns to "kept" when it is there), or after Arm press Learn gripper sweep again.` : 'After Arm, press Learn gripper sweep again.'])
+    : g.how === 'sweeping' ? ['Gripper: learning the sweep…', 'Opening and closing the gripper twice, then back'] : g.how === 'off' ? ['Gripper: free (8x8 stop off)', 'The 8x8 stop is off, so the gripper may move without the sweep']
+    : g.free ? [`Gripper: free (sweep ${g.how === 'reused' ? `from ${g.at} reused` : 'learned'})`, (g.how === 'reused' ? `The 8x8 learned the same jaws as at the sweep from ${g.at}: its sweep counts again.` : 'The 8x8 stop knows where the jaws go: the gripper may move.')
+      + (g.away != null && Math.abs(g.away) > 3 ? ` The gripper is ${Math.abs(g.away).toFixed(0)}° more ${g.away > 0 ? 'open' : 'closed'} than when it was swept: the next arming reuses the sweep only within 3° of that, so move it back before Release, or press Learn gripper sweep again after Arm.` : '')]
+    : ['Gripper: fixed until Learn gripper sweep', `Press Learn gripper sweep (once after arming); then the gripper may move (pick up, open/close)${g.why ? `. ${g.why[0].toUpperCase()}${g.why.slice(1)}.` : ''}`];
+  for (const id of ['cbGrip', 'mGrip']) { const el = $(id); if (!el) continue; el.textContent = say[0]; el.title = say[1]; el.classList.toggle('fixed', !!g && (g.how === 'fixed' || (g.how === 'idle' && !!g.at && !g.usable))); el.classList.toggle('free', !!g && g.free); }
+}
 /* Motion controls (live tests only). */
 let armConfirm = 0, relConfirm = 0;
 const armed = () => !!(arm.mod && arm.mod.motionState().armed);
 const armBusy = () => { if (!arm.mod) return false; const s = arm.mod.motionState(); return s.armed || s.arming || s.pending; };
-function stopNow(why) { if (!arm.mod) return; const s = arm.mod.motionState(); if (s.armed) arm.mod.hold(why); else if (s.arming || s.pending) arm.mod.cancelArming(why); else return; motionUi(); }
+// STOP, Esc, Space, the red bar, a menu opening, Release's first click: the arm holds, and an Ask-the-arm plan ends
+// with it in whatever phase it is (also while a planned step waits to start: review of 7 Dec)
+function stopNow(why) {
+  if (!arm.mod) return; const s = arm.mod.motionState(), plan = !!(SK.run || SK.sim);
+  if (s.armed) arm.mod.hold(why); else if (s.arming || s.pending) arm.mod.cancelArming(why); else if (!plan) return;
+  if (plan) { skStopAll(); skSay(s.armed ? `Held: ${why}` : `Stopped: ${why}.`, s.armed); }
+  motionUi();
+}
 // a second click must come 0.7-5 s after the first (a double-click is not a confirmation)
 function confirmed(e, t) { const dt = Date.now() - t; return !!e && e.detail === 1 && dt >= 700 && dt <= 5000; }
 const STOP_KEYS = [['tof', 'stTof', 'the 8x8 sensor'], ['hand', 'stHand', 'hands at the wrist'], ['people', 'stPeople', 'people']];
@@ -3064,11 +3123,12 @@ function motionUi() {
   if (!arm.mod) return;
   const s = arm.mod.motionState(), usb = $('armSrc').value === 'usb';
   $('mArm').disabled = $('cbArm').disabled = !s.allowed || s.armed || s.arming || !usb; $('mStop').disabled = $('cbStop').disabled = !s.armed; $('mRelease').disabled = $('cbRelease').disabled = !usb;
-  for (const id of ['mLook', 'mExplore', 'mFollow', 'mSweep', 'cbLook', 'cbExplore', 'cbFollow', 'cbSweep']) $(id).disabled = !s.armed;
+  for (const id of ['mLook', 'mExplore', 'mFollow', 'mWFollow', 'mSweep', 'cbLook', 'cbExplore', 'cbFollow', 'cbWFollow', 'cbSweep']) $(id).disabled = !s.armed;
+  gripUi(s.gripper);
   // Back off is on only when arm.js says it can back away from what a stop holds for; its tooltip says why (not)
   const canBo = typeof arm.mod.backOff === 'function';
   for (const id of BACK_OFF) { const b = $(id); b.hidden = !canBo || MOBILE; b.disabled = !s.canBackOff; b.title = s.backOffWhy || (s.canBackOff ? 'Back the way the arm came, to where its last move started' : 'Nothing to back off from'); }
-  for (const b of $('cbJogs').querySelectorAll('button')) { const lock = b.dataset.j === 'gripper' && !s.gripperFree; b.disabled = !s.armed || lock; b.title = lock ? 'The gripper is fixed while the 8x8 stop is on until Learn gripper sweep has run (or switch that stop off)' : b.dataset.j === 'gripper' ? (b.dataset.s > 0 ? 'Open the gripper' : 'Close the gripper') : b.title; }
+  for (const b of $('cbJogs').querySelectorAll('button')) { const lock = b.dataset.j === 'gripper' && !s.gripperFree; b.disabled = !s.armed || lock; b.title = lock ? 'The gripper is fixed: press Learn gripper sweep (once after arming), then try again' : b.dataset.j === 'gripper' ? (b.dataset.s > 0 ? 'Open the gripper' : 'Close the gripper') : b.title; }
   $('cbAllow').checked = $('mAllow').checked = s.allowed;
   $('motionBox').classList.toggle('armed', s.armed); $('ctlBar').classList.toggle('armed', s.armed);
   const sf = world.mod && world.mod.armHost ? world.mod.armHost().safety() : {}, st = s.stops || {};
@@ -3079,11 +3139,11 @@ function motionUi() {
   const tofSay = st.tof === false ? 'OFF' : sf.tofLive ? (sf.tofBlind ? 'NO (it does not see the gripper: covered?)' : `yes (watches ${sf.tofRegion === 'narrow' && sf.tofStopN != null ? `${sf.tofStopN} zones in front of the jaws` : `${sf.tofWatched ?? '?'} zones`}${sf.tofNear != null ? `, nearest ${sf.tofNear.toFixed(2)} m` : ', nothing there'})`) : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '');
   const live = `stops: 8x8 sensor ${tofSay}, hands at the wrist ${st.hand === false ? 'OFF' : sf.handLive ? 'yes' : 'no'}, people ${st.people === false ? 'OFF' : sf.peopleLive ? 'yes' : 'no'}`;
   const say = !s.allowed ? 'Motion off: tick Allow.' : s.arming ? 'Arming…' : !s.armed ? `Not armed.${s.reason ? ' Last: ' + s.reason : ''} · ${live}` :
-    `ARMED${s.mode ? ', ' + s.mode : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''}${s.gripperFree ? '' : ' · gripper fixed (8x8 stop on, no sweep yet)'} · ${live}`;
+    `ARMED${s.mode ? ', ' + (s.modeSay || s.mode) : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''}${s.gripperFree ? '' : ' · gripper fixed until Learn gripper sweep'} · ${live}`;
   $('mStatus').textContent = say; if (!barMsgHold()) { $('cbMsg').textContent = say; $('cbMsg').classList.remove('err'); }
   // the bar stays while torque is on (after goals stopped the servos still hold their last goal): Release makes it limp
   $('armedBar').hidden = !(s.armed || s.arming || s.torqueOn); $('armedStop').hidden = !(s.armed || s.arming);
-  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + s.mode : ', holding'}${s.reason ? ' · ' + s.reason : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Esc stops (Space too, outside text boxes)`;
+  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + (s.modeSay || s.mode) : ', holding'}${s.reason ? ' · ' + s.reason : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Esc stops (Space too, outside text boxes)`;
   else if (s.torqueOn) $('armedText').textContent = `Not moving, torque still on (holding)${s.reason ? ' · ' + s.reason : ''} · Release (torque off) makes it limp`;
   const t = document.title.replace(/^(ARMED|TORQUE ON) · /, ''); document.title = s.armed || s.arming ? `ARMED · ${t}` : s.torqueOn ? `TORQUE ON · ${t}` : t;
 }
@@ -3094,12 +3154,21 @@ function motionUi() {
 const SK = { plan: null, run: null, sim: null };
 const SK_NO_ARM = 'Turn the arm on first: Connect arm… in the bar, or tick “Robot arm (SO-101) in the 3D view” (World view card).';
 const skSay = (s, err) => { const e = $('skStatus'); e.textContent = s; e.title = s; e.classList.toggle('err', !!err); };   // the bar shows two lines: the whole answer is in its tooltip
+/* What the model sees. The prompt's prefill is most of its time (about 48 things in Joel's room, 2-3k tokens), so it
+   gets the things within SK_NEAR_M of the arm's base and the SK_OTHERS nearest of the rest, nearest first (ids exact);
+   objects_left_out says how many more the webcam sees. Without the arm drawn, the SK_OTHERS + 12 first. */
+const SK_NEAR_M = 0.6, SK_OTHERS = 12;
 function skScene() {
   const g = world.mod && world.mod.sceneGraph(); if (!g) return null;
   const a = arm.mod && arm.mod.graph ? arm.mod.graph([]) : null, r2 = v => v && v.map(x => Math.round(x * 100) / 100);
-  return { frame: 'metres; z up; positions are object centres', arm: a ? { base: r2([a.base.x, a.base.y]), gripper: r2(a.gripper_position), holding: !!a.holding, reach_m: 0.38 } : null,
-    objects: g.objects.map(o => ({ id: o.id, class: o.class, position: r2(o.position), size: r2(o.size), state: o.state,
-      ...(a ? { from_arm_m: Math.round(Math.hypot(o.position[0] - a.base.x, o.position[1] - a.base.y) * 100) / 100 } : {}) })),
+  const d = o => (a && o.position ? Math.hypot(o.position[0] - a.base.x, o.position[1] - a.base.y) : Infinity);
+  const all = g.objects.map(o => [o, d(o)]), near = all.filter(x => x[1] <= SK_NEAR_M), rest = all.filter(x => !(x[1] <= SK_NEAR_M));
+  const keep = a ? [...near, ...rest.sort((x, y) => x[1] - y[1]).slice(0, SK_OTHERS)].sort((x, y) => x[1] - y[1]) : all.slice(0, SK_OTHERS + 12);
+  return { frame: 'metres; z up; positions are object centres', arm: a ? { base: r2([a.base.x, a.base.y]), gripper: r2(a.gripper_position), holding: !!a.holding, reach_m: 0.4 } : null,
+    objects: keep.map(([o, dd]) => ({ id: o.id, class: o.class, position: r2(o.position), size: r2(o.size), state: o.state,
+      ...(a ? { from_arm_m: Math.round(dd * 100) / 100 } : {}) })),
+    ...(keep.length < all.length ? { objects_left_out: all.length - keep.length } : {}),
+    ...(SK.found ? { found: { id: SK.found.id, class: SK.found.class } } : {}),
     people: g.people.map(p => ({ id: p.id, position: r2(p.position) })) };
 }
 /* The surface a thing stands on: the second-lowest 8x8 return (one stray return aside) within 18 cm of it and lower than
@@ -3117,10 +3186,174 @@ function skSupport(p) {
     return zs.length >= 3 ? zs.sort((a, b) => a - b)[1] : null;
   } catch { return null; }
 }
+/* A target by its id, robust to the detector's labels. world.js keeps one track per class, so a toy whose label flips
+   to "cat" becomes a new track ("toy 612" -> "cat 618") and a box that blinks out may be dropped: an id not in the scene
+   is the nearest thing (any class) within SK_ALIAS_M of where that id was last seen. "found" is what find found. */
+const SK_ALIAS_M = 0.05, SK_KEEP_MS = 4000, SK_FOUND = /^(the )?found( object| thing| one)?$/i;
+SK.seen = {};
+const skDist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+function skFind(id) {
+  const g = world.mod && world.mod.sceneGraph(); if (!g || !id) return null;
+  let o = g.objects.find(o => o.id === id) || null;
+  const last = SK.seen[id];
+  if (!o && last) { let b = null; for (const x of g.objects) { const d = x.position ? skDist(x.position, last.o.position) : Infinity; if (d < SK_ALIAS_M && (!b || d < b.d)) b = { x, d }; } if (b) o = { ...b.x, id, seenAs: b.x.id }; }
+  if (o && o.position) SK.seen[id] = { o, t: performance.now() };
+  return o;
+}
 function skObject(id) {
-  const g = world.mod && world.mod.sceneGraph(), o = g && g.objects.find(o => o.id === id) || null;
+  if (SK_FOUND.test(id || '')) return SK.found ? (skFind(SK.found.id) ? skObject(SK.found.id) : SK.found) : null;
+  const o = skFind(id) || (SK.found && SK.found.wristOnly && id === SK.found.id ? SK.found : null);   // what find saw in the wrist camera only ("the toy": no scene id) by its name too
   const sup = o && o.position ? skSupport(o.position) : null;
   return o && sup != null ? { ...o, support: +sup.toFixed(3) } : o;
+}
+/* While a skill runs: where its target is now; not seen (a label flip, a blink), where it was last seen for SK_KEEP_MS.
+   So a running skill holds for its target only when it is seen clearly elsewhere (arm.js: more than 4 cm from where it
+   was planned) or has been gone that long. */
+function skTrack(id) {
+  const o = skObject(id); if (o) return o;
+  const l = SK.seen[SK_FOUND.test(id || '') && SK.found ? SK.found.id : id];
+  return l && performance.now() - l.t < SK_KEEP_MS ? { ...l.o, stale: true } : null;
+}
+/* Kinds for find: the detector's words for the same thing (its labels are free text prompts). A toy is often labelled
+   as the animal it shows (Joel's toy cat: "toy", then "cat"), so animal words count as a toy when the thing is small. */
+const SK_KINDS = [['toy', 'teddy bear', 'teddy', 'stuffed animal', 'stuffed toy', 'soft toy', 'plush', 'plushie', 'doll', 'figure'],
+  ['cup', 'mug', 'glass', 'coffee cup'], ['phone', 'cell phone', 'mobile phone', 'smartphone', 'mobile'], ['bottle', 'water bottle', 'flask'],
+  ['book', 'notebook'], ['laptop', 'computer', 'notebook computer'], ['remote', 'remote control', 'controller'], ['ball', 'tennis ball', 'sports ball'],
+  ['pen', 'pencil', 'marker'], ['box', 'carton', 'package'], ['envelope', 'letter', 'mail'], ['keys', 'key'], ['glasses', 'eyeglasses', 'sunglasses']];
+const SK_ANIMALS = /\b(cat|kitten|dog|puppy|bear|rabbit|bunny|duck|elephant|horse|lion|tiger|monkey|pig|sheep|cow|bird|penguin|giraffe|frog|dinosaur|unicorn)\b/;
+function skKind(cls, word, size) {
+  const c = String(cls || '').toLowerCase().trim(), w = String(word || '').toLowerCase().replace(/^(a|an|the|my|some)\s+/, '').replace(/\s+(on|in|at|near|by|under|beside|from|next to)\s.*$/, '').trim();   // "toy on the desk" is a toy, not the desk
+  if (!c || !w) return false;
+  const sing = s => s.replace(/(es|s)$/, '');
+  if (c === w || sing(c) === sing(w) || c.split(/\s+/).includes(w) || w.split(/\s+/).includes(c)) return true;
+  const g = SK_KINDS.find(k => k.includes(w)) || SK_KINDS.find(k => k.includes(sing(w)));   // the word as given first: "glasses" are glasses, not a glass
+  if (g && (g.includes(c) || g.includes(sing(c)))) return true;
+  return !!g && g[0] === 'toy' && SK_ANIMALS.test(c) && (!size || Math.max(...size) < 0.35);   // a toy cat, a teddy
+}
+/* ---- localising a target from the wrist (pick_up's measure, find's spotting) ----
+   The wrist camera's pose (arm.js wristPose: from the measured joint angles), its detections and the 8x8 sensor's zones
+   (perpendicular distances in the camera frame; the sensor sits 2.8 cm beside the lens, as world.js). SK.fakeSense
+   (tests) stands in for the live sources. */
+const SK_TOF_OFF = [0.028, 0, 0];
+function skSense() {
+  // the drawn arm placed for the webcam's frame as it is now (toolPoint places it), so the wrist's pose and the base
+  // (baseWorld: the arm's frame the looks are added up in) agree: the frame is fitted again and again without a tag
+  if (arm.mod && arm.mod.toolPoint) arm.mod.toolPoint();
+  if (SK.fakeSense) return SK.fakeSense();
+  const v = cam2.video, on = !!(v && v.videoWidth);
+  return { P: arm.mod && arm.mod.wristPose ? arm.mod.wristPose() : null, rays: tof.mod && tof.mod.where() === 'wrist' && tof.mod.connected() ? tof.mod.zoneRays() : null,
+    dets: on ? cam2.dets.map(d => ({ name: String(names[d.c] ?? d.c), s: d.s, x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 })) : null,
+    W: on ? v.videoWidth : 0, H: on ? v.videoHeight : 0, hfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)) };
+}
+const skDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/* One look at target t ({ position, size }) from where the wrist is now: the wrist camera's detection (any class: labels
+   flip) whose centre ray passes nearest t's middle, within 10 cm (or its half width + 3 cm), placed at the 8x8's distance along
+   that ray (the zone within about 5°) or else where the ray passes nearest t; the 8x8 returns on t (within that radius
+   of it, horizontally, and 1.5 cm or more above the surface under it); that surface (the second-lowest return within
+   18 cm). Returns { det, hits, sup, cam, tof } (cam, tof: whether each source was there to look). */
+function skMeasure(t) {
+  const s = skSense(), P = s.P; if (!P || !P.pos) return { det: null, hits: [], sup: null, cam: false, tof: false };
+  const W = q => [0, 1, 2].map(i => P.pos[i] + q[0] * P.x[i] + q[1] * P.y[i] + q[2] * P.z[i]);
+  const toCam = w => { const d = [w[0] - P.pos[0], w[1] - P.pos[1], w[2] - P.pos[2]]; return [skDot(d, P.x), skDot(d, P.y), skDot(d, P.z)]; };
+  const c = t.position, R = Math.max(0.03, t.size ? Math.max(t.size[0], t.size[1]) / 2 : 0.04) + 0.03;
+  const self = w => { const g = arm.mod && arm.mod.gripperLocal ? arm.mod.gripperLocal(w) : null; return g && Math.abs(g[0]) < 0.045 && Math.abs(g[1]) < 0.04 && g[2] > -0.14 && g[2] < 0.015; };   // the jaws themselves (world.js's box)
+  const pts = (s.rays || []).map(r => ({ r, w: W([SK_TOF_OFF[0] + r.p[0], SK_TOF_OFF[1] + r.p[1], SK_TOF_OFF[2] + r.p[2]]) })).filter(q => !self(q.w));
+  let det = null;
+  if (s.dets && s.W) {
+    const f = (s.W / 2) / Math.tan(s.hfov * Math.PI / 360), q = toCam(c);
+    for (const d of s.dets) {
+      if (/^(person|hand|man|woman|people|face|arm)$/i.test(d.name)) continue;
+      const u = (d.x1 + d.x2) / 2, v = (d.y1 + d.y2) / 2, n = Math.hypot((u - s.W / 2) / f, (v - s.H / 2) / f, 1), dir = [(u - s.W / 2) / f / n, (v - s.H / 2) / f / n, 1 / n];
+      const along = skDot(q, dir); if (!(along > 0.03)) continue;
+      const off = Math.hypot(q[0] - dir[0] * along, q[1] - dir[1] * along, q[2] - dir[2] * along);
+      if (off < Math.max(R, 0.1) && (!det || off < det.off)) det = { d, dir, along, off };   // the webcam's place may be several cm off: that is why it measures
+    }
+    if (det) {
+      let b = null; for (const r of s.rays || []) { const cc = skDot(r.dir, det.dir); if (cc > 0.996 && (!b || cc > b.c)) b = { c: cc, r }; }
+      const dist = b ? b.r.p[2] / det.dir[2] : det.along;
+      det = { name: det.d.name, score: det.d.s, pos: W([det.dir[0] * dist, det.dir[1] * dist, det.dir[2] * dist]), by: b ? '8x8' : 'ray', off: det.off };
+    }
+  }
+  const cx = det ? det.pos : c, round = pts.filter(q => Math.hypot(q.w[0] - cx[0], q.w[1] - cx[1]) < 0.18).map(q => q.w[2]).sort((a, b) => a - b);
+  const sup = round.length >= 3 ? round[1] : null;
+  const hits = sup == null ? [] : pts.filter(q => Math.hypot(q.w[0] - cx[0], q.w[1] - cx[1]) < R && q.w[2] > sup + 0.015 && q.w[2] < sup + 0.4);
+  // relative to the arm's base (x, y and the surface it stands on): without a tag the webcam's frame drifts (the assumed
+  // camera height is fitted again and again, and the arm and its desk with it), so the looks are added up in the arm's frame
+  const b = arm.mod.baseWorld() || [0, 0, 0, 0], rel = w => [w[0] - b[0], w[1] - b[1], w[2] - (b[3] || 0)];
+  return { det: det && { ...det, pos: rel(det.pos) }, hits: hits.map(q => ({ p: rel(q.w), zone: q.r.zone })), sup: sup == null ? null : sup - (b[3] || 0), cam: !!s.dets, tof: !!s.rays };
+}
+/* The looks taken, fused (review of 7 Dec: the checks were too weak to keep "no blind grasp" true). Confirmed by the
+   wrist camera when 2 or more of its places lie within SK_GROUP_M of each other (the largest such group, the one
+   nearest the webcam's place on a tie: a neighbouring cup matched in some frames is not mixed in); by the 8x8 when 2 or
+   more looks each have returns from 2 or more zones standing SK_STAND_M (or half the webcam's height, if less) above
+   the surface there (one zone on a cable or desk noise is not a thing). Both confirming but further apart than half the
+   thing's width (at least SK_AGREE_M, at most 5 cm: each source alone may be 2-3 cm off a 10 cm toy, the camera on its
+   near side, the 8x8 on the part of its top in view), or the place more than SK_FAR_M from where the webcam put it: it
+   refuses and says so. The place: the camera group's middle and the 8x8 returns' median (averaged when both); the top:
+   the 8x8's highest returns (90th percentile), else the webcam's height above that surface. All in the arm's frame
+   (skMeasure); target() gives it in the world for where the arm is drawn now.
+   Returns { ok, why } or { ok, target: () => planSkill's form, say }. */
+const SK_GROUP_M = 0.03, SK_STAND_M = 0.03, SK_AGREE_M = 0.03, SK_FAR_M = 0.12;
+function skGroup(ps, r, ref) {        // the largest group of places within r of one of them; ties: middle nearest ref
+  let best = null;
+  for (const p of ps) {
+    const g = ps.filter(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < r), x = g.reduce((s, q) => s + q[0], 0) / g.length, y = g.reduce((s, q) => s + q[1], 0) / g.length, d = Math.hypot(x - ref[0], y - ref[1]);
+    if (!best || g.length > best.n || (g.length === best.n && d < best.d)) best = { n: g.length, x, y, d, g };
+  }
+  return best;
+}
+function skLock(t, looks) {
+  const med = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : NaN; };
+  const hp = h => (Array.isArray(h) ? h : h.p), hz = h => (Array.isArray(h) ? undefined : h.zone);
+  const b = arm.mod.baseWorld() || [0, 0, 0, 0], ref = [t.position[0] - b[0], t.position[1] - b[1]], h0 = t.size ? t.size[2] : 0.06;
+  const sups = looks.map(l => l.sup).filter(v => v != null), sup = sups.length ? med(sups) : 0;   // above the arm's own surface (0: the desk it stands on)
+  const stand = Math.max(0.015, Math.min(SK_STAND_M, h0 / 2));
+  const dets = looks.filter(l => l.det).map(l => l.det), grp = dets.length ? skGroup(dets.map(d => d.pos), SK_GROUP_M, ref) : null;
+  const tofLooks = looks.map(l => (l.hits || []).filter(h => hp(h)[2] >= sup + stand)).filter(hs => new Set(hs.map(hz)).size >= 2);
+  const hits = tofLooks.flat().map(hp), anyHits = looks.reduce((s, l) => s + (l.hits || []).length, 0);
+  const camOk = !!grp && grp.n >= 2, tofOk = tofLooks.length >= 2, cam = looks.some(l => l.cam), tof8 = looks.some(l => l.tof);
+  if (!camOk && !tofOk) return { ok: false, why: !cam && !tof8 ? 'neither the wrist camera nor the 8x8 sensor on the wrist is running, so it cannot be measured'
+    : `${cam ? `the wrist camera did not see it there${dets.length ? ` (${dets.length === 1 ? 'once only' : 'not twice in the same place'})` : ''}` : 'the wrist camera is off'} and ${tof8 ? `the 8x8 sensor found nothing standing there${anyHits ? ` (${tofLooks.length ? 'in one look only' : `${anyHits} return${anyHits > 1 ? 's' : ''}, too few or too low`})` : ''}` : 'the 8x8 sensor is not on the wrist'}` };
+  const camXY = camOk ? [grp.x, grp.y] : null, tofXY = tofOk ? [med(hits.map(w => w[0])), med(hits.map(w => w[1]))] : null;
+  const gap = camXY && tofXY ? Math.hypot(camXY[0] - tofXY[0], camXY[1] - tofXY[1]) : 0;
+  const agree = Math.max(SK_AGREE_M, Math.min(0.05, t.size ? Math.max(t.size[0], t.size[1]) / 2 : 0.04));
+  if (gap > agree) return { ok: false, why: `the wrist camera and the 8x8 sensor disagree by ${(gap * 100).toFixed(0)} cm about where it is (more than ${(agree * 100).toFixed(0)} cm: two things there?)` };
+  const xy = [camXY, tofXY].filter(Boolean), x = xy.reduce((s, p) => s + p[0], 0) / xy.length, y = xy.reduce((s, p) => s + p[1], 0) / xy.length;
+  const off = Math.hypot(x - ref[0], y - ref[1]);
+  if (off > SK_FAR_M) return { ok: false, why: `what the wrist sees there is ${(off * 100).toFixed(0)} cm from where the webcam put ${t.id} (more than ${(SK_FAR_M * 100).toFixed(0)} cm: another thing?)` };
+  const zs = hits.map(w => w[2]).sort((a, c) => a - c);
+  const top = tofOk ? zs[Math.min(zs.length - 1, Math.floor(0.9 * zs.length))] : sup + h0, h = Math.max(0.02, top - sup);
+  const target = () => { const b = arm.mod.baseWorld() || [0, 0, 0, 0], z0 = b[3] || 0;
+    return { ...t, position: [b[0] + x, b[1] + y, z0 + sup + h / 2], size: [t.size ? t.size[0] : 0.08, t.size ? t.size[1] : 0.08, h], support: +(z0 + sup).toFixed(3), measured: true }; };
+  const seenAs = camOk ? [...new Set(grp.g.map(p => dets.find(d => d.pos === p).name))].join('/') : '';
+  const say = `measured ${t.id}: ${(Math.hypot(x, y) * 100).toFixed(0)} cm from the base, top ${(h * 100).toFixed(0)} cm above the ${Math.abs(sup) < 0.02 ? 'desk' : 'surface under it'} (${camOk ? `wrist camera: ${seenAs}` : 'not in the wrist camera'}; ${tofOk ? `8x8: ${hits.length} returns on it in ${tofLooks.length} looks` : 'not confirmed by the 8x8'}), ${(off * 100).toFixed(0)} cm from where the webcam put it`;
+  return { ok: true, target, say, gap };
+}
+/* find: a thing of the kind asked for, nearest the arm first: in the wrist camera now (placed by the 8x8 along its
+   ray, then matched to the scene's thing within 10 cm of that, any class), else in the scene within reach (0.45 m of the
+   base). Returns { id, class, position, size, by } or null; far: the nearest match out of reach (for the report). */
+function skSpot(word) {
+  const g = world.mod && world.mod.sceneGraph(), b = arm.mod && arm.mod.baseWorld(), objs = g ? g.objects.filter(o => o.position) : [];
+  const fromArm = p => (b ? Math.hypot(p[0] - b[0], p[1] - b[1]) : Infinity);
+  const s = skSense(), P = s.P;
+  if (P && P.pos && s.dets && s.W) {
+    const f = (s.W / 2) / Math.tan(s.hfov * Math.PI / 360);
+    for (const d of s.dets.filter(d => skKind(d.name, word)).sort((a, c) => c.s - a.s)) {
+      const u = (d.x1 + d.x2) / 2, v = (d.y1 + d.y2) / 2, n = Math.hypot((u - s.W / 2) / f, (v - s.H / 2) / f, 1), dir = [(u - s.W / 2) / f / n, (v - s.H / 2) / f / n, 1 / n];
+      let r = null; for (const z of s.rays || []) { const cc = skDot(z.dir, dir); if (cc > 0.996 && (!r || cc > r.c)) r = { c: cc, z }; }
+      const wdir = [0, 1, 2].map(i => dir[0] * P.x[i] + dir[1] * P.y[i] + dir[2] * P.z[i]), z0 = (b ? b[3] || 0 : 0) + 0.04;   // the ray in the world
+      // its distance: the 8x8's along that ray, else where the ray meets 4 cm above the desk (pick_up measures it again)
+      const dist = r ? r.z.p[2] / dir[2] : wdir[2] < -0.1 ? (z0 - P.pos[2]) / wdir[2] : NaN; if (!(dist > 0.03 && dist < 1.5)) continue;
+      const w = [0, 1, 2].map(i => P.pos[i] + wdir[i] * dist);
+      let m = null; for (const o of objs) { const dd = Math.hypot(o.position[0] - w[0], o.position[1] - w[1]); if (dd < 0.1 && (!m || dd < m.dd)) m = { o, dd }; }
+      const wd = (d.x2 - d.x1) * dist * dir[2] / f, ht = (d.y2 - d.y1) * dist * dir[2] / f;
+      return m ? { id: m.o.id, class: m.o.class, position: m.o.position, size: m.o.size, by: 'wrist camera' }
+        : { id: `the ${d.name}`, class: d.name, position: w, size: [wd, wd, ht], by: 'wrist camera', wristOnly: true };   // seen by the wrist camera only
+    }
+  }
+  const hits = objs.filter(o => skKind(o.class, word, o.size)).map(o => [o, fromArm(o.position)]).sort((x, y) => x[1] - y[1]);
+  if (hits.length && hits[0][1] <= 0.45) { const o = hits[0][0]; return { id: o.id, class: o.class, position: o.position, size: o.size, by: 'webcam' }; }
+  return hits.length ? { far: hits[0][0], farM: hits[0][1] } : null;
 }
 function skFill() {
   if (!arm.mod || !arm.mod.SKILLS) return;
@@ -3137,12 +3370,12 @@ function skFrame() {
 async function skAskModel(text) {
   const scene = skScene(); if (!scene) throw new Error('no 3D scene yet: start the webcam with the 3D world on');
   const skills = { ...arm.mod.SKILLS, none: 'the request cannot be done with these skills and objects' };
-  const sys = `You control a small robot arm by choosing skills from a fixed list and targets from the scene. You never give angles or coordinates: code plans every motion and safety stops check every step. Skills: ${JSON.stringify(skills)}. Answer with 1 to 3 steps in order (for example pick_up, then put_down). target is an object id exactly as in the scene, or null for go_home, stop, open_gripper, none, or put_down onto the table. If nothing in the scene fits, or the object is farther from the arm than reach_m, answer one step with skill none and say why. "say" is one short sentence to the user. Use as few steps as possible: pick_up and put_down already move above their target first, so never add look_at before them. Object classes come from a detector with fixed names (a mug is a cup, a stuffed animal is a teddy bear): match the request by meaning.`;
+  const sys = `You control a small robot arm by choosing skills from a fixed list and targets from the scene. You never give angles or coordinates: code plans every motion and safety stops check every step. Skills: ${JSON.stringify(skills)}. Answer with 1 to 3 steps in order (for example pick_up, then put_down). target is an object id exactly as in the scene; for find it is the kind of thing to look for in one or two words ("toy", "cup"), never an id; a step after find that acts on what it found has target "found"; null for look_around, explore, go_home, stop, open_gripper, none, or put_down onto the table. To look for, search for or wait until seeing something ("look around until you see a toy", "find my phone"), answer find with that kind, even when the scene has none of it now. To pick up, look at or follow a thing that is in the scene, use its id: pick_up aims the wrist camera at it and measures it first, so never add look_at or find before it. "Look around" or "keep looking around" is look_around; "explore" is explore, which swings the base about 180° at the top speed until stopped, so it is always the last step: answer explore only when explore is asked for. To follow, steer or copy a hand or a person ("follow my hand"), answer one step with skill none and say "Press Follow hand (wrist camera) or Hand control (webcam)": follow is for things only, and hands and people are never targets. If nothing fits, or the thing is farther from the arm than reach_m, answer one step with skill none and say why. "say" is one short sentence to the user. Object classes come from a detector whose labels can change from frame to frame (a toy cat may show as toy or as cat, a mug as cup): match the request by meaning.`;
   const schema = { type: 'object', properties: { steps: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', properties: { skill: { type: 'string', enum: Object.keys(skills) }, target: { type: ['string', 'null'] } }, required: ['skill', 'target'] } }, say: { type: 'string' } }, required: ['steps', 'say'] };
   const user = [{ type: 'text', text: `Scene: ${JSON.stringify(scene)}\nRequest: ${text}` }];
   if ($('skImg').checked) { const url = skFrame(); if (url) user.push({ type: 'image_url', image_url: { url } }); }
   const body = { messages: [{ role: 'system', content: sys }, { role: 'user', content: user }], temperature: 0, max_tokens: 1500,
-    chat_template_kwargs: { reasoning_effort: 0.3 }, response_format: { type: 'json_schema', json_schema: { name: 'skills', schema } } };
+    chat_template_kwargs: { reasoning_effort: 0.3, enable_thinking: false }, response_format: { type: 'json_schema', json_schema: { name: 'skills', schema } } };
   const t0 = performance.now();
   const r = await fetch($('skUrl').value.trim(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(90000) });
   if (!r.ok) throw new Error(`the model server answered ${r.status}: ${(await r.text()).slice(0, 160)}`);
@@ -3151,13 +3384,47 @@ async function skAskModel(text) {
   return { ans, ms: Math.round(performance.now() - t0) };
 }
 // a plan: steps with their targets found in the scene; the first step is planned now (IK), so "out of reach" shows at once
+const SK_NO_TARGET = ['look_around', 'explore', 'go_home', 'stop', 'open_gripper'];
 function skPrepare(ans, how) {
-  const steps = (ans.steps || []).slice(0, 3);
+  const steps = (ans.steps || []).slice(0, 3).map(s => ({ skill: s.skill, target: s.target == null || s.target === '' ? null : String(s.target) }));
   if (!steps.length || steps[0].skill === 'none') { SK.plan = null; $('skGo').disabled = true; skSay(`${how}: nothing to do. ${ans.say || ''}`); return; }
-  for (const s of steps) if (s.target && !skObject(s.target)) throw new Error(`${how}: "${s.target}" is not in the scene now`);
-  const first = arm.mod.planSkill(steps[0].skill, steps[0].target ? skObject(steps[0].target) : null);
+  const g = world.mod && world.mod.sceneGraph();
+  steps.forEach((s, i) => {
+    if (s.skill === 'find') {                          // a kind of thing; an id chosen in Plan this stands for its class
+      if (!s.target) throw new Error(`${how}: find needs the kind of thing to look for (for example "toy")`);
+      const o = g && g.objects.find(o => o.id === s.target); if (o) s.target = o.class;
+      return;
+    }
+    if (SK_NO_TARGET.includes(s.skill)) { s.target = null; return; }
+    if (!s.target) return;
+    if (SK_FOUND.test(s.target)) { if (!SK.found && !steps.slice(0, i).some(p => p.skill === 'find')) throw new Error(`${how}: step ${i + 1} acts on what find found, but nothing has been found yet`); return; }
+    if (!skObject(s.target)) {
+      const person = !!(g && (g.people || []).some(p => p.id === s.target));
+      throw new Error(person ? `${how}: "${s.target}" is a person, and people cannot be targets (for a hand: press Follow hand for the wrist camera, or Hand control for the webcam)` : `${how}: "${s.target}" is not in the scene now`);
+    }
+  });
+  const ex = steps.findIndex(s => s.skill === 'explore'); if (ex >= 0) steps.length = ex + 1;   // explore runs until stopped
+  const s0 = steps[0], name = s => `${s.skill.replace('_', ' ')}${s.target ? ' ' + s.target : ''}`;
+  let first, fixed = '';
+  if (s0.skill === 'find') first = `look around until the wrist camera or the webcam sees a ${s0.target}, then hold`;
+  else if (s0.skill === 'look_around') first = 'turn the wrist camera left and right once, then hold';
+  else if (s0.skill === 'explore') first = `turn the base back and forth, about 90° each side of the middle, at the top speed (${Math.round(arm.mod.motionState().speed || 0)}°/s), until you press Stop. Clear the space round the arm first: the base turns about 180°`;
+  else if (s0.target && SK_FOUND.test(s0.target) && !skObject(s0.target)) first = `${name(s0)} (${SK.found ? SK.found.id : 'what find finds'})`;
+  else {
+    // held back only by the fixed gripper: the plan stays (Do it plans it again), and is planned here without that check
+    // only to show its first step and whether it is in reach
+    const tgt0 = s0.target ? skObject(s0.target) : null; let p;
+    try { p = arm.mod.planSkill(s0.skill, tgt0); }
+    catch (e) { if (e.code !== 'gripper-fixed') throw e; fixed = e.message.replace(', then Do it again', ', then Do it'); p = arm.mod.planSkill(s0.skill, tgt0, { preview: true }); }
+    first = `${p.steps.map(s => s.label).join(' → ') || 'hold'}${p.tilt != null ? ` (jaws ${p.tilt.toFixed(0)}° from straight down)` : ''}`;
+    if (s0.skill === 'pick_up') first = `aim the wrist camera at ${s0.target} and measure it, then ${first}, from where it measures it`;
+  }
+  // a later step that moves the gripper (pick up what find found): Not yet too (Do it refuses at once, before anything moves)
+  if (!fixed && arm.mod.gripFixedWhy) { const gs = steps.find(s => arm.mod.GRIP_SKILLS.includes(s.skill)), why = gs ? arm.mod.gripFixedWhy(gs.skill) : ''; if (why) fixed = why.replace(', then Do it again', ', then Do it'); }
+  // explore as a later step: it starts with no new click, so warn about its swing here too
+  const exLater = ex > 0 ? ` Then explore turns the base back and forth, about 90° each side of the middle, at the top speed, until you press Stop: clear the space round the arm first.` : '';
   SK.plan = { steps, say: ans.say || '' }; $('skGo').disabled = false;
-  skSay(`${how}: ${steps.map(s => `${s.skill.replace('_', ' ')}${s.target ? ' ' + s.target : ''}`).join(', then ')}. ${ans.say || ''} First step: ${first.steps.map(s => s.label).join(' → ') || 'hold'}${first.tilt != null ? ` (jaws ${first.tilt.toFixed(0)}° from straight down)` : ''}. Do it?`);
+  skSay(`${how}: ${steps.map(name).join(', then ')}.${fixed ? ` Not yet: ${fixed}.` : ''}${ans.say ? ' ' + ans.say : ''} First step: ${first}.${exLater}${fixed ? '' : ' Do it?'}`, !!fixed);
 }
 $('skAskBtn').addEventListener('click', async () => {
   const text = $('skAsk').value.trim(); if (!text) { skSay('Type what the arm should do, e.g. "pick up the teddy bear".', true); return; }
@@ -3176,32 +3443,130 @@ for (const id of ['skSkill', 'skTarget']) $(id).addEventListener('focus', skFill
 const skFillT = setInterval(() => { if (arm.mod && arm.mod.SKILLS) { skFill(); clearInterval(skFillT); } }, 1000);   // the skill list once the arm is loaded; targets on each focus
 function skStopAll(why) { if (SK.run) { clearInterval(SK.run.timer); SK.run = null; } if (SK.sim) { SK.sim.stop = true; SK.sim = null; } $('skAskBtn').disabled = $('skPick').disabled = false; if (why) skSay(why); }
 $('skStop').addEventListener('click', () => { const armed = arm.mod && arm.mod.motionState().armed; skStopAll('Stopped.'); if (armed) { arm.mod.hold('stop (Ask the arm)'); motionUi(); } });
+/* pick_up, armed, runs in phases: aim the wrist camera at the target (look_at's pose; when look_at cannot, from above:
+   the hover over it, the gripper as it is, the camera looking down along the jaws); measure it there for SK_MEASURE_MS
+   (skMeasure, skLock); not confirmed, look again with the pan turned SK_WIGGLE degrees from the aim, measuring again
+   each time; still not confirmed, it says so and stops, holding there (no blind grasp). Confirmed, the grasp is planned
+   from the measured place and runs with that place locked: the descent no longer needs a detection (labels flip, boxes
+   go when the jaws come near), and the 8x8 stop still expects the target's top where it was measured. */
+const SK_MEASURE_MS = 1500, SK_WIGGLE = [4, -4], SK_ABOVE_M = 0.35, SK_START_WAIT_MS = 1500, SK_SETTLE_RAD = 5 * Math.PI / 180;
+function skAimPlan(t) {
+  // the gripper fixed: refuse before the aim moves the arm (look_at, used 35 cm or more out, does not check the gripper)
+  const gwhy = arm.mod.gripFixedWhy ? arm.mod.gripFixedWhy('pick_up') : ''; if (gwhy) { const e = new Error(gwhy); e.code = 'gripper-fixed'; throw e; }
+  // nearer the base than SK_ABOVE_M, look_at always refuses (it keeps the camera 15 cm and the jaws 10 cm from the thing):
+  // straight to the aim from above, without the time its tries take
+  const b = arm.mod.baseWorld(), d = b ? Math.hypot(t.position[0] - b[0], t.position[1] - b[1]) : Infinity;
+  if (d >= SK_ABOVE_M) {
+    try { const p = arm.mod.planSkill('look_at', t); return { skill: 'pick_up', steps: p.steps.map(s => ({ ...s, label: `aiming the wrist camera at ${t.id}` })) }; }
+    catch (e) { if (/not drawn|no wrist camera/.test(e.message)) throw e; }
+  }
+  const g = arm.mod.planSkill('pick_up', t), hv = g.steps[1], ms = arm.mod.motionState(), grip = ms.armed && ms.pose ? ms.pose.gripper : hv.pose.gripper;
+  return { skill: 'pick_up', steps: [{ label: `aiming the wrist camera at ${t.id} from above`, pose: { ...hv.pose, gripper: grip }, grip: 'keep' }], hover: hv.label };   // hover: tried first when it plans the grasp
+}
 $('skGo').addEventListener('click', () => {
   if (!SK.plan) return; skStopAll();
   const steps = SK.plan.steps.slice(), armed = arm.mod.motionState().armed;
   if (armed) {
+    // any step that moves the gripper while it is fixed: refuse now, before an earlier step (find's look around, the aim) moves the arm
+    const gi = arm.mod.gripFixedWhy ? steps.findIndex(s => arm.mod.GRIP_SKILLS.includes(s.skill)) : -1, gwhy = gi >= 0 ? arm.mod.gripFixedWhy(steps[gi].skill) : '';
+    if (gwhy) { skSay(`Step ${gi + 1} (${steps[gi].skill}): ${gwhy}`, true); return; }
     // one step at a time: each is planned from where the arm is when it starts; a hold ends the run
-    SK.run = { steps, names: steps.map(s => s.skill.replace('_', ' ')), i: -1, timer: null, id: 0 }; $('skAskBtn').disabled = $('skPick').disabled = true;
+    SK.run = { steps, names: steps.map(s => s.skill.replace('_', ' ')), i: -1, timer: null, id: 0, ph: null }; $('skAskBtn').disabled = $('skPick').disabled = true;
+    const fail = msg => { skStopAll(); skSay(msg, true); };
+    const held = m => { skStopAll(); skSay(m.reason ? `Held: ${m.reason}` : 'Another control took over: the plan stopped.', !!m.reason); };
+    // a planned step starts on a later tick (the 'start' phase below), not at once: planning can take a second, and the
+    // 8x8's reader waits meanwhile, so the start check would find it silent (review of 7 Dec)
+    const start = (plan, getT, ph) => { const r = SK.run, m = arm.mod.motionState(); r.ph = { kind: 'start', plan, getT, then: ph, pose: m.pose, reason: m.reason, holds: m.holds, t0: performance.now() }; };
+    const say = txt => { const r = SK.run; skSay(`Running step ${r.i + 1} of ${r.steps.length}: ${txt}`); };
+    const found = (r, m, f) => {                       // find: seen. Hold there, name it, go on
+      if (m.mode) arm.mod.hold(`found ${f.id}`);
+      SK.found = { id: f.id, class: f.class, position: f.position, size: f.size, ...(f.wristOnly ? { wristOnly: true } : {}) };
+      const b = arm.mod.baseWorld(), d = b && f.position ? ` ${(Math.hypot(f.position[0] - b[0], f.position[1] - b[1]) * 100).toFixed(0)} cm from the arm's base` : '';
+      r.said = `Found ${f.id} (${f.by === 'webcam' ? 'the webcam sees it' : 'in the wrist camera'},${d})${m.mode ? ': holding there' : ''}.`;
+      skSay(r.said); next();
+    };
     const next = () => {
       const r = SK.run; if (!r) return; r.i++;
-      if (r.i >= r.steps.length) { skStopAll(`Done: ${r.names.join(', ')}.`); return; }
-      const s = r.steps[r.i], getT = s.target ? () => skObject(s.target) : null;
-      try { arm.mod.startSkill(arm.mod.planSkill(s.skill, getT ? getT() : null), getT); r.id = arm.mod.motionState().skillId; }
-      catch (e) { skStopAll(); skSay(`Step ${r.i + 1} (${s.skill}): ${e.message}`, true); return; }
-      if (s.skill === 'stop') { skStopAll('Stopped (asked).'); return; }
-      motionUi();
+      if (r.i >= r.steps.length) { skStopAll(`Done: ${r.names.join(', ')}.${r.said ? ' ' + r.said : ''}`); return; }
+      const s = r.steps[r.i];
+      try {
+        if (s.skill === 'stop') { arm.mod.startSkill({ skill: 'stop', steps: [] }); skStopAll('Stopped (asked).'); return; }
+        if (s.skill === 'look_around' || s.skill === 'explore') { arm.mod.startMode(arm.mod.SKILL_MODES[s.skill]); r.ph = { kind: 'mode', mode: arm.mod.SKILL_MODES[s.skill] }; motionUi(); return; }
+        if (s.skill === 'find') {
+          r.ph = { kind: 'find', word: s.target, rounds: 1 };
+          const f = skSpot(s.target); if (f && f.id) { found(r, arm.mod.motionState(), f); return; }   // already in sight: no motion
+          arm.mod.startMode('look'); motionUi(); return;
+        }
+        const t = s.target ? skObject(s.target) : null;
+        if (s.target && !t) throw new Error(`"${s.target}" is not in the scene now`);
+        if (s.skill === 'pick_up') { const aim = skAimPlan(t); start(aim, null, { kind: 'aim', t, looks: [], wig: SK_WIGGLE.slice(), hover: aim.hover }); return; }
+        const getT = s.target ? () => skTrack(s.target) : null;
+        start(arm.mod.planSkill(s.skill, t), getT, { kind: 'skill' });
+      } catch (e) { fail(`Step ${r.i + 1} (${s.skill}): ${e.message}`); }
     };
     next();
     if (SK.run) SK.run.timer = setInterval(() => {
-      const r = SK.run; if (!r) return; const m = arm.mod.motionState();
+      const r = SK.run; if (!r || !r.ph) return; const m = arm.mod.motionState(), ph = r.ph;
       if (!m.armed) { skStopAll(); skSay('The arm is no longer armed: the plan stopped.', true); return; }
-      if (m.mode === 'skill' && m.skillId === r.id) { skSay(`Running step ${r.i + 1} of ${r.steps.length}: ${m.skill ? `${m.skill.name.replace('_', ' ')} · ${m.skill.label}` : ''}`); return; }
-      if (m.skillDone === r.id && !m.mode) { next(); return; }        // that step finished
-      skStopAll(); skSay(m.reason ? `Held: ${m.reason}` : 'Another control took over: the plan stopped.', !!m.reason);
+      if (ph.kind === 'start') {                       // planned on an earlier tick: start it now, unless anything happened since
+        // a hold since it was planned (STOP, Esc, a stop: counted, so one with the same words as the last counts too), or another control
+        if (m.mode || m.holds !== ph.holds || m.reason !== ph.reason) { held(m); return; }
+        // still where it was planned from (a step that has just finished may still settle the last few degrees)
+        if (!m.pose || !ph.pose || Object.keys(ph.pose).some(j => Math.abs(m.pose[j] - ph.pose[j]) > SK_SETTLE_RAD)) { fail(`Step ${r.i + 1} (${r.steps[r.i].skill}): the arm moved while the step was planned: ask again.`); return; }
+        if (!arm.mod.tofReady() && performance.now() - ph.t0 < SK_START_WAIT_MS) { say(`${r.names[r.i]} · planned; starting once the 8x8 sensor reports again`); return; }   // its reader catching up after the planning
+        try { arm.mod.startSkill(ph.plan, ph.getT); } catch (e) { fail(`Step ${r.i + 1} (${r.steps[r.i].skill}): ${e.message}`); return; }
+        r.id = arm.mod.motionState().skillId; r.ph = ph.then; motionUi(); return;
+      }
+      if (ph.kind === 'mode') {                        // look_around, explore
+        if (m.mode === ph.mode) { say(r.names[r.i]); return; }
+        if (!m.mode && ph.mode === 'look' && m.reason === 'look around done') { next(); return; }
+        held(m); return;
+      }
+      if (ph.kind === 'find') {
+        // it looks only while its own look around runs, or once just after that ended by itself: after any other hold
+        // (STOP, Esc, Space, a stop that has cleared since) it ends there, and never goes on to the next step by itself
+        const lookDone = !m.mode && m.reason === 'look around done';
+        if (m.mode !== 'look' && !lookDone) { held(m); return; }
+        const f = skSpot(ph.word);
+        if (f && f.id) { found(r, m, f); return; }
+        if (m.mode === 'look') { say(`find · looking for a ${ph.word} (look around ${ph.rounds} of 2)`); return; }
+        if (ph.rounds < 2) { ph.rounds++; try { arm.mod.startMode('look'); } catch (e) { fail(`Step ${r.i + 1} (find): ${e.message}`); } return; }
+        fail(`Step ${r.i + 1} (find): looked around twice and saw no ${ph.word} within reach${f && f.far ? ` (${f.far.id} is ${(f.farM * 100).toFixed(0)} cm from the arm's base)` : ''}. Holding here.`); return;
+      }
+      if (ph.kind === 'measure') {                     // the arm still at the aim: look for SK_MEASURE_MS
+        if (m.mode || m.reason || m.holds !== ph.holds) { held(m); return; }
+        const tNow = { ...ph.t, ...(skTrack(ph.t.id) || {}), id: ph.t.id };   // where the webcam puts it now (the frame may drift), by place if its label flipped
+        ph.looks.push(skMeasure(tNow));
+        if (performance.now() - ph.t0 < SK_MEASURE_MS) { say(`pick up · measuring ${ph.t.id} with the wrist camera and the 8x8 sensor…`); return; }
+        const L = skLock(tNow, ph.looks);
+        if (!L.ok) {
+          if (ph.wig.length) {                         // a small extra look: the pan a few degrees round from the aim
+            const dp = ph.wig.shift(), pose = { ...m.pose, shoulder_pan: ph.aim.shoulder_pan + dp * Math.PI / 180 };
+            start({ skill: 'pick_up', steps: [{ label: `looking again at ${ph.t.id} (pan ${dp > 0 ? '+' : ''}${dp}°)`, pose, grip: 'keep' }] }, null, { ...ph, kind: 'wiggle' });
+            return;
+          }
+          fail(`Step ${r.i + 1} (pick up): could not confirm ${ph.t.id} from the wrist: ${L.why}. Not grasping blind: holding here. Check it is in the wrist camera's view, then ask again.`); return;
+        }
+        let plan; try { plan = arm.mod.planSkill('pick_up', { ...L.target(), hoverFirst: ph.hover }); } catch (e) { fail(`Step ${r.i + 1} (pick up): ${L.say}; but ${e.message}`); return; }
+        start(plan, L.target, { kind: 'grasp', t: ph.t, lock: L });
+        say(`pick up · ${L.say}; grasping`); return;
+      }
+      // a planned skill: the aim, a look again, the grasp, any other skill
+      if (m.mode === 'skill' && m.skillId === r.id) {
+        const lab = m.skill ? m.skill.label : '';
+        if (lab === 'done' && (ph.kind === 'aim' || ph.kind === 'wiggle')) return;   // measuring comes next
+        say(ph.kind === 'grasp' ? `pick up · grasping ${ph.t.id}: ${lab}. ${ph.lock.say.replace(/^measured [^:]*: /, 'Measured: ')}` : ph.kind === 'aim' || ph.kind === 'wiggle' ? `pick up · ${lab}` : `${m.skill ? `${m.skill.name.replace('_', ' ')} · ${lab}` : ''}`);
+        return;
+      }
+      if (m.skillDone === r.id && !m.mode && !m.reason) {   // that step finished (and nothing held the arm since: no reason)
+        if (ph.kind === 'aim' || ph.kind === 'wiggle') { if (ph.kind === 'aim') ph.aim = { ...m.pose }; ph.kind = 'measure'; ph.t0 = performance.now(); ph.holds = m.holds; return; }
+        next(); return;
+      }
+      held(m);
     }, 200);
     return;
   }
-  // not armed: play the plan on the drawn arm only
+  // not armed: play the plan on the drawn arm only (nothing is measured; look_around and explore move the real arm only)
   const src = arm.mod.stats().src;
   if (src !== 'sim' && src !== 'manual') { skSay(`Not armed. The drawn arm follows ${src === 'usb' ? 'the real arm (USB)' : 'a live feed'}: Do it moves the real arm only once armed (Allow motion, then Arm); to see the plan on the drawn arm only, set Joint angles to Simulated.`, true); return; }
   const sim = SK.sim = { stop: false }, speed = 40;   // °/s on the drawn arm
@@ -3212,11 +3577,21 @@ $('skGo').addEventListener('click', () => {
     f();
   });
   (async () => {
+    const said = [];
     for (const [i, s] of steps.entries()) {
-      let plan; try { plan = arm.mod.planSkill(s.skill, s.target ? skObject(s.target) : null); } catch (e) { skSay(`Step ${i + 1} (${s.skill}): ${e.message}`, true); SK.sim = null; return; }
-      for (const st of plan.steps) { skSay(`Drawn arm only (not armed): step ${i + 1} of ${steps.length}, ${s.skill.replace('_', ' ')} · ${st.label}`); if (!await playTo(st.pose)) return; }
+      const pre = `Drawn arm only (not armed): step ${i + 1} of ${steps.length}, ${s.skill.replace('_', ' ')}`;
+      if (s.skill === 'look_around' || s.skill === 'explore') { said.push(`${s.skill.replace('_', ' ')} moves the real arm only`); continue; }
+      if (s.skill === 'find') {
+        const f = skSpot(s.target);
+        if (!(f && f.id)) { skSay(`${pre}: no ${s.target} within reach in the scene now (looking around needs the armed arm).`, true); SK.sim = null; return; }
+        SK.found = { id: f.id, class: f.class, position: f.position, size: f.size, ...(f.wristOnly ? { wristOnly: true } : {}) }; said.push(`found ${f.id}`); continue;
+      }
+      let plan, aim = null; const t = s.target ? skObject(s.target) : null;
+      try { if (s.skill === 'pick_up' && t) aim = skAimPlan(t); plan = arm.mod.planSkill(s.skill, t); } catch (e) { skSay(`Step ${i + 1} (${s.skill}): ${e.message}`, true); SK.sim = null; return; }
+      if (aim) for (const st of aim.steps) { skSay(`${pre} · ${st.label} (nothing is measured on the drawn arm)`); if (!await playTo(st.pose)) return; }
+      for (const st of plan.steps) { skSay(`${pre} · ${st.label}`); if (!await playTo(st.pose)) return; }
     }
-    SK.sim = null; skSay(`Played on the drawn arm: ${steps.map(s => s.skill.replace('_', ' ')).join(', ')}. Arm the real arm to do it for real.`);
+    SK.sim = null; skSay(`Played on the drawn arm: ${steps.map(s => s.skill.replace('_', ' ')).join(', ')}${said.length ? ` (${said.join('; ')})` : ''}. Arm the real arm to do it for real.`);
   })();
 });
 /* The control bar mirrors the cards' controls (World view card): it drives the same functions. */
@@ -3275,7 +3650,7 @@ $('armedStop').addEventListener('click', () => stopNow('STOP pressed (bar)'));
 $('mRelease').addEventListener('click', e => releaseClick(e, $('mRelease')));
 $('cbRelease').addEventListener('click', e => releaseClick(e, $('cbRelease')));
 function runMode(mode) { if (SK.run || SK.sim) skStopAll('Another control took over: the plan stopped.'); try { arm.mod.startMode(mode); } catch (e) { calSay(e.message || String(e), true); barSay(e.message || String(e), true); } motionUi(); }
-for (const [id, mode] of [['cbLook', 'look'], ['cbExplore', 'explore'], ['cbFollow', 'follow'], ['cbSweep', 'sweep'], ['mSweep', 'sweep']]) $(id).addEventListener('click', () => runMode(mode));
+for (const [id, mode] of [['cbLook', 'look'], ['cbExplore', 'explore'], ['cbFollow', 'follow'], ['cbWFollow', 'wristfollow'], ['cbSweep', 'sweep'], ['mSweep', 'sweep']]) $(id).addEventListener('click', () => runMode(mode));
 /* Back off (arm.js): after the 8x8 stop holds for something in front of the gripper, the arm retraces its last move, so
    a move can start again. Like any arm control it ends a running plan; why it cannot goes to the status lines. */
 async function backOffClick(fromAsk) {
@@ -3320,7 +3695,11 @@ $('cbDepth').addEventListener('change', async e => {
   for (const id of ['wDepth', 'wCloud']) if ($(id).checked !== on) { $(id).checked = on; $(id).dispatchEvent(new Event('change')); }
   motionUi();
 });
-for (const [id, mode] of [['mLook', 'look'], ['mExplore', 'explore'], ['mFollow', 'follow']]) $(id).addEventListener('click', () => runMode(mode));
+for (const [id, mode] of [['mLook', 'look'], ['mExplore', 'explore'], ['mFollow', 'follow'], ['mWFollow', 'wristfollow']]) $(id).addEventListener('click', () => runMode(mode));
+// mirror webcam (paint, rawPaint): remembered; phones have no bar, so there it sits by the camera picker
+$('cbMirror').checked = mirrorCam;
+$('cbMirror').addEventListener('change', e => { mirrorCam = e.target.checked; lsSet('fasteyes.mirror', mirrorCam ? '' : '0'); pickPt = null; });
+if (MOBILE) $('camRow').append($('cbMirrorLbl'));
 $('mSpeed').addEventListener('input', () => { $('mSpeedV').textContent = $('mSpeed').value; if (arm.mod) arm.mod.setSpeed(+$('mSpeed').value); });
 /* Esc stops (hold) anywhere while the arm is armed or arming; Space too, except in a text box, where it types a space
    (the Ask box: "pick up the cat" could not be typed while the arm held). */
@@ -3331,6 +3710,21 @@ window.addEventListener('blur', () => { if ($('stBlur').checked) stopNow('the pa
 // controls that open a chooser or a file dialog take the keyboard away: hold first
 document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select, input[type=file], #tofConnect, #armConnect, #cbConnect, #cbTofConn, #btnScreen, #btnFile, #btnCam, #btnCam2, #wRecal')) stopNow('a menu or chooser was opened'); }, true);
 $('armCalForget').addEventListener('click', () => { if (arm.mod) { try { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } catch (err) { calSay(err.message || String(err), true); } } });
+/* Flash on stop (Stops, off by default; round 14, Joel): arm.js calls stopFlash the moment a hold stops a motion (any
+   stop, STOP, Esc), after the hold is in place. The whole window goes white for 150 ms with the hold's time to the
+   millisecond, so a slow-motion video of the hand, the screen and the arm shows when the stop was decided, and the
+   bar says it. The console gets the time either way. Nothing here reads the layout: the white shows in the next frame. */
+let stopFlashOff = 0;
+function stopFlash(reason, { t } = {}) {
+  const d = new Date(Date.now() - (t != null ? Math.max(0, performance.now() - t) : 0));
+  const at = `${d.toLocaleTimeString([], { hour12: false })}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+  console.info(`stop at ${at}: ${reason}`);
+  if (!$('stFlash').checked) return;
+  const f = $('stopFlash'); f.textContent = `STOP ${at}`; f.hidden = false;
+  clearTimeout(stopFlashOff); stopFlashOff = setTimeout(() => { f.hidden = true; }, 150);
+  $('cbMsg').textContent = `Stop at ${at}: ${reason}`; $('cbMsg').classList.remove('err'); barMsgUntil = Date.now() + 2000;   // 2 s, then the live status again
+}
+const stopFlashT = setInterval(() => { if (arm.mod && arm.mod.onHold) { arm.mod.onHold(stopFlash); clearInterval(stopFlashT); } }, 500);   // once the arm is loaded
 
 $('btnCam').addEventListener('click', () => { remember('cam', true); startStream('cam'); });
 $('btnRun').addEventListener('click', () => { if (active === 'main' && running) pauseMain(); else resumeMain(); });

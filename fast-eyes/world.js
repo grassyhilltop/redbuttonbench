@@ -18,7 +18,32 @@ export const WORLD_MODELS = {
   pose: { name: 'YOLO26n-pose, 640×384', files: ['models/yolo26n-pose-640x384.onnx'], bytes: 12018579, w: 640, h: 384 },
   depth: { name: 'Depth Anything V2 Small (fp16)', bytes: 49642442,
            files: ['models/depth-anything-v2-small-fp16.onnx.partaa', 'models/depth-anything-v2-small-fp16.onnx.partab'] },
+  // Apple's Depth Pro 2 S (Nov 2026; research-only licence, see models/): metric inverse depth, steady from frame to frame
+  // (each run also attends to the last 3 depth frames, kept on the GPU). WebGPU only. The ONNX is obraia's conversion of
+  // Apple's own streaming step (hf.co/obraia/depthpro2-s-onnx-webgpu), unchanged; the weights split in two for Pages.
+  dp2: { name: 'Depth Pro 2 S (fp16, 4-frame memory)', w: 672, h: 384, graph: 'models/depthpro2-s_384x672_w4_fp16_mha.onnx', graphBytes: 966338,
+         data: 'depthpro2-s_384x672_w4_fp16_mha.onnx.data', bytes: 48801514,
+         files: ['models/depthpro2-s_384x672_w4_fp16_mha.onnx.data.partaa', 'models/depthpro2-s_384x672_w4_fp16_mha.onnx.data.partab'] },
+  // its focal-length network (christianengel's ONNX of apple/DepthPro2-focal): run on a few frames when no tag has
+  // measured the camera, so the depth is in metres without a tag; the estimate is remembered for that camera
+  dp2focal: { name: 'Depth Pro 2 focal length (fp16)', bytes: 52689803,
+              files: ['models/depthpro2-focal-384x672-fp16.onnx.partaa', 'models/depthpro2-focal-384x672-fp16.onnx.partab', 'models/depthpro2-focal-384x672-fp16.onnx.partac'] },
 };
+const DP2_LAYERS = [5, 7, 9, 11];
+const DP2_STATE = { filled: [4, 32], ...Object.fromEntries(DP2_LAYERS.flatMap(l => [[`keys_${l}`, [1, 6, 4032, 64]], [`values_${l}`, [1, 6, 4032, 64]], [`prefixes_${l}`, [4, 5, 384]]])) };
+const DP2_STALE_MS = 1500;         // a gap this long (tab hidden, depth paused) starts the 4-frame memory afresh
+const FOCAL_SAMPLES = 5;           // focal-length estimates (one every 10th depth run) whose median is used
+// float16 <-> float32 (the model's input and output are float16)
+const f2h = (() => { const f = new Float32Array(1), u = new Uint32Array(f.buffer);
+  return v => { f[0] = v; const x = u[0], s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 0xff) - 112, m = x & 0x7fffff;
+    if (e <= 0) return s; if (e >= 31) return s | 0x7c00; const h = s | (e << 10) | (m >>> 13); return (m & 0x1000) ? h + 1 : h; }; })();
+const F16_OF_BYTE = Uint16Array.from({ length: 256 }, (_, i) => f2h(i / 255));
+let H2F = null;
+function halfToFloat(a) {
+  if (!(a instanceof Uint16Array)) return Float32Array.from(a);      // a Float16Array: already numbers
+  if (!H2F) { H2F = new Float32Array(65536); for (let h = 0; h < 65536; h++) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023; H2F[h] = e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15); } }
+  const o = new Float32Array(a.length); for (let i = 0; i < a.length; i++) o[i] = H2F[a[i]]; return o;
+}
 const ARUCO = ['cv.js', 'aruco.js', 'dictionaries/apriltag_36h11.js'].map(f => `https://cdn.jsdelivr.net/npm/js-aruco2@2.0.0/src/${f}`);
 export const DEPTH_SIZES = { s: [364, 210], m: [476, 266], l: [644, 364] };     // width, height: multiples of 14
 const KP = ['nose', 'left eye', 'right eye', 'left ear', 'right ear', 'left shoulder', 'right shoulder', 'left elbow',
@@ -41,7 +66,7 @@ const now = () => performance.now();
 let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
-  opt: { depthEvery: 2, depthSize: 'm', tagSide: 0.16, camH: 1.2, staticS: 1.5, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90,
+  opt: { depthEvery: 2, depthSize: 'm', depthModel: 'dp2', tagSide: 0.16, camH: 1.2, staticS: 1.5, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90,
     pointScale: 1, pointAlpha: 0.9, cloudStep: 2, maskPeople: false, poseTiles: 0 },
   objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
@@ -127,7 +152,8 @@ export async function init(apiIn, elIn) {
   api = apiIn; el = elIn;
   setupScene();
   el.hud.addEventListener('click', () => { S.hudFull = !S.hudFull; hud(); });
-  api.status(`World view: downloading ${WORLD_MODELS.pose.name} (${(WORLD_MODELS.pose.bytes / 1e6).toFixed(1)} MB) and ${WORLD_MODELS.depth.name} (${(WORLD_MODELS.depth.bytes / 1e6).toFixed(1)} MB)…`);
+  const dm = depthWanted() === 'dp2' ? WORLD_MODELS.dp2 : WORLD_MODELS.depth;
+  api.status(`World view: downloading ${WORLD_MODELS.pose.name} (${(WORLD_MODELS.pose.bytes / 1e6).toFixed(1)} MB) and ${dm.name} (${(dm.bytes / 1e6).toFixed(1)} MB)…`);
   await api.ensureRuntime();
   const [pw, ph] = [WORLD_MODELS.pose.w, WORLD_MODELS.pose.h];
   const pose = await makeSession(WORLD_MODELS.pose, () => ({ images: new api.ort.Tensor('float32', new Float32Array(3 * pw * ph), [1, 3, ph, pw]) }));
@@ -148,7 +174,8 @@ export function setOptions(o) {
   Object.assign(S.opt, o);
   if (o.tagSide && o.tagSide !== before.tagSide && S.calib && S.calib.mode === 'tag') resetCalibration();
   if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
-  if (o.depthSize && o.depthSize !== before.depthSize) { S.disp = null; }
+  if (o.depthSize && o.depthSize !== before.depthSize && S.depthKind === 'dav2') { S.disp = null; }
+  if (o.depthModel && o.depthModel !== before.depthModel && S.depth && depthWanted() !== S.depthKind) dropDepth();   // switched model: the new one loads below
   zoneDirty = true;
   if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; manAlpha(1); }   // no scene points: solid mannequins
   if (S.opt.maskPeople) manAlpha(1);
@@ -156,25 +183,81 @@ export function setOptions(o) {
   if (S.opt.depthOn && !S.depth && !S.depthLoading && S.loaded) loadDepth();
   if (!S.opt.depthOn && before.depthOn) { S.disp = null; S.fit = S.calib && S.calib.mode === 'tag' ? S.fit : null; }
 }
+/* Which depth model: Depth Pro 2 S needs WebGPU (float16 attention); without it, Depth Anything V2 Small. */
+function depthWanted() { return S.opt.depthModel === 'dav2' || S.dp2Failed || !navigator.gpu || !api.epOrder().includes('webgpu') ? 'dav2' : 'dp2'; }
+function dropDepth() {
+  const s = S.depth; S.depth = null; S.depthKind = ''; dp2Reset(); S.disp = null;
+  if (S.fit && !(S.calib && S.calib.mode === 'tag')) S.fit = null;
+  if (s) api.lock.run(() => s.release()).catch(() => {});
+}
 /* The depth model (50 MB) loads only when it is switched on. */
 async function loadDepth() {
   S.depthLoading = true;
-  const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
+  const want = depthWanted();
   try {
-    const depth = await makeSession(WORLD_MODELS.depth, () => ({ pixel_values: new api.ort.Tensor('float32', new Float32Array(3 * dw * dh), [1, 3, dh, dw]) }));
-    S.depth = depth.sess; S.depthEp = depth.ep; S.err = '';
-    api.status(`World view: depth model ready on ${api.ep2name(depth.ep)}.`);
-  } catch (e) { S.err = `Depth model did not load (${e.message || e}).`; }
+    if (want === 'dp2') {
+      const m = WORLD_MODELS.dp2;
+      const [g, data] = await Promise.all([api.fetchInto([m.graph], m.graphBytes, `${m.name} (graph)`), api.fetchInto(m.files, m.bytes, m.name)]);
+      const outs = Object.keys(DP2_STATE).map(k => k + '_out');
+      api.status(`World view: compiling ${m.name} for ${api.ep2name('webgpu')}…`);
+      const sess = (await api.gpuGuard('webgpu', api.lock.run(() => api.ort.InferenceSession.create(g, { executionProviders: ['webgpu'], graphOptimizationLevel: 'all',
+        externalData: [{ path: m.data, data }], preferredOutputLocation: Object.fromEntries(outs.map(o => [o, 'gpu-buffer'])) })), `creating the ${m.name} session`)).value;
+      S.depth = sess; S.depthKind = 'dp2';
+      const grey = new Uint16Array(3 * m.w * m.h).fill(F16_OF_BYTE[128]);
+      for (let i = 0; i < 2; i++) await api.gpuGuard('webgpu', dp2Run(grey), `first run of ${m.name}`);
+      dp2Reset();
+      S.depthEp = 'webgpu'; S.err = '';
+    } else {
+      const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
+      const depth = await makeSession(WORLD_MODELS.depth, () => ({ pixel_values: new api.ort.Tensor('float32', new Float32Array(3 * dw * dh), [1, 3, dh, dw]) }));
+      S.depth = depth.sess; S.depthEp = depth.ep; S.depthKind = 'dav2'; S.err = '';
+    }
+    S.disp = null;
+    api.status(`World view: depth model ready (${S.depthKind === 'dp2' ? WORLD_MODELS.dp2.name : WORLD_MODELS.depth.name}) on ${api.ep2name(S.depthEp)}.`);
+  } catch (e) {
+    if (S.depth) dropDepth();
+    S.err = `Depth model did not load (${e.message || e}).`;
+    if (want === 'dp2') { S.dp2Failed = String(e.message || e); S.err += ' Falling back to Depth Anything V2 Small.'; S.depthLoading = false; return loadDepth(); }
+  }
   S.depthLoading = false;
 }
+/* Depth Pro 2's 4-frame memory: the keys, values and prefixes of its temporal attention, fed back each run (on the GPU).
+   A reset while a run uses the memory (a new source, Recalibrate, stop: resetCalibration) leaves it to that run, which
+   frees it when it ends: its GPU buffers are that run's inputs (r14 test, 7 Dec: the reset used to free them mid-run and
+   the run then read the memory as null, a TypeError that stopped the analysis on a YouTube hand-off). */
+const dp2Free = st => { if (st) for (const t of Object.values(st)) if (t && t.location === 'gpu-buffer') { try { t.dispose(); } catch (e) { /* already gone */ } } };
+function dp2Reset() {
+  if (S.dpState !== S.dpUsing) dp2Free(S.dpState);
+  S.dpState = null; S.dpLast = 0;
+}
+async function dp2Run(frame16) {
+  const { w, h } = WORLD_MODELS.dp2, ort = api.ort;
+  if (!S.dpState) S.dpState = Object.fromEntries(Object.entries(DP2_STATE).map(([k, s]) => [k, new ort.Tensor('float16', new Uint16Array(s.reduce((a, b) => a * b, 1)), s)]));
+  const sess = S.depth, st = S.dpState, feeds = { frame: new ort.Tensor('float16', frame16, [1, 3, h, w]), ...st };
+  S.dpUsing = st; let res;
+  try { res = await api.lock.run(() => sess.run(feeds)); }
+  catch (e) { S.dpUsing = null; if (S.dpState !== st) dp2Free(st); throw e; }
+  S.dpUsing = null;
+  const r = res.value;
+  if (S.depth !== sess || S.dpState !== st) {          // the model dropped, or the memory started afresh, while it ran
+    for (const k of Object.keys(DP2_STATE)) try { r[k + '_out'].dispose(); } catch (e) { /* gone */ }
+    if (S.dpState !== st) dp2Free(st);                  // reset meanwhile: freed now that the run is done with it
+    return res;
+  }
+  S.dpState = Object.fromEntries(Object.keys(DP2_STATE).map(k => [k, r[k + '_out']]));
+  dp2Free(st);
+  S.dpLast = now();
+  return res;
+}
 export function resetCalibration() {
+  dp2Reset(); S.fEst = null;
   S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
   S.fit = null; S.tracks = []; S.objs = []; S.bg = null; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
   S.tilt = null; S.tiltBuf = null; S.tiltInfo = null;
 }
 // (the source changing also comes through here: the scene points' memory and the camera-motion reference go with it)
-export function stop() { S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
-export function release() { for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.loaded = false; }
+export function stop() { dp2Reset(); S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
+export function release() { dp2Reset(); focalDrop(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.loaded = false; }
 
 /* ---------- per frame ---------- */
 const poseCanvas = document.createElement('canvas'), pctx = poseCanvas.getContext('2d', { willReadFrequently: true });
@@ -200,10 +283,13 @@ export async function frame(src, W, H, T, det) {
   T.wPose = now() - t; rec('pose', T.wPose); rec('poseInf', T.wPoseInf);
   if (S.calib && S.calib.mode !== 'tag') { tiltLines(ppl); if (S.frameN % 15 === 0) estimateTilt(); }
   camMotion(src, W, H, ppl);         // is the webcam itself moving? (4 times a second, well under a millisecond)
-  // 3. depth, every Nth frame
+  // 3. depth, every Nth frame; not while the model loads (Depth Pro 2's two first runs) or while a Depth Pro 2 run is
+  // still going (another frame's): two runs fed the same memory, the first one's end freed it while the second still
+  // had it as inputs, and its outputs got the same GPU buffers, a WebGPU error that stopped the analysis at its second
+  // frame (r14 test, 7 Dec: head_check with the camera started while the model compiled)
   T.wDepth = 0;
-  if (S.depth && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
-    t = now(); await runDepth(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
+  if (S.depth && !S.depthLoading && !(S.depthKind === 'dp2' && S.dpUsing) && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
+    t = now(); await (S.depthKind === 'dp2' ? runDepthDP2 : runDepth)(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
     if (!S.opt.depthOn) S.disp = null;   // switched off while the model ran: setOptions has already hidden the points and dropped the fit
     else {
       S.depthRuns.push(now()); while (S.depthRuns.length && now() - S.depthRuns[0] > 3000) S.depthRuns.shift();
@@ -235,7 +321,12 @@ function memSet(k, v) { try { if (k) localStorage.setItem(k, JSON.stringify(v));
 function intrinsics(W, H, f) {
   let hfov = ASSUMED_HFOV, src = 'assumed';
   if (f) { hfov = 2 * Math.atan(W / 2 / f) * 180 / Math.PI; src = 'tag'; }
-  else { const r = memGet(camKey(W, H)); if (r && r.hfov > 30 && r.hfov < 120) { hfov = r.hfov; src = `remembered from a tag on ${r.at}`; } }
+  else {
+    const r = memGet(camKey(W, H)), e = memGet(camKey(W, H) && camKey(W, H) + '|est');
+    if (r && r.hfov > 30 && r.hfov < 120) { hfov = r.hfov; src = `remembered from a tag on ${r.at}`; }
+    else if (S.fEst && S.fEst.done && S.fEst.W === W && S.fEst.H === H) { hfov = S.fEst.hfov; src = 'estimated by Depth Pro 2'; }
+    else if (e && e.hfov > 30 && e.hfov < 120 && S.opt.depthModel === 'dp2') { hfov = e.hfov; src = `estimated by Depth Pro 2 on ${e.at}`; }
+  }
   return { W, H, cx: W / 2, cy: H / 2, f: f || (W / 2) / Math.tan(hfov * Math.PI / 360), measured: !!f, hfov, src };
 }
 
@@ -306,8 +397,55 @@ async function runDepth(src, W, H, T) {
   const res = await api.lock.run(() => S.depth.run({ pixel_values: new api.ort.Tensor('float32', depthIn, [1, 3, dh, dw]) }));
   T.wDepthInf = now() - t - res.waited; rec('depthInf', T.wDepthInf);
   const d = res.value.predicted_depth;
-  S.disp = d.data; S.dH = d.dims[1]; S.dW = d.dims[2]; S.dispFrame = S.frameN;
+  S.disp = d.data; S.dH = d.dims[1]; S.dW = d.dims[2]; S.dispFrame = S.frameN; S.dispKind = 'dav2';
 }
+/* Depth Pro 2 S: the frame squeezed to 672x384 (a 16:9 frame by 1.6% vertically), RGB in [0, 1] as float16; out comes
+   inverse depth over the focal length, 1/z = inv * 672 / f672 (f672: the focal length in pixels of the 672-wide frame). */
+let dp2In = null;
+async function runDepthDP2(src, W, H, T) {
+  const { w: dw, h: dh } = WORLD_MODELS.dp2;
+  if (depthCanvas.width !== dw || depthCanvas.height !== dh) { depthCanvas.width = dw; depthCanvas.height = dh; }
+  dctx.drawImage(src, 0, 0, W, H, 0, 0, dw, dh);
+  const px = dctx.getImageData(0, 0, dw, dh).data, n = dw * dh;
+  if (!dp2In) dp2In = new Uint16Array(3 * n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) { dp2In[i] = F16_OF_BYTE[px[j]]; dp2In[n + i] = F16_OF_BYTE[px[j + 1]]; dp2In[2 * n + i] = F16_OF_BYTE[px[j + 2]]; }
+  if (S.dpLast && now() - S.dpLast > DP2_STALE_MS) dp2Reset();
+  const t = now();
+  const res = await dp2Run(dp2In);
+  T.wDepthInf = now() - t - res.waited; rec('depthInf', T.wDepthInf);
+  const d = res.value.inverse_depth;
+  S.disp = halfToFloat(d.data); S.dH = d.dims[1]; S.dW = d.dims[2]; S.dispFrame = S.frameN; S.dispKind = 'dp2';
+  focalStep(px, dw, dh, W, H);
+}
+/* The focal length when no tag measured it (and none is remembered): Depth Pro 2's focal network on FOCAL_SAMPLES frames
+   (every 10th depth run), median, remembered for this camera. Without it the depth is in metres only up to the assumed
+   65 degree field of view. The network loads once (53 MB) and is released after. */
+async function focalStep(px, dw, dh, W, H) {
+  const fsrc = S.K && S.K.src;
+  if (!S.calib || S.calib.mode === 'tag' || !fsrc || fsrc !== 'assumed' || S.opt.depthModel !== 'dp2') return;
+  const fe = S.fEst || (S.fEst = { n: 0, f: [], busy: false, sess: null, failed: false, W, H });
+  if (fe.busy || fe.failed || fe.W !== W || fe.H !== H || (fe.n++ % 10) !== 0) return;
+  fe.busy = true;
+  try {
+    if (!fe.sess) {
+      const m = WORLD_MODELS.dp2focal, buf = await api.fetchInto(m.files, m.bytes, m.name);
+      fe.sess = (await api.gpuGuard('webgpu', api.lock.run(() => api.ort.InferenceSession.create(buf, { executionProviders: ['webgpu'], graphOptimizationLevel: 'all' })), `creating the ${m.name} session`)).value;
+    }
+    const n = dw * dh, x = new Float32Array(3 * n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) { x[i] = px[j] / 255; x[n + i] = px[j + 1] / 255; x[2 * n + i] = px[j + 2] / 255; }
+    const r = (await api.lock.run(() => fe.sess.run({ pixel_values: new api.ort.Tensor('float32', x, [1, 3, dh, dw]) }))).value;
+    const f672 = r.f_px.data[0];
+    if (f672 > 150 && f672 < 3000) fe.f.push(f672);
+    if (fe.f.length >= FOCAL_SAMPLES && S.fEst === fe) {
+      const hfov = 2 * Math.atan(dw / 2 / median(fe.f)) * 180 / Math.PI;
+      fe.hfov = +hfov.toFixed(1); fe.done = true; focalDrop();
+      memSet(camKey(W, H) && camKey(W, H) + '|est', { hfov: fe.hfov, at: new Date().toISOString().slice(0, 10) });
+      if (S.calib && S.calib.mode !== 'tag' && S.K && S.K.src === 'assumed') { S.K = intrinsics(W, H, null); S.calib.f = S.K.f; S.calib.hfov = S.K.hfov; S.calib.fSrc = S.K.src; zoneDirty = true; resetView(); }
+    }
+  } catch (e) { fe.failed = true; S.err = `Focal-length network failed (${e.message || e}); the depth uses the assumed field of view.`; focalDrop(); }
+  fe.busy = false;
+}
+function focalDrop() { const fe = S.fEst; if (fe && fe.sess) { const s = fe.sess; fe.sess = null; api.lock.run(() => s.release()).catch(() => {}); } }
 
 /* Disparity (relative inverse depth) near a pixel of the analysed frame: the 70th percentile of a small window, so a
    joint on a limb's edge reads the limb rather than the wall behind it (nearer = larger disparity). */
@@ -476,6 +614,30 @@ function fitDepth(W, H, ppl) {
     for (const s of S.tof.samples(S.K)) { const d = dispAt(s.u, s.v, W, H, 2); if (d > 0) pts.push([d, 1 / s.z, s.z]); }
     const f = fitAB(pts);
     if (f) { S.fit = { ...f, how: 'tof', stale: false }; return; }
+  }
+  // no tag, Depth Pro 2: the depth is metric already (1/z = inv * W / f, f the focal length of the full frame, as the
+  // network's frame spans its whole width); the floor or table plane then gives the tilt and the camera's height in metres
+  if (S.dispKind === 'dp2') {
+    S.fit = { a: W / S.K.f, b: 0, n: 0, err: NaN, terms: 1, how: 'model', stale: false };
+    const K = S.K, mp = [];
+    for (let v = H * 0.6; v < H * 0.98; v += H / 40) for (let u = W * 0.04; u < W * 0.96; u += W / 48) {
+      if (inBox(u, v)) continue; const z = zFromDisp(dispAt(u, v, W, H, 0)); if (!(z > 0.1 && z < 30)) continue;
+      mp.push([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]);
+    }
+    if (!S.plane.n && mp.length > 30) {
+      const pl = ransacPlane(mp);
+      if (pl && pl.inliers > 0.35) { S.plane.normals.push(pl.n); S.plane.found++; }
+      if (S.plane.normals.length >= 8) {
+        const n = unit([median(S.plane.normals.map(q => q[0])), median(S.plane.normals.map(q => q[1])), median(S.plane.normals.map(q => q[2]))]);
+        S.plane.n = n; setPlaneFrame(n); S.calib.plane = `found in the depth (${S.plane.found} of ${S.plane.normals.length} maps)`; resetView();
+      }
+    }
+    if (S.plane.n && mp.length > 30) {
+      const n = S.calib.nrm, tol = 0.04 * median(mp.map(p => p[2])), hs = mp.map(p => -dot(n, p)).filter(x => x > 0), h0 = median(hs);
+      const h = median(hs.filter(x => Math.abs(x - h0) < tol));   // the plane's own points, not things standing on it
+      if (h > 0.05 && h < 6) { const c = S.calib; c.hEst = c.hFrom === 'plane' && c.hEst ? 0.8 * c.hEst + 0.2 * h : h; c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true; }
+    }
+    return;
   }
   // no tag: relative points in the lower band of the image (z_rel = 1/d)
   const K = S.K, pts = [];
@@ -876,7 +1038,7 @@ function lift(ppl, W, H) {
     const visj = j => kp[3 * j + 2] > VIS_MIN;
     const sit = [11, 12, 13, 14, 15, 16].every(visj) && (pxd(11, 13) + pxd(12, 14)) < 0.55 * (pxd(13, 15) + pxd(14, 16));
     p.zFrom = 'depth';
-    if (!flat && S.calib.mode !== 'tag' && isFinite(zp)) {
+    if (!flat && S.calib.mode !== 'tag' && !(S.fit && S.fit.how === 'model') && isFinite(zp)) {
       // (tilted camera: the ankle's ray meets the floor 8 cm up at F = r (h - 8 cm) / (-n.r); the hips are 0.82 m up from
       // there, so nearer the camera by 0.82 n_z; level, n_z is 0 and this is the row formula)
       const an = [15, 16].filter(j => kp[3 * j + 2] > 0.5), h = S.calib.camHeight, nA = S.calib.nrm || [0, -1, 0];
@@ -912,7 +1074,7 @@ function lift(ppl, W, H) {
     p.sitting = sit;
   }
   // no tag: when someone's feet are in view, the floor is 8 cm below their ankles (that sets the camera's height above it)
-  if (S.calib.mode !== 'tag' && !(S.fit && S.fit.how === 'floor')) {
+  if (S.calib.mode !== 'tag' && !(S.fit && S.fit.how === 'floor') && !(S.fit && S.fit.how === 'model' && S.calib.hFrom === 'plane')) {
     const hs = [];
     for (const p of ppl) if (p.q) for (const j of [15, 16]) if (p.q[j] && p.kp[3 * j + 2] > 0.5) hs.push(0.08 - dot(S.calib.nrm, p.q[j]));
     if (hs.length) {
@@ -1380,6 +1542,7 @@ export function armHost() {
         // which zone set tofNear (so a hold names it), and where the stop looks: 'narrow' watches only tofStopN zones
         tofNearZone: g.live ? g.nearZone || null : null, tofRegion: g.region || null, tofStopN: g.live ? g.stopN : null,
         hand: handNearGripper(), handLive: now() - (S.wristWatchT ?? -1e9) < 1000,
+        handDist: wristHandNow() ? wristHandNow().d : null, handBox: wristHandNow() ? wristHandNow().box : null,   // Follow hand's own hand stop (any range)
         personInReach: S.arm && S.arm.reachAlert() ? 'a joint inside the ring' : null,
         peopleLive: now() - (S.poseT ?? -1e9) < 1000 && !!(S.calib && S.calib.Rw) && !!(S.arm && S.arm.reachLive && S.arm.reachLive()),   // the reach check can fire
         handTargetLive: now() - (S.handsMainT ?? -1e9) < 1500 };
@@ -1387,8 +1550,12 @@ export function armHost() {
     tofBaseline: () => (S.tof && S.tof.where() === 'wrist' && S.tof.setBaseline ? S.tof.setBaseline() : -1),   // -1: nothing learned (sensor off, not on the wrist, or not reporting)
     tofSweep: (on, how) => (S.tof && S.tof.sweep ? S.tof.sweep(on, how) : -1),   // while the gripper opens and closes: the jaws' path lowers the stop's floors (-2: undone)
     tofSweepLeg: i => (S.tof && S.tof.sweepLeg ? S.tof.sweepLeg(i) : 0),          // which pass, every tick (the sweep's heartbeat)
-    // "follow my hand": the webcam's first hand, x and y in -1..1 of the frame, pinch 0 (closed) .. 1 (open)
-    handTarget: () => S.handTeleop && now() - S.handTeleop.t < 400 ? S.handTeleop : null };
+    tofSweepReuse: (id, learnId) => (S.tof && S.tof.reuseSweep ? S.tof.reuseSweep(id, learnId) : { ok: false, why: 'the 8x8 sensor is not on' }),   // at arming: the last sweep again, if the 8x8 learned the same jaws
+    tofSweepKept: id => (S.tof && S.tof.sweepKept ? S.tof.sweepKept(id) : 'the 8x8 sensor is not on'),   // released: '' while that sweep is still kept for the next arming, else why not
+    // Hand control: the webcam's first hand, x and y in -1..1 of the frame (as the camera gives it), open: how open (handOpen)
+    handTarget: () => S.handTeleop && now() - S.handTeleop.t < 400 ? S.handTeleop : null,
+    // Follow hand: the wrist camera's biggest hand ({ t, u, v, box, d, n }: setWristHands), null when none for 0.5 s
+    wristHand: () => wristHandNow() };
 }
 function project(w) {               // world point -> pixel of the analysed frame (null behind the camera)
   if (!S.calib || !S.calib.Rw || !S.K) return null;
@@ -1468,15 +1635,24 @@ export function clearMap() { if (S.map) S.map.clear(); }
 /* ---------- hands with fingers (MediaPipe landmarks) ---------- */
 const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
 let handLines = null;
+/* How open a hand is (Hand control's open hand / fist): the four fingertips' mean distance from the wrist over the palm's
+   length (wrist to the middle finger's knuckle). From the hand's metric 3D landmarks when it has them (a fist pointed at
+   the camera reads the same), else from the image. About 1.8 open, under 1.1 as a fist; null without landmarks. */
+function handOpen(h) {
+  const p = h && h.world && h.world.length === 21 ? h.world : h && h.px;
+  if (!p || p.length !== 21) return null;
+  const d = (a, b) => Math.hypot(p[a][0] - p[b][0], p[a][1] - p[b][1], (p[a][2] || 0) - (p[b][2] || 0)), palm = d(0, 9);
+  return palm > 1e-6 ? (d(8, 0) + d(12, 0) + d(16, 0) + d(20, 0)) / 4 / palm : null;
+}
 function camDirToWorld(v) { const R = S.calib.Rw; return [dot(R[0], v), dot(R[1], v), dot(R[2], v)]; }
 /* The webcam's hands: each is attached to the wrist of the body it belongs to (the pose wrist nearest its own wrist in
    the image, within 12% of the frame width), its fingers laid out from MediaPipe's metric landmarks (camera axes)
    turned into the world frame. A hand with no body nearby is placed at the body-size distance of its own span. */
 export function setHands(hands) {
   S.hands3d = []; S.handsMainT = now();
-  if (hands && hands.length && S.K) {             // the first hand steers "follow my hand" (moving your hand right turns the arm to your right)
-    const h = hands[0], span = Math.hypot(h.px[9][0] - h.px[0][0], h.px[9][1] - h.px[0][1]) || 1, pinch = Math.hypot(h.px[4][0] - h.px[8][0], h.px[4][1] - h.px[8][1]) / span;
-    S.handTeleop = { x: -Math.max(-1, Math.min(1, (h.px[9][0] / S.K.W - 0.5) * 2)), y: Math.max(-1, Math.min(1, (h.px[9][1] / S.K.H - 0.5) * 2)), pinch: Math.max(0, Math.min(1, (pinch - 0.15) / 0.85)), t: now() };
+  if (hands && hands.length && S.K) {             // the first hand steers Hand control (moving your hand right turns the arm to your right)
+    const h = hands[0];                            // the frame as the camera gives it (the page may show it mirrored: never these numbers)
+    S.handTeleop = { x: -Math.max(-1, Math.min(1, (h.px[9][0] / S.K.W - 0.5) * 2)), y: Math.max(-1, Math.min(1, (h.px[9][1] / S.K.H - 0.5) * 2)), open: handOpen(h), t: now() };
   }
   if (!hands || !S.calib || !S.calib.Rw || !S.K) return;
   for (const h of hands) {
@@ -1505,21 +1681,30 @@ function drawHands3d() {
   handLines.geometry.setFromPoints(pts); dirty = true;
 }
 /* The wrist camera's hands: placed in 3D at the 8x8 sensor's distance along the ray to the hand's middle; a hand
-   closer than 35 cm to the gripper raises the flag that scripted motion stops on. */
+   closer than 35 cm to the gripper raises the flag that scripted motion stops on. Follow hand (S.wristHand) gets the
+   biggest hand's middle (u, v: tangents of its angle off the camera's axis, x right, y down), how much of the picture
+   the biggest box fills (0-1, its wider side), and the nearest hand's distance at any range. */
 export function setWristHands(hands, W, H) {
   S.wristHands3d = []; S.handNear = null; S.wristWatchT = now();     // called on every check, also with no hands (watching)
+  S.wristHand = null;
   if (!hands || !hands.length) { drawHands3d(); return; }
   // the distance needs only the wrist camera and the sensor; the arm's pose (to draw the hand in 3D) is optional
   const P = S.tof && S.tof.where() === 'wrist' && S.arm && S.arm.wristPose();
   const rays = S.tof && S.tof.where() === 'wrist' ? S.tof.zoneRays() : [], f = (W / 2) / Math.tan((S.opt.wristHfov || 90) * Math.PI / 360);
+  const wh = { t: now(), u: 0, v: 0, box: 0, d: null, n: hands.length };
   for (const h of hands) {
+    const xs = h.px.map(p => Math.max(0, Math.min(W, p[0]))), ys = h.px.map(p => Math.max(0, Math.min(H, p[1])));
+    const x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys), box = Math.max((x2 - x1) / W, (y2 - y1) / H);
+    if (box >= wh.box) Object.assign(wh, { box, u: ((x1 + x2) / 2 - W / 2) / f, v: ((y1 + y2) / 2 - H / 2) / f });
     const c = h.px[9], dir = unit([(c[0] - W / 2) / f, (c[1] - H / 2) / f, 1]);
-    let best = null; for (const r of rays) { const d = dot(r.dir, dir); if (d > 0.99 && (!best || d > best.c)) best = { c: d, r }; }
+    // a zone the 8x8 learned as the gripper or its edge, reading within 20 cm, may be seeing the jaws: not the hand's distance
+    let best = null; for (const r of rays) { if (r.grip && r.p[2] < 0.2) continue; const d = dot(r.dir, dir); if (d > 0.99 && (!best || d > best.c)) best = { c: d, r }; }
     // no sensor reading there: the hand's own span gives the distance
     const span = Math.hypot(h.px[9][0] - h.px[0][0], h.px[9][1] - h.px[0][1]);
     const spanDist = span > 8 ? f * 0.095 / span / dir[2] : NaN, rayDist = best ? best.r.p[2] / dir[2] : NaN;
     const dist = isFinite(rayDist) && isFinite(spanDist) ? Math.min(rayDist, spanDist) : isFinite(rayDist) ? rayDist : spanDist;   // the nearer of the two (a zone may look past the hand)
     if (!isFinite(dist)) continue;
+    if (wh.d == null || dist < wh.d) wh.d = dist;
     if (P && h.world.length === 21) {
       const mid = camToWorld(P, mul(dir, dist)), w9 = h.world[9] || [0, 0, 0];
       const toW = v => [P.x[0] * v[0] + P.y[0] * v[1] + P.z[0] * v[2], P.x[1] * v[0] + P.y[1] * v[1] + P.z[1] * v[2], P.x[2] * v[0] + P.y[2] * v[1] + P.z[2] * v[2]];
@@ -1527,9 +1712,11 @@ export function setWristHands(hands, W, H) {
     }
     if (dist < 0.35 && (!S.handNear || dist < S.handNear.d)) S.handNear = { d: dist, t: now(), by: best ? 'the 8x8 sensor' : 'the hand\'s size' };
   }
+  S.wristHand = wh;
   drawHands3d();
 }
 export function handNearGripper() { return S.handNear && now() - S.handNear.t < 500 ? S.handNear.d : null; }
+const wristHandNow = () => (S.wristHand && now() - S.wristHand.t < 500 ? S.wristHand : null);
 export function mapStats() { return S.map ? S.map.stats() : null; }
 /* Things the wrist camera detects, placed in 3D at the 8x8 sensor's distance along their centre ray (when the sensor
    sees that direction); tracked with the other things (matched by 3D distance). */
@@ -1750,7 +1937,7 @@ const f1 = v => isFinite(v) ? v.toFixed(1) : '–';
 export function stats() {
   const rate = S.depthRuns.length > 1 ? (S.depthRuns.length - 1) * 1000 / (S.depthRuns[S.depthRuns.length - 1] - S.depthRuns[0]) : NaN;
   return { pose: med('pose'), poseInf: med('poseInf'), depth: med('depth'), depthInf: med('depthInf'), depthEvery: S.opt.depthEvery,
-           depthRate: rate, depthSize: DEPTH_SIZES[S.opt.depthSize], masks: med('masks'), lift: med('lift'), render: med('render'),
+           depthRate: rate, depthSize: S.depthKind === 'dp2' ? [WORLD_MODELS.dp2.w, WORLD_MODELS.dp2.h] : DEPTH_SIZES[S.opt.depthSize], depthModel: S.depthKind || '-', masks: med('masks'), lift: med('lift'), render: med('render'),
            tag: med('tag'), fps: api ? api.fps() : NaN, people: S.people.length, tracks: S.tracks.length, ep: S.ep, depthEp: S.depthEp,
            calib: S.calib && { ...S.calib, samples: S.calib.samples ? S.calib.samples.length : 0, Rw: undefined, o: undefined, corners: undefined, nrm: undefined },
            fit: S.fit, err: S.err, frames: S.frameN,
@@ -1766,6 +1953,7 @@ export function calibText() {
   const sc = !fit ? 'depth scale: waiting for a depth map' : fit.stale ? 'depth scale: held (too few table pixels visible)'
     : c.mode === 'tag' ? `depth scale fitted on ${fit.n} table pixels around the tag (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'tof' ? `depth scale and offset measured by the 8×8 depth sensor on ${fit.n} zones (${fit.terms === 2 ? 'scale and offset' : 'scale only'}), median error ${(100 * fit.err).toFixed(1)}%`
+    : fit.how === 'model' ? `metric depth straight from Depth Pro 2 (its scale needs only the focal length: ${/^estimated/.test(c.fSrc) ? 'estimated by its focal network' : c.fSrc === 'assumed' ? 'ASSUMED until its focal network has run' : c.fSrc})`
     : fit.how === 'floor' ? `depth scale and offset fitted on ${fit.n} floor pixels in front of people's feet (camera ${tiltSay()}; its height from the feet at body-size scale), median error ${(100 * fit.err).toFixed(1)}%`
     : fit.how === 'person' ? `depth scale from body size (eyes ${EYE_M * 1000} mm, shoulders ${SHOULDER_M * 100} cm apart: adult averages, assumed)`
     : fit.how === 'objects' ? `depth scale from the typical sizes of ${S.objN || 'the'} thing(s) in view (a cup 10 cm, a book 23 cm, a teddy 30 cm…: assumed)`
@@ -1802,9 +1990,9 @@ function calibShort() {
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
   const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
-    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'model' ? 'metric depth (Depth Pro 2)' : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
   const h = c.hFrom === 'typed' ? `camera ${c.hEst.toFixed(2)} m up ASSUMED` : c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
-  return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : 'remembered'} · plane ${S.plane.n ? 'from depth' : tiltOn() ? `tilted ${S.tilt.pitch.toFixed(0)}° (upright people)` : 'level, ASSUMED'} · ${fs}`;
+  return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : /^estimated/.test(c.fSrc) ? 'estimated' : 'remembered'} · plane ${S.plane.n ? 'from depth' : tiltOn() ? `tilted ${S.tilt.pitch.toFixed(0)}° (upright people)` : 'level, ASSUMED'} · ${fs}`;
 }
 export function setVisible(v) { if (v) { dirty = true; } }
