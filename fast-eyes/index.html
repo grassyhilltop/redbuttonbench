@@ -77,7 +77,7 @@ section.sec .recs { margin: 0; align-items: start; }
 #ytBox iframe, #ytPlayer { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0; }
 .ytstage.tall:not(.noapi) #ytBox iframe, .ytstage.tall:not(.noapi) #ytPlayer { top: -15%; height: 130%; }
 #ytShield { position: absolute; inset: 0; z-index: 2; cursor: pointer; }
-.ytstage.noapi #ytShield, .ytstage.tab #ytShield { display: none; }
+.ytstage.noapi #ytShield, .ytstage.own #ytShield { display: none; }
 .ytcol { min-width: 0; display: grid; gap: 6px; }
 .ytctl { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .ytctl input[type=range] { flex: 1; min-width: 60px; }
@@ -85,8 +85,57 @@ section.sec .recs { margin: 0; align-items: start; }
 .ytctl .mono { font: 12px var(--f-mono); white-space: nowrap; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 #ytView { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; object-fit: contain; }
 .ytstage.plain #ytView { visibility: hidden; }     /* Region Capture fallback: a drawing on top would be captured too */
-.ytstage.tab #ytBox { visibility: hidden; }        /* a tab shared from YouTube: its frames are drawn on #ytView instead */
+.ytstage.own #ytBox { visibility: hidden; }        /* a tab shared from YouTube, the webcam or a screen: its frames are drawn on #ytView instead */
+#ytTitle { z-index: 3; pointer-events: none; }
+.ytstage.plain #ytTitle { display: none; }          /* Region Capture would read it too */
 #ytFallback.hot { border-left: 3px solid var(--bad); padding-left: 8px; color: var(--ink); }
+#ytFallback button { padding: 2px 8px; font-size: 13px; }
+/* §1's top: three numbered sources (the running one, or 1 when none runs, filled), Pause / Stop for whichever runs, the
+   video for 1, one status line. Under the views, one strip of the text read (two lines, the rest behind "more"). */
+.s1bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
+.s1go { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+button.cta { display: inline-flex; align-items: center; gap: 9px; font: 600 16px/1.2 var(--f-body); padding: 9px 16px 9px 9px; border-radius: 10px;
+  border: 2px solid var(--accent); background: var(--card); color: var(--ink); }
+button.cta .n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font: 700 14px/1 var(--f-body); flex: none; }
+button.cta small { font-weight: 500; font-size: 13px; color: var(--ink-2); }
+button.cta.on { background: var(--accent); color: var(--accent-ink); }
+button.cta.on .n { background: var(--accent-ink); color: var(--accent); }
+button.cta.on small { color: inherit; opacity: .85; }
+.s1ctl { display: flex; gap: 6px; }
+.s1pick { display: flex; gap: 6px; align-items: center; flex: 0 1 460px; min-width: 0; }
+.s1pick label { white-space: nowrap; }
+.s1pick select, .s1pick input { flex: 1 1 160px; width: auto; min-width: 0; padding: 5px 8px; font-size: 13px; }
+#ytStatus { flex-basis: 100%; min-height: 1.45em; }
+.s1text { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+.s1text .lbl { font: 600 11px/1 var(--f-body); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
+#s1TextBody { margin: 0; font: 600 15px/1.45 var(--f-body); min-height: 2.9em; max-height: 2.9em; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+#s1TextBody.open { display: block; max-height: 8.7em; overflow-y: auto; -webkit-line-clamp: unset; }
+#s1TextBody .hint { font-weight: 400; color: var(--ink-3); }
+#s1TextBody .sep { font-weight: 400; color: var(--ink-3); }
+#s1TextBody .bad { color: var(--bad); }
+#s1TextBody .old { opacity: .5; }
+.s1tm { display: flex; gap: 8px; align-items: baseline; white-space: nowrap; }
+#s1More { padding: 1px 8px; font-size: 12px; }
+@media (max-width: 640px) { .s1text { grid-template-columns: minmax(0, 1fr) auto; } #s1TextBody { grid-column: 1 / -1; grid-row: 2; } }
+/* §1 with a screen (3): the controls the UI model finds, in place of the 3D view (a screen has no 3D) */
+.ytduo:not(.ui) #s1Ui { display: none; }
+.ytduo.ui #world, .ytduo.ui #ytWorldSlot { display: none !important; }
+.s1ui { position: relative; background: #0e1013; color: #e5e7eb; border-radius: 10px; aspect-ratio: 16 / 9; min-width: 0; padding: 12px 14px;
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 8px; overflow: hidden; font: 13px/1.4 var(--f-body); }
+.s1ui h3 { margin: 0; font: 600 11px/1.3 var(--f-mono); letter-spacing: .08em; text-transform: uppercase; color: #9aa3ad; }
+.s1ui .cnt { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; color: #c3c9d1; }
+.s1ui .cnt b { font: 600 30px/1 var(--f-mono); color: #fff; margin-right: 6px; font-variant-numeric: tabular-nums; }
+.s1ui .cnt .bad b { color: #f87171; }
+.s1ui ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; overflow: hidden; align-content: start; min-height: 0; }
+.s1ui li { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.s1ui li .k { flex: none; width: 5.2em; font: 11px var(--f-mono); color: #9aa3ad; }
+.s1ui li .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s1ui li.bad .t { color: #fca5a5; font-weight: 700; }
+.s1ui li.bad .k { color: #f87171; }
+.s1ui .spd { font: 12px/1.4 var(--f-mono); color: #9aa3ad; overflow-wrap: anywhere; }
+@media (max-width: 768px) { .s1ui { aspect-ratio: auto; min-height: 200px; } }
 /* The 3D view is one element that moves between §1 and §2; where it is not, a placeholder says where it went. */
 .wslot { display: grid; place-items: center; text-align: center; padding: 16px; color: #c3c9d1; font: 13px/1.5 var(--f-body); }
 .wslot button { margin-top: 8px; }
@@ -298,10 +347,38 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
   </div>
 
   <section class="sec" id="ytSec" aria-labelledby="ytHead">
-    <h2 class="sec" id="ytHead"><span class="secno">1.</span> Try it on any YouTube video</h2>
-    <p class="lede" style="margin:0">Pick a video with people in it and press <b>Run</b>: the same models read the player's
-      pixels in this tab and build the 3D view beside it, live, as in Fig. 1. One analysis runs at a time: Run here pauses
-      the robot's (section 2) and moves the 3D view up here; Run there brings it back.</p>
+    <h2 class="sec" id="ytHead"><span class="secno">1.</span> Try it live: a YouTube video, your webcam or your screen</h2>
+    <p class="lede" style="margin:0">Pick one: the models run on it in this tab (nothing is uploaded) and the text they read shows under the
+      views. One analysis runs at a time; the robot (section 2) has its own controls below.</p>
+    <div class="s1bar" id="s1Bar">
+      <div class="s1go" role="group" aria-label="What to run it on">
+        <button id="s1Yt" type="button" class="cta on" title="Plays the video below and reads it through Chrome's “share this tab” (only the player is read): people in 3D, text below">
+          <span class="n">1</span>YouTube video</button>
+        <button id="s1Cam" type="button" class="cta" title="Your webcam: people and things in 3D; hold up some printed text to see it read below">
+          <span class="n">2</span>Your webcam</button>
+        <button id="s1Screen" type="button" class="cta" title="Share a tab, a window or your screen: the UI model finds the controls and flags the dangerous ones (Delete, Remove…)">
+          <span class="n">3</span>Your screen <small>(UI awareness)</small></button>
+      </div>
+      <div class="s1ctl">
+        <button id="btnYt" type="button" title="Pause: the models stop, the stream plays on. Run: they start again.">Run</button>
+        <button id="ytStop" type="button" disabled title="Ends the stream (the webcam, or the shared tab or screen)">Stop</button>
+      </div>
+      <div class="s1pick">
+        <label class="note" for="ytPreset">Video for 1</label>
+        <select id="ytPreset">
+          <optgroup label="People">
+            <option value="https://www.youtube.com/watch?v=z1CdQ92FKuw" selected>Harlem Shake (Original Army Edition)</option>
+            <option value="https://www.youtube.com/watch?v=7tgZWzG4548">BEST HARLEM SHAKE COMPILATION ! (BEST VIDEOS)</option>
+          </optgroup>
+          <optgroup label="Robot arms (factory floor)">
+            <option value="https://www.youtube.com/watch?v=csifG1AM5d8">Industrial Robotic Arms (TeleTec Electronics)</option>
+          </optgroup>
+          <option value="">Another video: paste its link</option>
+        </select>
+        <input id="ytUrl" type="url" value="https://www.youtube.com/watch?v=z1CdQ92FKuw" aria-label="A YouTube link (Enter loads it)" placeholder="youtube.com/watch?v=…" hidden>
+      </div>
+      <div class="status" id="ytStatus" role="status" aria-live="polite"></div>
+    </div>
     <figure class="yfig">
       <div class="ytduo" id="ytDuo">
         <div class="ytcol">
@@ -309,6 +386,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
             <div id="ytBox"><div id="ytPlayer"></div></div>
             <canvas id="ytView" width="1280" height="720" aria-hidden="true"></canvas>
             <div id="ytShield" title="Play or pause the video"></div>
+            <div class="ptitle" id="ytTitle">Fig. 2a · YouTube</div>
           </div>
           <div class="ytctl" id="ytCtl" hidden>
             <button id="ytPP" type="button" aria-label="Play the video" title="Play or pause the video">▶</button>
@@ -317,35 +395,28 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
             <button id="ytMute" type="button" title="Sound on or off">Sound on</button>
           </div>
         </div>
-        <div class="world wslot" id="ytWorldSlot"><span>Fig. 2b · the live 3D view of the video appears here when you press Run.</span></div>
-      </div>
-      <figcaption class="note"><b class="fig">Figure 2.</b> (a) Left: the YouTube player, with this page's controls below it
-        (YouTube's own buttons are hidden, so they never get into the 3D view; click the picture to play or pause); the
-        boxes and skeletons over it are this page's reading of its pixels, taken only while the video plays. (b) Right: the live 3D view of the
-        scene (drag to orbit, scroll to zoom): people as mannequins, things as boxes, the room as points from the depth
-        model. A video has no tag, so every distance is a guess, marked ASSUMED.</figcaption>
-    </figure>
-    <div class="card" id="ytCard">
-      <div class="row">
-        <select id="ytPreset" aria-label="Video" style="flex:1 1 260px;width:auto;min-width:0">
-          <option value="https://www.youtube.com/watch?v=z1CdQ92FKuw" selected>Harlem Shake (Original Army Edition)</option>
-          <option value="https://www.youtube.com/watch?v=7tgZWzG4548">BEST HARLEM SHAKE COMPILATION ! (BEST VIDEOS)</option>
-          <option value="">Another video: paste its link</option>
-        </select>
-        <div class="row" style="flex:2 1 300px;flex-wrap:nowrap;min-width:0">
-          <input id="ytUrl" type="url" value="https://www.youtube.com/watch?v=z1CdQ92FKuw" aria-label="A YouTube link" style="flex:1;min-width:0">
-          <button id="ytLoad" type="button" title="Loads this link in the player">Load</button>
+        <div class="world wslot" id="ytWorldSlot"><span>Fig. 2b · the live 3D view: press 1 or 2 above.</span></div>
+        <div class="s1ui" id="s1Ui" aria-live="polite">
+          <div class="pfig">Fig. 2b</div>
+          <h3>UI awareness</h3>
+          <div class="cnt"><span><b id="s1UiBtn">–</b>buttons</span><span><b id="s1UiTrash">–</b>trash icons</span><span class="bad"><b id="s1UiBad">–</b>dangerous</span></div>
+          <ol id="s1UiList"></ol>
+          <div class="spd" id="s1UiSpeed">Share a tab, a window or a screen with 3.</div>
         </div>
       </div>
-      <div class="row">
-        <button id="btnYt" type="button" class="primary" title="Run: reads the player through Chrome's “share this tab” and builds the 3D view (section 2 pauses). Pause: the models stop, the video plays on.">Run</button>
-        <button id="ytStop" type="button" disabled title="Ends the tab capture">Stop sharing</button>
+      <div class="s1text" id="s1Text">
+        <span class="lbl">Text it reads</span>
+        <p id="s1TextBody" aria-live="polite"><span class="hint">The text it reads shows here.</span></p>
+        <span class="s1tm"><span class="note mono" id="s1TextMeta"></span><button id="s1More" type="button" hidden aria-expanded="false">more</button></span>
       </div>
-      <div class="status" id="ytStatus" role="status" aria-live="polite"></div>
-      <p class="note" id="ytFallback" style="margin:0">Player says the video is unavailable? Its owner allows it only on YouTube:
-        <a id="ytOpen" href="https://www.youtube.com/watch?v=z1CdQ92FKuw" target="_blank" rel="noopener">open it on YouTube in a new tab</a>,
-        start it there, then <button id="ytShareTab" type="button">Share that tab…</button> and pick it in the list (the whole tab is read: theatre mode helps).</p>
-    </div>
+      <figcaption class="note"><b class="fig">Figure 2.</b> (a) The stream, with this page's reading over it (boxes, skeletons;
+        on a video the page's own bar replaces YouTube's buttons, so they never get into the 3D view). (b) The live 3D view (drag
+        to orbit, scroll to zoom): people as mannequins, things as boxes, the room as points. A video or a webcam has no tag,
+        so distances are guesses, marked ASSUMED. With your screen (3) the right side lists the controls it finds instead.</figcaption>
+    </figure>
+    <p class="note" id="ytFallback" style="margin:0">Video unavailable in the player? Its owner allows it only on YouTube:
+      <a id="ytOpen" href="https://www.youtube.com/watch?v=z1CdQ92FKuw" target="_blank" rel="noopener">open it there</a>, start it,
+      then <button id="ytShareTab" type="button">Share that tab…</button></p>
   </section>
 
   <section class="sec" id="robotSec" aria-labelledby="robotHead">
@@ -405,14 +476,14 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div id="drop">Drop an image to run the detector on it</div>
           <div class="ptitle" id="stageTitle">Fig. 4a · image</div>
         </div>
-        <!-- the 3D view: moves to section 1 (#ytDuo) while a YouTube video is analysed, and back -->
+        <!-- the 3D view: moves to section 1 (#ytDuo) while section 1 runs (a video or its webcam), and back -->
         <div class="world" id="world" hidden>
           <canvas id="worldCanvas" aria-label="3D view of the scene: people as grey mannequins on the floor or table grid; drag to orbit, scroll to zoom"></canvas>
           <pre id="worldHud"></pre>
           <div id="worldMsg">Loading the world view…</div>
           <div class="pfig" id="worldFig">Fig. 4b</div>
         </div>
-        <div class="world wslot" id="worldSlot" hidden><span>Fig. 4b · the 3D view is on the YouTube video in section 1 (Fig. 2b) for now.<br><button id="btnBack" type="button">Run here</button></span></div>
+        <div class="world wslot" id="worldSlot" hidden><span>Fig. 4b · the 3D view is in section 1 (Fig. 2b) for now.<br><button id="btnBack" type="button">Run here</button></span></div>
         <div class="dpanel" id="wristPanel" hidden>
           <canvas id="wristCanvas" width="1280" height="720" aria-label="The second camera (on the arm's wrist) with its detections"></canvas>
           <div class="ptitle">Fig. 4c · wrist camera</div><div class="pstat" id="wristStat"></div>
@@ -843,12 +914,19 @@ function maskHit(d, x, y) {
   for (let k = 0; k < 32; k++) v += coef[cbase + k * n + d.i] * proto[k * P + p];
   return v > 0;
 }
-const ocr = { mode: 'C', recKey: 'en', tolerant: false, tolCache: [], rec: null, det: null, recFor: '', detFor: '', H: 48,
+const S1_OCR_GAP = 350, S1_OCR_AGAIN = 1500;   // §1 on a video or the webcam: ms from one background page read to the next; a read anyway after this long
+const ocr = { mode: 'C', recKey: 'en', tolerant: false, tolCache: [], rec: null, det: null, recFor: '', detFor: '', H: 48, bgAt: 0, readMs: NaN,
               cache: new FEOCR.LabelCache(4096), lineCache: new FEOCR.LabelCache(8192), tiles: new FEOCR.TileDiff(32),
               pageLines: [], bg: null, bgDone: [], native: new FEOCR.NativeRef(), nativeOn: false, nat: [], natAgree: [0, 0] };
 
 /* Messages go to the status line of the section that owns the analysis (or to the one named). */
-function status(msg, err, el) { const s = $(el || (active === 'yt' ? 'ytStatus' : 'status')); s.textContent = msg; s.classList.toggle('err', !!err); }
+function status(msg, err, el) {
+  const id = el || (active === 'yt' ? 'ytStatus' : 'status'), s = $(id);
+  // §1 has the analysis: a model's or the World view's own progress line ("depth model ready") is not shown under §1's
+  // buttons (§1 says "Starting…" and then what runs); errors are
+  if (id === 'ytStatus' && !el && !err) return;
+  s.textContent = msg; s.classList.toggle('err', !!err);
+}
 function fmt(v, d = 1) { return v == null || !isFinite(v) ? '–' : v.toFixed(d); }
 function colorFor(c) { const h = (c * 137.508) % 360; return `hsl(${h} 85% 55%)`; }
 function cssVar(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
@@ -951,9 +1029,21 @@ ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardw
 /* Loads a detector. A newer request cancels this one (its download is aborted and its session dropped), so a model
    switch made while the landing model is still loading cannot be overwritten by it. The new model is swapped in between
    frames; the old session is released. */
-let modelTok = 0, modelAbort = null;
+let modelTok = 0, modelAbort = null, modelPending = null;   // modelPending: the key of the load in flight, if any
+/* Does a source that wants detector `want` have to load it? Also when another detector is still loading (a source started
+   just before this one): that load would replace this source's detector when it lands. If the one loaded already is
+   right, that load is dropped instead (its caller sees "superseded"). */
+function modelNeeded(want) {
+  if (modelPending && modelPending !== want && want === modelKey) { modelTok++; if (modelAbort) modelAbort.abort(); modelPending = null; }
+  return want !== modelKey || (!!modelPending && modelPending !== want);
+}
 async function loadModel(key) {
-  const m = MODELS[key], tok = ++modelTok;
+  const tok = ++modelTok; modelPending = key;
+  try { await loadModelNow(key, tok); }
+  finally { if (tok === modelTok) modelPending = null; }
+}
+async function loadModelNow(key, tok) {
+  const m = MODELS[key];
   if (modelAbort) modelAbort.abort();
   const ac = modelAbort = new AbortController();
   const stale = () => { if (tok !== modelTok) throw Object.assign(new Error('superseded by a newer model choice'), { superseded: true }); };
@@ -976,9 +1066,10 @@ async function loadModel(key) {
       if (ep === 'webgpu' && $('backend').value === 'auto') noteGpuFail(e);
     }
   }
-  stale();
+  const drop = () => { if (tok !== modelTok) { retire(sess); stale(); } };   // superseded: this session is never used
+  drop();
   if (!sess) throw lastErr || new Error('no backend available');
-  await whenIdle(); stale();
+  await whenIdle(); drop();
   const old = session;
   if (MODELS[modelKey].kind !== m.kind) $('classFilter').value = '';   // a filter of another model's classes would hide everything
   session = sess; backend = be; modelKey = key;
@@ -1203,7 +1294,7 @@ function paint(vis, lb) {
   lastPaint = { vis, lb };
   const W = snap.width, H = snap.height;
   if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
-  if (active === 'yt' && yt.mode !== 'tab') vctx.clearRect(0, 0, view.width, view.height); else vctx.drawImage(snap, 0, 0);   // over the player: only the drawing
+  if (active === 'yt' && ytPlayerMode()) vctx.clearRect(0, 0, view.width, view.height); else vctx.drawImage(snap, 0, 0);   // over the player: only the drawing
   if (maskGeom && disp.masks) { vctx.save(); vctx.globalAlpha = +disp.maskA; vctx.imageSmoothingEnabled = true; vctx.drawImage(maskCanvas, 0, 0, PROTO, PROTO, (-lb.dx / lb.r), (-lb.dy / lb.r), (IW / lb.r), (IH / lb.r)); vctx.restore(); }
   // k = canvas pixels per CSS pixel. Webcam labels are 11 CSS px (one at a time, on tap); screen labels keep their size
   // relative to the frame (as on a 1280 px wide view), but never below 9 CSS px, so neighbouring buttons' labels do
@@ -1305,14 +1396,36 @@ mainView.addEventListener('pointerup', e => {                     // touch: a ta
    unseen and goes after 15 s. Screens and images list the latest page read in reading order. */
 const textTrack = new Map();
 let textShown = '', textAt = 0;
+const tracking = () => camLive || (active === 'yt' && yt.mode !== 'screen');   // a moving picture (§2's webcam, §1's video or webcam): lines tracked over reads
+/* §1: words the text detector boxed apart on one row ("READS" and "THIS" on a sheet with wide spacing) are joined into
+   the line, left to right, so the strip lists lines rather than words: same row (centres within half a line's height,
+   heights within 1.6x) and a gap under 1.5 line heights. */
+function s1Rows(lines) {
+  const ls = lines.filter(l => l.text && l.conf >= 0.5 && l.box).map(l => ({ text: l.text, conf: l.conf, box: [...l.box] })).sort((a, b) => a.box[0] - b.box[0]);
+  const rows = [];
+  for (const l of ls) {
+    const h = l.box[3] - l.box[1], c = (l.box[1] + l.box[3]) / 2;
+    const r = rows.find(r => { const rh = r.box[3] - r.box[1], rc = (r.box[1] + r.box[3]) / 2, m = Math.max(h, rh);
+      return Math.abs(c - rc) < 0.5 * m && m < 1.6 * Math.min(h, rh) && l.box[0] - r.box[2] < 1.5 * m && l.box[0] > r.box[0]; });
+    if (r) { r.text += ' ' + l.text; r.conf = Math.min(r.conf, l.conf); r.box = [r.box[0], Math.min(r.box[1], l.box[1]), Math.max(r.box[2], l.box[2]), Math.max(r.box[3], l.box[3])]; }
+    else rows.push(l);
+  }
+  return rows;
+}
 function trackLines(lines) {
   const t = Date.now();
+  if (active === 'yt') lines = s1Rows(lines);
   for (const l of lines) {
     if (!l.text || !(l.conf >= 0.5)) continue;
-    const key = FEOCR.norm(l.text); if (key.replace(/ /g, '').length < 2) continue;
+    let key = FEOCR.norm(l.text); if (key.replace(/ /g, '').length < 2) continue;
+    if (active === 'yt' && !textTrack.has(key)) {                // §1: "A.02" and "A02" are one line (keys apart only by punctuation)
+      const k0 = key.replace(/ /g, ''); for (const k of textTrack.keys()) if (k.replace(/ /g, '') === k0) { key = k; break; }
+    }
     let e = textTrack.get(key);
     if (!e) textTrack.set(key, e = { text: l.text, conf: 0, n: 0, first: t, last: t });
+    else if (active === 'yt' && t - e.last > 3000) e.first = t;  // §1: a line back after it faded (the same sheet held up again) is new again: listed first
     e.n++; e.last = t; if (l.conf >= e.conf) { e.conf = l.conf; e.text = l.text; }
+    if (l.box) { e.h = l.box[3] - l.box[1]; e.y = l.box[1]; e.x = l.box[0]; e.w = l.box[2] - l.box[0]; }
   }
   for (const [key, e] of textTrack) if (t - e.last > 15000) textTrack.delete(key);
 }
@@ -1419,7 +1532,11 @@ async function recognize(list, T, F) {
    recognition of every line (C: only lines not in the line cache), cropped from the full-resolution frame when there
    is one. Labels of the detector boxes = the lines whose centre falls inside them. */
 async function fullPage(src, W, H, T, u32, F, keys) {
-  const d = await ocr.det.detect(src, W, H, lock);
+  // §1 on a video or the webcam: lines are kept at a box score of 0.3 instead of 0.6. The score is taken over the line's
+  // upright rectangle, so a line tilted by 2-3° (a sheet held up by hand, a sign filmed at an angle) scored under 0.6 and
+  // was dropped; the strip's "read twice, or once at 0.9" rule keeps the extra fragments out
+  const s1p = active === 'yt' && yt.mode !== 'screen';
+  const d = await ocr.det.detect(src, W, H, lock, s1p ? { boxThresh: 0.3 } : undefined);
   T[keys.det] += d.t.pre + d.t.run + d.t.post; T.wait += d.t.wait;
   const lines = d.lines, need = [];
   const t = now();
@@ -1461,9 +1578,9 @@ function startBackgroundRead(frame, W, H, F) {
   ocr.bg = (async () => {
     try {
       const lines = await fullPage(bgCanvas, W, H, T, u32, F, { det: 'bgTextDet', rec: 'bgRec', crop: 'bgRec' });
-      if (gen === statsGen) { ocr.pageLines = lines; ocr.tiles.markRead(tiles); ocr.bgDone.push(T); if (camLive) trackLines(lines); }
+      if (gen === statsGen) { ocr.pageLines = lines; ocr.tiles.markRead(tiles); ocr.bgDone.push(T); ocr.readMs = T.bgTextDet + T.bgRec; if (tracking()) trackLines(lines); }
     } catch (e) { status(`Background page read failed: ${e.message || e}`, true); }
-    finally { if (F.hi) F.hi.close(); ocr.bg = null; }
+    finally { if (F.hi) F.hi.close(); ocr.bg = null; ocr.bgAt = now(); }
   })();
   return true;
 }
@@ -1477,17 +1594,22 @@ async function processFrame(src, sw, sh) {
   const t0 = now();
   const W = Math.min(MAXW, sw), H = Math.round(sh * W / sw), F = { hi: null, scale: 1 };
   if (snap.width !== W || snap.height !== H) { snap.width = W; snap.height = H; }
-  if (ocr.mode !== 'off' && sw > W * 1.05) {                    // keep this exact frame at full resolution for the crops
+  // §1 on a video or the webcam (s1p): no reads of the detector's boxes (people, chairs), only the page text, read in the
+  // background at most every S1_OCR_GAP ms (and again every S1_OCR_AGAIN ms with nothing changed, so text held still stays
+  // listed), so the 3D view keeps its frame rate. A frame that will not start a read skips the copy for it.
+  const s1p = active === 'yt' && yt.mode !== 'screen', t1 = now();
+  const pageDue = ocr.mode === 'C' && !(s1p && (ocr.bg || t1 - ocr.bgAt < S1_OCR_GAP));
+  if (ocr.mode !== 'off' && sw > W * 1.05 && (!s1p || pageDue)) {                    // keep this exact frame at full resolution for the crops
     F.hi = await createImageBitmap(src); F.scale = sw / W;
     sctx.drawImage(F.hi, 0, 0, sw, sh, 0, 0, W, H);
   } else sctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
   const wantNative = ocr.nativeOn && ocr.native.ok && !ocr.native.busy && ocr.mode !== 'off';
-  const frame = (ocr.mode === 'C' || wantNative) ? sctx.getImageData(0, 0, W, H) : null;
+  const frame = (pageDue || wantNative) ? sctx.getImageData(0, 0, W, H) : null;
   T.capture = now() - t0;
   let t = now(), handedOff = false;
   frameBusy++;                                                     // a model swap waits until this frame is done
   try {
-    const worldNow = world.ready && running && !(active === 'main' && replay);
+    const worldNow = world.ready && running && !(active === 'main' && replay) && !(active === 'yt' && yt.mode === 'screen');   // a screen (§1's 3) has no 3D
     // World view: on the frames that run depth, the detector is skipped and its last boxes and masks are kept, so a
     // frame never pays for both (detector and depth alternate when depth runs every 2nd or 3rd frame).
     const skipDet = worldNow && lastDet && world.mod.depthDue();
@@ -1520,24 +1642,24 @@ async function processFrame(src, sw, sh) {
       t = now(); try { hands.lastMain = hands.mod.detect(snap, W, H); world.mod.setHands(hands.lastMain); } catch (e) { hands.err = e.message || String(e); } T.wHands = now() - t;
     }
     let toRead = [];
-    if (ocr.mode !== 'off' && ocr.rec) toRead = await readControls(dets, T, frame);
+    if (ocr.mode !== 'off' && ocr.rec && !s1p) toRead = await readControls(dets, T, frame);
     if (ocr.mode === 'B') for (const d of dets.slice(0, MAX_READ)) d.text = undefined;
     t = now(); paint(vis, lb); if (worldNow) world.mod.draw2d(vctx, view.width / Math.max(1, view.clientWidth));
     if (worldNow && hands.mod && $('wHands').checked && hands.lastMain) hands.mod.draw2d(vctx, hands.lastMain, view.width / Math.max(1, view.clientWidth));
     T.draw += now() - t; T.firstPaint = now() - t0;
 
-    if ((ocr.mode === 'A' || ocr.mode === 'C') && ocr.rec) {
+    if ((ocr.mode === 'A' || ocr.mode === 'C') && ocr.rec && !s1p) {
       await recognize(toRead, T, F); T.nRead = toRead.length;
-      if (camLive) trackLines(toRead);                              // text read on the detector's own boxes counts too
+      if (tracking()) trackLines(toRead);                           // text read on the detector's own boxes counts too
     }
-    if (ocr.mode === 'B' && ocr.det) { ocr.pageLines = await fullPage(snap, W, H, T, null, F, { det: 'textDet', rec: 'recPage', crop: 'crop' }); assignLines(dets, ocr.pageLines); if (camLive) trackLines(ocr.pageLines); }
+    if (ocr.mode === 'B' && ocr.det) { ocr.pageLines = await fullPage(snap, W, H, T, null, F, { det: 'textDet', rec: 'recPage', crop: 'crop' }); assignLines(dets, ocr.pageLines); if (tracking()) trackLines(ocr.pageLines); }
     if (ocr.mode === 'C' && ocr.det && frame) {
       t = now(); ocr.tiles.update(new Uint32Array(frame.data.buffer), W, H, ocr.tolerant); T.cache += now() - t;
-      if (ocr.tiles.changed() > 0) handedOff = startBackgroundRead(frame, W, H, F);
+      if (ocr.tiles.changed() > 0 || (s1p && t1 - ocr.bgAt > S1_OCR_AGAIN)) handedOff = startBackgroundRead(frame, W, H, F);
       assignLines([], ocr.pageLines);
       for (const l of ocr.pageLines) for (const d of dets) { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; if (cx >= d.x1 - 2 && cx <= d.x2 + 2 && cy >= d.y1 - 2 && cy <= d.y2 + 2) l.onControl = true; }
     }
-    if (ocr.mode !== 'off') { t = now(); paint(vis, lb); T.draw += now() - t; }
+    if (ocr.mode !== 'off' && !s1p) { t = now(); paint(vis, lb); T.draw += now() - t; }   // the labels read this frame (s1p reads none here; a repaint would also wipe the 3D view's skeletons)
     while (ocr.bgDone.length) { const b = ocr.bgDone.shift(); if (b.gen !== statsGen) continue; T.bgTextDet += b.bgTextDet; T.bgRec += b.bgRec; T.nPage += b.nPage; T.pageBatches += (T.pageBatches ? ' ' : '') + b.pageBatches; }
     T.total = now() - t0;
     if (wantNative) nativeCompare(frame, W, H, ocr.mode === 'B' ? null : (ocr.mode === 'A' ? dets.slice(0, MAX_READ) : toRead));
@@ -1696,8 +1818,8 @@ function startLoop() { loop(++loopGen); }
 async function loop(gen) {
   if (!running || gen !== loopGen) return;
   const started = now(), rp = active === 'main' ? replay : null, v = active === 'yt' ? yt.video : video;
-  const offScreen = active === 'yt' && yt.mode !== 'tab' && !yt.onScreen;   // Chrome captures only what is on screen: nothing new to read
-  if (active === 'yt' && yt.mode !== 'tab' && !offScreen) ytCheckLayout(v);   // the player's size: runs while the analysis waits for it
+  const offScreen = active === 'yt' && ytPlayerMode() && !yt.onScreen;   // Chrome captures only what is on screen: nothing new to read
+  if (active === 'yt' && ytPlayerMode() && !offScreen) ytCheckLayout(v);   // the player's size: runs while the analysis waits for it
   if (!busy && session && (rp || v.videoWidth) && !offScreen && !ytHolding()) {
     busy = true;
     try {
@@ -1708,7 +1830,7 @@ async function loop(gen) {
     }
     catch (e) { status(`Pipeline error: ${e.message || e}`, true); running = false; if (active === 'yt') yt.running = false; console.error(e); }
     busy = false;
-  } else if (!session && !rp && v.videoWidth && !(active === 'yt' && yt.mode !== 'tab')) {   // a source started before its model was ready: show the feed meanwhile
+  } else if (!session && !rp && v.videoWidth && !(active === 'yt' && !ytOwn())) {   // a source started before its model was ready: show the feed meanwhile
     const W = Math.min(MAXW, v.videoWidth), H = Math.round(v.videoHeight * W / v.videoWidth);
     if (view.width !== W || view.height !== H) { view.width = W; view.height = H; }
     vctx.drawImage(v, 0, 0, W, H);
@@ -1739,7 +1861,7 @@ async function startReplay() {
     const man = await loadManifest(), bmps = [];
     for (const s of man.screens) { try { bmps.push(await loadBitmap('testset/' + s.file)); } catch (e) { /* not published: skip */ } }
     if (!bmps.length) throw new Error('no test screens found');
-    if (MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; await switchModel(); }
+    const want = s2Model('replay'); $('model').value = want; if (modelNeeded(want)) await switchModel();
     await ensureOcr();
     if (seq !== startSeq || active !== 'main') return;           // stopped, or another source (or section 1) started meanwhile
     replay = { bmps, i: 0 }; sourceKind = `replay of ${bmps.length} test screens (1280x720 PNG), each held ${REPLAY_HOLD} frames, back to back`;
@@ -1884,7 +2006,12 @@ async function refreshCams() {
 
 let startSeq = 0, userStarted = false;
 const ARMED_SAY = 'The robot arm is armed (or arming): its stops watch section 2\'s analysis, so that is not paused or handed over now. Press STOP, then Release (torque off) or untick Allow motion first.';
-const NO_CAPTURE = 'This browser cannot capture a tab, so it cannot read a YouTube video (phones and tablets cannot): the player still plays here. Chrome or Edge on a desktop can.';
+const ARMED_S1 = 'The arm is armed: stop it in section 2 first (STOP, then Release or untick Allow); its safety stops use the webcam and this analysis.';
+const NO_CAPTURE = 'Phones and tablets cannot share a tab or a screen, so 1 and 3 are off here; 2 (your webcam) works.';
+/* §2's detector for a source: the one its Detector card shows, unless it does not suit the source (the webcam: everyday
+   classes, person included, not the UI model; screens and the test screens: the UI model). After section 1 the card shows
+   §2's own choice again (restoreWorld), so this loads what §2 had, not what §1 last used. */
+function s2Model(kind) { const v = $('model').value, k = MODELS[v].kind; return kind === 'cam' ? (k === 'ui' ? 'stock' : v) : (k === 'ui' ? v : 'ui'); }
 /* §2's sources. Starting one hands the analysis back from section 1 first, synchronously: getDisplayMedia must stay the
    first await after the click (it needs the click's user activation). */
 async function startStream(kind) {
@@ -1921,9 +2048,9 @@ async function analyse(kind, seq) {
   if (camLive) { cam.used = true; await refreshCams(); }
   rawPaint();                                                    // the live feed, undecorated, while a model loads
   let ok = true;
-  if (camLive && MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; ok = await switchModel(); }   // webcam: everyday classes (person included)
-  else if (!camLive && MODELS[modelKey].kind !== 'ui') { $('model').value = 'ui'; ok = await switchModel(); }
-  else { try { await ensureOcr(); } catch (e) { ok = false; status(`Could not load the OCR models: ${e.message || e}`, true); } }
+  const want = s2Model(kind);                                    // webcam: everyday classes (person included); screens: the UI model
+  if (modelNeeded(want)) { $('model').value = want; ok = await switchModel(); }
+  else { $('model').value = want; try { await ensureOcr(); } catch (e) { ok = false; status(`Could not load the OCR models: ${e.message || e}`, true); } }
   if (seq !== startSeq || active !== 'main') return;             // stopped, paused or replaced while the model loaded
   if (!ok) return;                                               // the error stays on screen; the feed keeps showing, undecorated
   sourceKind = kind === 'cam' ? 'webcam' : kind === 'screen' ? 'screen share' : 'demo video (media/fast-eyes-demo.mp4)';
@@ -1954,7 +2081,7 @@ function resumeMain() {
   if (mainSrc.kind === 'replay') { startReplay(); return; }
   ytHandBack(); analyse(mainSrc.kind, ++startSeq);
 }
-/* A paused source keeps playing, drawn undecorated: §2's camera on #view, and a tab shared from YouTube on #ytView. */
+/* A paused source keeps playing, drawn undecorated: §2's camera on #view, and §1's webcam, screen or shared YouTube tab on #ytView. */
 let rawOn = false;
 function rawPaint() {
   if (rawOn) return; rawOn = true;
@@ -1965,7 +2092,7 @@ function rawPaint() {
     c.getContext('2d').drawImage(v, 0, 0, W, H);
   };
   const tick = () => {
-    const m = mainSrc.kind && mainSrc.kind !== 'replay' && !(active === 'main' && running), y = yt.mode === 'tab' && !(active === 'yt' && running);
+    const m = mainSrc.kind && mainSrc.kind !== 'replay' && !(active === 'main' && running), y = ytOwn() && !(active === 'yt' && running);
     if (!m && !y) { rawOn = false; return; }
     if (m) draw(mainView, video);
     if (y) draw(ytView, yt.video);
@@ -1988,13 +2115,39 @@ function setActive(to) {
   if (to === 'main') $('worldSlot').hidden = true;
   pillUi(); runUi();
 }
-function runUi() {                                               // the two Run / Pause buttons, and Stop sharing
+function runUi() {                                               // the two Run / Pause buttons, Stop, and §1's sources
   $('btnRun').textContent = active === 'main' && running ? 'Pause' : 'Run';
-  $('btnYt').textContent = yt.running ? 'Pause' : 'Run';
-  $('ytStop').disabled = !yt.stream;
+  // §1's Pause / Run acts on the stream 1, 2 or 3 opened (they start it): greyed "Pause" until one is open, and no Run while the arm is armed
+  const open = !!(yt.stream && yt.stream.active);
+  $('btnYt').textContent = yt.running || !open ? 'Pause' : 'Run';
+  $('btnYt').disabled = !open || (!yt.running && armBusy());
+  $('ytStop').disabled = !yt.stream && !yt.held;
+  s1Ui(); s1Render(); s1Watchdog();
+}
+/* §1's three sources: the running one (or 1, the default, when none runs) is filled; while the arm is armed none can
+   start (its stops watch §2's analysis of the webcam), and the status line says why. The right side is the 3D view, or
+   for a screen (3) the controls found. */
+const S1_BTN = [['s1Yt', 'yt'], ['s1Cam', 'cam'], ['s1Screen', 'screen']];
+const S1_TIP = {};
+function s1Ui() {
+  const src = s1Src(), busy = armBusy();
+  for (const [id, k] of S1_BTN) {
+    const b = $(id); if (!(id in S1_TIP)) S1_TIP[id] = b.title;
+    b.classList.toggle('on', src ? src === k : k === (canCapture ? 'yt' : 'cam')); b.setAttribute('aria-pressed', String(src === k && yt.running));   // the default: 1, or 2 where 1 cannot run
+    const off = k === 'cam' ? !canCam : !canCapture;
+    b.disabled = busy || off; b.title = busy ? ARMED_S1 : off ? (k === 'cam' ? 'No camera access here (it needs https or localhost).' : NO_CAPTURE) : S1_TIP[id];
+  }
+  for (const id of ['btnYt', 'ytShareTab']) { const b = $(id); if (!(id in S1_TIP)) S1_TIP[id] = b.title; b.title = busy ? ARMED_S1 : S1_TIP[id]; }
+  $('ytShareTab').disabled = busy || !canCapture;
+  if (busy && !yt.armedSaid) { yt.armedSaid = true; ytSay(ARMED_S1, true); }
+  else if (!busy && yt.armedSaid) { yt.armedSaid = false; if ($('ytStatus').textContent === ARMED_S1) ytSay(''); }
+  if (!busy && !yt.running && !yt.stream && !$('ytStatus').textContent) ytSay(canCapture ? 'Pick 1, 2 or 3 to start.' : NO_CAPTURE);   // idle: what to do
+  $('ytDuo').classList.toggle('ui', src === 'screen');
+  $('ytStage').classList.toggle('own', ytOwn());
+  $('ytTitle').textContent = `Fig. 2a · ${({ cam: 'your webcam', screen: 'your screen', tab: 'a shared YouTube tab' })[yt.mode] || 'YouTube'}`;
 }
 function pillUi() { $('worldPill').textContent = !world.on ? 'off' : active === 'yt' ? 'on · in Fig. 2b' : 'on'; $('worldPill').className = `pill ${world.on ? 'on' : 'off'}`; }
-function robotHeld() { return active === 'yt' || mainSrc.paused || yt.running; }   // §2's models are off by choice: the wrist camera rests, arming waits
+function robotHeld() { return active === 'yt' || mainSrc.paused || yt.running; }   // §2's models are off by choice (or §1 has them): the wrist camera rests, arming waits
 function stageTitle(kind) { $('stageTitle').textContent = `Fig. 4a · ${({ cam: 'webcam', screen: 'screen share', video: 'demo video', replay: 'test screens' })[kind] || 'image'}`; }
 
 /* §1, YouTube. The player is the official IFrame Player API on the youtube-nocookie host: a normal player with its own
@@ -2005,12 +2158,20 @@ function stageTitle(kind) { $('stageTitle').textContent = `Fig. 4a · ${({ cam: 
    tab and that tab shared instead (mode 'tab': the whole tab is read, and drawn on #ytView in place of the player). The
    capture stays open while paused, so Run goes on without asking again. */
 const yt = { id: '', player: null, ready: null, failed: 0, stream: null, video: document.createElement('video'), mode: '', overlay: false,
-             running: false, gen: 0, swing: 0, dragged: false, watch: 0, onScreen: true, prevWorld: false, prevDepth: false, restore: false };
+             running: false, gen: 0, swing: 0, dragged: false, watch: 0, onScreen: true, saved: null, restore: false,
+             held: null, heldMode: '', src: '', armedSaid: false, startTok: 0, runAt: 0, autoPlays: 0, userPaused: false, waitSaid: '' };
+/* §1's stream (yt.stream, shown in yt.video) and how it is read (yt.mode): 'element' or 'crop', the embedded player read
+   through a capture of this tab; 'tab', a YouTube tab shared instead; 'cam', the webcam (2); 'screen', a shared tab,
+   window or screen (3). While 2 or 3 runs, a capture of the player is kept (yt.held), so going back to 1 asks nothing. */
+const ytPlayerMode = () => yt.mode === 'element' || yt.mode === 'crop';
+const ytOwn = () => yt.mode === 'tab' || yt.mode === 'cam' || yt.mode === 'screen';   // its own frames are drawn on #ytView
+const s1Src = () => !yt.mode ? '' : yt.mode === 'cam' || yt.mode === 'screen' ? yt.mode : 'yt';
+const canCam = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 yt.video.muted = true; yt.video.playsInline = true; yt.video.autoplay = true;
 const YT_ERR = { 2: 'a bad video id', 5: 'the HTML5 player failed', 100: 'not found: removed or private', 101: 'its owner allows it only on YouTube', 150: 'its owner allows it only on YouTube', 153: 'the player got no referrer' };
 const canCapture = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 const ytEmbed = id => `https://www.youtube-nocookie.com/embed/${id}?playsinline=1&rel=0&iv_load_policy=3`;
-function ytSay(t, bad) { status(t, bad, 'ytStatus'); }
+function ytSay(t, bad) { clearTimeout(yt.sayBack); status(t, bad, 'ytStatus'); }
 function ytId(u) {
   u = (u || '').trim(); if (/^[\w-]{11}$/.test(u)) return u;
   try { const x = new URL(u); if (/youtu\.be$/.test(x.hostname)) return x.pathname.slice(1, 12); const v = x.searchParams.get('v'); if (v) return v.slice(0, 11);
@@ -2055,6 +2216,10 @@ function ytState(s) {                                            // 1 playing: t
   yt.lastState = s; ytCtl();
   if (s === 1) { yt.failed = 0; clearTimeout(yt.watch); $('ytFallback').classList.remove('hot'); }
   if (s === 0 && yt.running && yt.player) { yt.player.seekTo(0, true); yt.player.playVideo(); }
+  // 1 runs and the video paused within 10 s of the start, not by the viewer (YouTube paused itself in 2 of 10 test starts,
+  // which held the analysis with "Running" shown): played again, the third time muted (a browser may refuse it with sound)
+  if (s === 2 && yt.running && ytPlayerMode() && !yt.userPaused && now() - (yt.runAt || 0) < 10000 && (yt.autoPlays = (yt.autoPlays || 0) + 1) <= 3)
+    setTimeout(() => { if (yt.running && ytPlayerMode() && !yt.userPaused && ytApiOk() && yt.player.getPlayerState() === 2) { if (yt.autoPlays >= 3) yt.player.mute(); yt.player.playVideo(); } }, 300);
 }
 /* The page's own bar under the player (YouTube's controls are off). Frames are read only while the video plays: paused,
    buffering or ended, YouTube draws over the picture and nothing new happens, so the 3D view holds its last reading.
@@ -2064,7 +2229,7 @@ const YT_SETTLE_MS = 3500;
 const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 const ytApiOk = () => !!(yt.player && typeof yt.player.getPlayerState === 'function');
 function ytCtl() {
-  const ok = ytApiOk() && yt.mode !== 'tab';
+  const ok = ytApiOk() && !ytOwn();
   $('ytCtl').hidden = !ok; if (!ok) return;
   const p = yt.player, s = p.getPlayerState(), d = p.getDuration() || 0, t = p.getCurrentTime() || 0, on = s === 1 || s === 3;
   $('ytPP').textContent = on ? '❚❚' : '▶'; $('ytPP').setAttribute('aria-label', on ? 'Pause the video' : 'Play the video');
@@ -2072,7 +2237,11 @@ function ytCtl() {
   $('ytTime').textContent = `${mmss(yt.seeking ? +$('ytSeek').value : t)} / ${mmss(d)}`;
   $('ytMute').textContent = p.isMuted() ? 'Sound on' : 'Mute';
 }
-function ytToggle() { if (!ytApiOk()) return; const p = yt.player, s = p.getPlayerState(); if (s === 1 || s === 3) p.pauseVideo(); else p.playVideo(); ytCtl(); }
+function ytToggle() {                                           // the page's bar or a click on the picture: a pause the viewer chose stays
+  if (!ytApiOk()) return; const p = yt.player, s = p.getPlayerState();
+  if (s === 1 || s === 3) { yt.userPaused = true; p.pauseVideo(); } else { yt.userPaused = false; p.playVideo(); }
+  ytCtl();
+}
 /* The player's size (see the CSS). It starts at the box's own size, so nothing is cut off. While the analysis runs and the
    video plays, the capture's middle rows (YouTube's title and logo show only at the top and bottom) are checked for dark
    bars at both sides, 512 columns across. A 16:9 or wider picture has none at the box's size: after 4 such checks in a
@@ -2136,18 +2305,19 @@ function ytCheckLayout(v) {
   ytLayoutStep(ytBars(v));
 }
 const ytLayoutPending = () => !!(yt.lay && (yt.lay.state === 'check' || yt.lay.state === 'probe' || now() < (yt.lay.relayUntil || 0)));
-function ytHolding() { return active === 'yt' && yt.mode !== 'tab' && ytApiOk() && (yt.player.getPlayerState() !== 1 || ytLayoutPending()); }   // paused, buffering, ended, or the player's size not yet decided: nothing new to read
-function ytSettling() { return active === 'yt' && yt.mode !== 'tab' && ytApiOk() && now() - (yt.playSince || 0) < YT_SETTLE_MS; }
+function ytHolding() { return active === 'yt' && ytPlayerMode() && ytApiOk() && (yt.player.getPlayerState() !== 1 || ytLayoutPending()); }   // paused, buffering, ended, or the player's size not yet decided: nothing new to read
+function ytSettling() { return active === 'yt' && ytPlayerMode() && ytApiOk() && now() - (yt.playSince || 0) < YT_SETTLE_MS; }
+function ytFailSay(code) { $('ytFallback').classList.add('hot'); ytSay(`This video does not play in an embedded player (YouTube error ${code}: ${YT_ERR[code] || 'unknown'}). Open it on YouTube in a new tab (link below), start it there, then press “Share that tab…” and pick that tab.`, true); }
 function ytFailed(code) {                                        // the embed cannot play this video: say so, point at the tab fallback
   yt.failed = code || -1; clearTimeout(yt.watch);
-  if (yt.mode === 'tab') return;                                 // the hidden embed's error: the shared tab is what is read
-  $('ytFallback').classList.add('hot');
-  if (yt.running && yt.mode !== 'tab') ytPause(true);           // nothing to read but the error screen
-  ytSay(`This video does not play in an embedded player (YouTube error ${code}: ${YT_ERR[code] || 'unknown'}). Open it on YouTube in a new tab (link below), start it there, then press “Share that tab…” and pick that tab.`, true);
+  if (ytOwn()) return;                                           // the hidden embed's error: another stream is what is read (1 says it when pressed)
+  if (yt.running) ytPause(true);                                 // nothing to read but the error screen
+  ytFailSay(code);
 }
 function ytWatch() {                                             // Run, but the video never started: most likely the embed refuses it
   const p = yt.player;
-  if (!yt.running || yt.mode === 'tab' || !p || typeof p.getPlayerState !== 'function' || [1, 2, 3].includes(p.getPlayerState())) return;
+  if (!yt.running || !ytPlayerMode() || !p || typeof p.getPlayerState !== 'function') return;
+  const st = p.getPlayerState(); if (st === 1 || st === 3 || (st === 2 && yt.userPaused)) return;   // paused by YouTube itself is not started
   $('ytFallback').classList.add('hot');
   ytSay('The video has not started after 12 s. If the player says it is unavailable, its owner allows it only on YouTube: open it there (link below) and share that tab.', true);
 }
@@ -2155,40 +2325,65 @@ function ytWatch() {                                             // Run, but the
 function ytLoad() {
   const id = ytId($('ytUrl').value);
   if (!id) { ytSay('That does not look like a YouTube link (youtube.com/watch?v=…, youtu.be/…, or an 11-character video id).', true); return false; }
-  const pre = [...$('ytPreset').options].find(o => o.value && ytId(o.value) === id); $('ytPreset').value = pre ? pre.value : '';
+  const pre = [...$('ytPreset').options].find(o => o.value && ytId(o.value) === id); $('ytPreset').value = pre ? pre.value : ''; $('ytUrl').hidden = !!pre;
   $('ytOpen').href = `https://www.youtube.com/watch?v=${id}`;
   if (id === yt.id && yt.ready) return true;
   yt.id = id; yt.failed = 0; $('ytFallback').classList.remove('hot'); ytSay(''); ytLayoutReset();
   if (yt.mode === 'tab') ytEndShare();                          // that capture was of the old video's tab
   const p = yt.player, f = !p && $('ytBox').querySelector('iframe');
-  if (p && typeof p.cueVideoById === 'function') { if (yt.running) p.loadVideoById(id); else p.cueVideoById(id); }
+  if (p && typeof p.cueVideoById === 'function') { if (yt.running && ytPlayerMode()) p.loadVideoById(id); else p.cueVideoById(id); }   // 2 or 3 running: cued for 1
   else if (f) f.src = ytEmbed(id);                               // the plain player (no API)
-  if (active === 'yt' && world.mod) { world.mod.stop(); world.mod.resetCalibration(); }   // another camera: calibrate afresh
+  if (active === 'yt' && world.mod && ytPlayerMode()) { world.mod.stop(); world.mod.resetCalibration(); }   // another camera: calibrate afresh
+  if (active === 'yt' && yt.running && ytPlayerMode()) {        // another video while 1 runs: its own stats and text
+    sourceKind = sourceKind.replace(/YouTube video [\w-]{11}/, `YouTube video ${id}`); textTrack.clear(); ocr.pageLines = []; ocr.tolCache = []; ocr.bgAt = 0; ocr.readMs = NaN;
+    resetStats(`source ${sourceKind}`); s1Render(); ytSay(s1Running());
+    yt.runAt = now(); yt.autoPlays = 0; yt.userPaused = false; yt.waitSaid = '';
+  }
   return true;
 }
 function ytPlay() {                                              // starts the video if it is not playing; muted if the browser will not start it with sound
   const p = yt.player; if (!p || typeof p.playVideo !== 'function') return;
+  yt.userPaused = false;
   const s = p.getPlayerState(); if (s === 1 || s === 3) return;
   p.playVideo();
-  setTimeout(() => { const s2 = p.getPlayerState(); if (yt.running && s2 !== 1 && s2 !== 3 && s2 !== 2) { p.mute(); p.playVideo(); } }, 2500);
+  setTimeout(() => { const s2 = p.getPlayerState(); if (yt.running && s2 !== 1 && s2 !== 3 && !(s2 === 2 && yt.userPaused)) { p.mute(); p.playVideo(); } }, 2500);
 }
-/* Run / Pause in §1. The first Run asks Chrome to share this tab, cut down to the player; after a pause the same capture
-   goes on. Refused while the arm is armed: section 2's analysis is the arm's stops. */
-async function ytRun() {
-  if (yt.running) { ytPause(); return; }
-  if (armBusy()) { ytSay(ARMED_SAY, true); return; }
+/* §1's three sources, one click each: the click is the user activation that getDisplayMedia needs, so the share dialog
+   (or the camera) is the first await after it. Refused while the arm is armed: §2's analysis of the webcam is the arm's
+   stops. Pause stops the models (the stream plays on); Stop ends the stream; neither hands anything to §2. Each start
+   takes a token (yt.startTok): a later choice (another source, Stop, §2 starting) drops a start still waiting for the
+   share dialog or the camera, and the stream it then gets is closed, so the last click always wins. */
+const S1_OFFSCREEN = 'Waiting: the player is off screen, and Chrome captures only what is on screen. Scroll back to it.';
+const s1Drop = (st, tok) => { if (tok === yt.startTok) return false; if (st) st.getTracks().forEach(t => t.stop()); return true; };
+/* Before a start, on a computer: section 1 is framed from its heading to the text strip when that fits on screen and is
+   not all in view (a click while scrolling past it), so the stream, the 3D view and the text read are all seen. Instant,
+   so a capture of the player never starts half scrolled; synchronous, so the click's user activation is kept. Otherwise
+   1's player is brought on screen (Chrome captures only what is on screen). */
+function s1Frame(kind) {
+  const top = $('ytSec').getBoundingClientRect().top, bot = $('s1Text').getBoundingClientRect().bottom;
+  if (innerWidth > 768 && bot - top <= innerHeight) { if (top < -4 || bot > innerHeight) $('ytSec').scrollIntoView({ block: 'start', behavior: 'instant' }); }
+  else if (kind === 'yt') $('ytDuo').scrollIntoView({ block: 'nearest', behavior: 'instant' });
+}
+async function s1Yt() {                                          // 1: the video in the player, read through a capture of this tab cut down to the player
+  const tok = ++yt.startTok;
+  if (armBusy()) { ytSay(ARMED_S1, true); return; }
   if (!canCapture) { ytSay(NO_CAPTURE, true); return; }
-  if (!ytLoad()) return;                                         // the link in the field, if it changed
-  if ([100, 101, 150].includes(yt.failed) && yt.mode !== 'tab') { ytFailed(yt.failed); return; }   // will not play here (other errors may pass)
-  if (yt.stream && yt.stream.active) { if (yt.mode !== 'tab') ytPlay(); ytTakeOver(); return; }   // after a pause: the same capture
+  if (!ytLoad()) return;                                         // the video chosen (or the link pasted), cued in the player
+  if ([100, 101, 150].includes(yt.failed) && yt.mode !== 'tab') { if (yt.running && ytPlayerMode()) ytPause(true); ytFailSay(yt.failed); return; }   // will not play here (other errors may pass)
+  s1Frame('yt');
+  if ((ytPlayerMode() || yt.mode === 'tab') && yt.stream && yt.stream.active) { if (ytPlayerMode()) ytPlay(); if (!yt.running) ytTakeOver(); return; }   // 1 already (paused: it goes on)
+  if (yt.held && yt.held.active) {                               // back from 2 or 3: the capture kept meanwhile, so nothing is asked
+    const st = yt.held, m = yt.heldMode; yt.held = null;
+    ytPlay(); await ytUse(st, m, tok); return;
+  }
   const ready = ytPlayer();                                      // created now if the section was never near the screen
-  $('ytDuo').scrollIntoView({ block: 'center', behavior: 'instant' });   // Chrome captures only the part that is on screen
   ytSay('Chrome asks to share this tab: press Allow (only the player is read)…');
   let st = null, mode = '';
   try {
     // getDisplayMedia must be the first await after the click (it needs the click's user activation)
     st = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser', frameRate: { ideal: 30 } }, audio: false,
       preferCurrentTab: true, selfBrowserSurface: 'include', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'exclude' });
+    if (s1Drop(st, tok)) return;
     const tr = st.getVideoTracks()[0], box = $('ytBox');
     try {
       if (window.RestrictionTarget && tr.restrictTo) { await tr.restrictTo(await RestrictionTarget.fromElement(box)); mode = 'element'; }
@@ -2196,106 +2391,313 @@ async function ytRun() {
       else throw new Error('this browser cannot cut a tab capture down to one element (Chrome 104 or later can); “Share that tab…” below works instead');
     } catch (e) { st.getTracks().forEach(t => t.stop()); throw new Error(`${e.message || e}. Choose “this tab” when Chrome asks`); }
   } catch (e) {
-    ytSay(`Not started: ${e.name === 'NotAllowedError' ? 'sharing this tab was not allowed' : e.message || e.name}`, true); return;
+    if (tok !== yt.startTok) return;                             // a later choice was made meanwhile: it says what it does
+    ytSay(`Not started: ${e.name === 'NotAllowedError' ? 'sharing this tab was not allowed' : capWhy(e)}`, true); return;
   }
+  if (s1Drop(st, tok)) return;
+  if (armBusy()) { st.getTracks().forEach(t => t.stop()); ytSay(ARMED_S1, true); return; }   // armed while Chrome asked
   ready.then(p => { if (p && yt.stream === st) ytPlay(); });
-  await ytUse(st, mode);
+  await ytUse(st, mode, tok);
+}
+const capWhy = e => e.name === 'InvalidStateError' ? 'Chrome shares only from the tab in front: click again here' : e.message || e.name;
+async function s1Go(kind) {                                      // 2: the webcam; 3: a tab, a window or a screen
+  const tok = ++yt.startTok;
+  if (armBusy()) { ytSay(ARMED_S1, true); return; }
+  if (kind === 'cam' ? !canCam : !canCapture) { ytSay(kind === 'cam' ? 'No camera access here (it needs https or localhost).' : NO_CAPTURE, true); return; }
+  s1Frame(kind);
+  if (kind === 'cam' && yt.mode === 'cam' && yt.stream && yt.stream.active) { if (!yt.running) ytTakeOver(); return; }   // 2 already (paused: it goes on)
+  ytSay(kind === 'cam' ? 'Asking for the camera…' : 'Choose a tab, a window or a screen to share…');
+  let st;
+  // 3: Chrome would bring the shared tab or window to the front; this page stays in front instead, so the controls found show
+  const ctl = kind === 'screen' && window.CaptureController ? new CaptureController() : null;
+  try {
+    // the camera (the one §2 uses), or the share dialog: the first await after the click (getDisplayMedia needs its user activation)
+    st = kind === 'cam' ? await openCamera()
+      : await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser', frameRate: { ideal: 30 } }, audio: false, selfBrowserSurface: 'exclude', surfaceSwitching: 'include', ...(ctl ? { controller: ctl } : {}) });
+    if (s1Drop(st, tok)) return;
+    if (ctl && ctl.setFocusBehavior && /browser|window/.test(st.getVideoTracks()[0].getSettings().displaySurface || '')) try { ctl.setFocusBehavior('no-focus-change'); } catch (_) {}
+  } catch (e) {
+    if (tok !== yt.startTok) return;                             // a later choice was made meanwhile: it says what it does
+    ytSay(`Not started: ${e.name === 'NotAllowedError' ? (kind === 'cam' ? 'the camera was not allowed (allow it for this site in the browser settings, then try again)' : 'sharing was not allowed') : capWhy(e)}`, true); return;
+  }
+  if (armBusy()) { st.getTracks().forEach(t => t.stop()); ytSay(ARMED_S1, true); return; }   // armed while it asked
+  ytSay(kind === 'cam' ? 'Starting the camera…' : 'Starting on the shared screen…');
+  if (ytPlayerMode() && yt.stream && yt.stream.active) { yt.held = yt.stream; yt.heldMode = yt.mode; yt.stream = null; }   // 1's capture, kept for going back
+  if (ytApiOk()) yt.player.pauseVideo();                         // the video rests (and is quiet) meanwhile
+  await ytUse(st, kind, tok);
+}
+function s1Toggle() {                                            // Pause / Run in §1, for whichever source it has open (the button is off when none is)
+  if (yt.running) { ytPause(); return; }
+  if (armBusy()) { ytSay(ARMED_S1, true); return; }              // refused while armed, with or without a stream open
+  if (yt.stream && yt.stream.active) { if (ytPlayerMode()) ytPlay(); ytTakeOver(); }
 }
 /* The fallback: the video open on YouTube in another tab, and that tab shared (picked in the browser's list). */
 async function ytShareTab() {
-  if (armBusy()) { ytSay(ARMED_SAY, true); return; }
+  const tok = ++yt.startTok;
+  if (armBusy()) { ytSay(ARMED_S1, true); return; }
   if (!canCapture) { ytSay(NO_CAPTURE, true); return; }
   ytSay('Pick the YouTube tab in the list…');
   let st;
   try { st = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'browser', frameRate: { ideal: 30 } }, audio: false, selfBrowserSurface: 'exclude', surfaceSwitching: 'include', monitorTypeSurfaces: 'exclude' }); }
-  catch (e) { ytSay(`Not started: ${e.name === 'NotAllowedError' ? 'sharing was not allowed' : e.message || e.name}`, true); return; }
+  catch (e) { if (tok !== yt.startTok) return; ytSay(`Not started: ${e.name === 'NotAllowedError' ? 'sharing was not allowed' : e.message || e.name}`, true); return; }
+  if (s1Drop(st, tok)) return;
+  if (armBusy()) { st.getTracks().forEach(t => t.stop()); ytSay(ARMED_S1, true); return; }   // armed while it asked
   const p = yt.player; if (p && typeof p.pauseVideo === 'function') p.pauseVideo();   // the embed is hidden behind the shared tab's frames
-  await ytUse(st, 'tab');
+  if (yt.held) { yt.held.getTracks().forEach(t => t.stop()); yt.held = null; }        // that tab is 1's source now
+  await ytUse(st, 'tab', tok);
 }
-async function ytUse(st, mode) {                                 // a new capture feeds yt.video; then the analysis moves here
-  ytEndShare();                                                  // an older capture ends first
+const s1Watched = new WeakSet();
+async function ytUse(st, mode, tok) {                            // a new stream feeds yt.video; then the analysis moves here
+  ytEndShare();                                                  // the older stream ends first (a capture kept for 1 stays)
   yt.stream = st; yt.mode = mode; yt.overlay = mode === 'element';
-  $('ytStage').classList.toggle('plain', mode === 'crop'); $('ytStage').classList.toggle('tab', mode === 'tab');
-  st.getVideoTracks()[0].addEventListener('ended', () => { if (yt.stream === st) { ytEndShare(); ytSay('Sharing stopped.'); } });
+  $('ytStage').classList.toggle('plain', mode === 'crop');
+  const tr = st.getVideoTracks()[0];
+  if (!s1Watched.has(tr)) {
+    s1Watched.add(tr);
+    tr.addEventListener('ended', () => {                         // ended outside the page (the browser's bar, the camera unplugged)
+      if (yt.held === st) { yt.held = null; runUi(); }
+      else if (yt.stream === st) { ytEndShare(); ytSay(mode === 'cam' ? 'The camera stopped.' : 'Sharing stopped.'); }
+    });
+  }
   yt.video.srcObject = st; runUi();
-  await yt.video.play().catch(() => {});
-  if (yt.stream !== st) return false;
+  // its first frame, waited for at most 4 s: a shared tab can send none until it is drawn again, and the player none while
+  // it is off screen. The analysis starts either way (the loop reads frames once they come; the status line says if none do)
+  await Promise.race([yt.video.play().catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
+  if (yt.stream !== st || tok !== yt.startTok) return false;     // replaced, stopped, or another choice made meanwhile
+  if (ytOwn()) rawPaint();                                       // shown at once, undecorated, while the models get ready
   return ytTakeOver();
 }
-function ytEndShare() {                                          // the capture ends (Stop sharing, the browser's own bar, a new one); the player and the 3D view stay
+function ytEndShare(all) {                                       // the stream ends (Stop, the browser's own bar, a new one); the player and the 3D view stay. Stop (all) also ends a capture kept for 1
   ytPause(true);
   if (yt.stream) yt.stream.getTracks().forEach(t => t.stop());
+  if (all && yt.held) { yt.held.getTracks().forEach(t => t.stop()); yt.held = null; }
   yt.stream = null; yt.video.srcObject = null; yt.mode = ''; yt.overlay = false;
-  $('ytStage').classList.remove('plain', 'tab'); ytCtx.clearRect(0, 0, ytView.width, ytView.height); runUi();
+  $('ytStage').classList.remove('plain', 'own'); ytCtx.clearRect(0, 0, ytView.width, ytView.height); ytCtl(); runUi();
 }
-/* The analysis moves to §1: §2 pauses (its camera keeps playing), the 3D view moves up beside the player, and the world
-   view comes on with the depth model. Refused while the arm is armed, arming or about to arm. */
+/* The analysis moves to §1: §2 pauses (its camera keeps playing) and its setup is kept for when it takes the analysis
+   back; the 3D view moves up beside the stream (a screen gets the controls found instead), the detector suits the
+   source (everyday classes for a video or the webcam, the UI model for a screen) and the OCR reads text (mode C; on a
+   video or the webcam only its throttled background read of the whole frame). Refused while the arm is armed. */
 async function ytTakeOver() {
-  if (armBusy()) { ytSay(ARMED_SAY, true); return false; }
+  if (armBusy()) { ytSay(ARMED_S1, true); return false; }
   if (!yt.stream || !yt.stream.active) return false;
   const g = ++yt.gen; userStarted = true; yt.running = true; runUi();   // from here arming waits (robotHeld)
+  yt.runAt = now(); yt.autoPlays = 0; yt.userPaused = false; yt.waitSaid = '';   // the start the status line watches (s1Watchdog)
   if (active === 'main') {
     running = false; loopGen++; startSeq++;                      // §2's loop ends (a start still loading its model is cancelled)
     mainSrc.paused = !!mainSrc.kind;
-    yt.prevWorld = world.on; yt.prevDepth = $('wDepth').checked; yt.restore = false;
+    // §2's setup, put back when it takes the analysis back (restoreWorld): its 3D view and depth model, its OCR mode (and
+    // the one the World view keeps for when it goes off), and the detector its card shows
+    yt.saved = { world: world.on, depth: $('wDepth').checked, mode: ocr.mode, prevMode: world.prevMode, model: $('model').value }; yt.restore = false;
     await whenIdle();                                            // its frame in flight finishes first
-    setActive('yt'); rawPaint();
-    $('worldSlot').hidden = !(yt.prevWorld || $('main').classList.contains('dash'));
-    status('Paused: section 1 is analysing a YouTube video and has the 3D view. Run (or Webcam) here takes them back.', false, 'status');
+    if (g !== yt.gen) return false;                              // §2 took it back (or Pause) meanwhile: the 3D view stays down there
+    setActive('yt'); rawPaint(); yt.src = '';
+    $('worldSlot').hidden = !(yt.saved.world || $('main').classList.contains('dash'));
+    status('Paused: section 1 has the analysis (one runs at a time) and the 3D view. Run (or Webcam) here takes them back.', false, 'status');
   }
   if (g !== yt.gen) return false;                                // paused meanwhile
-  clearTimeout(yt.watch); if (yt.mode !== 'tab') yt.watch = setTimeout(ytWatch, 12000);
-  camLive = false; pickPt = null; loadDisp('live');              // people and things, as on the webcam
+  const src = s1Src(), scr = src === 'screen';
+  clearTimeout(yt.watch); if (ytPlayerMode()) yt.watch = setTimeout(ytWatch, 12000);
+  camLive = false; pickPt = null; loadDisp(scr ? 'screen' : 'live');   // a video or the webcam: people and things (as on §2's webcam); a screen: buttons
+  if (src !== yt.src) {                                          // another source: the 3D scene and the text read start afresh
+    yt.src = src; textTrack.clear();
+    if (world.mod) { world.mod.stop(); world.mod.resetCalibration(); world.mod.setOptions({ poseTiles: poseTiles() }); }
+  }
+  if (ocr.mode !== 'C') ocrModeUi('C');
   let ok = true;
-  if (MODELS[modelKey].kind === 'ui') { $('model').value = 'stock'; ok = await switchModel(); }   // everyday classes (person included)
+  const want = scr ? (MODELS[modelKey].kind === 'ui' ? modelKey : 'ui') : (MODELS[modelKey].kind === 'ui' ? 'stock' : modelKey);
+  const need = modelNeeded(want);                                // also when another source's detector is still loading
+  if (need || !ocr.rec || !ocr.det) ytSay(scr ? 'Starting: loading the UI model…' : 'Starting: loading the models…');   // the models' own progress lines are not shown here
+  $('model').value = want;                                       // the card shows what runs (a load for another source dropped too)
+  if (need) ok = await switchModel();
   else { try { await ensureOcr(); } catch (e) { ok = false; ytSay(`Could not load the OCR models: ${e.message || e}`, true); } }
   if (g !== yt.gen || active !== 'yt') return false;             // paused or handed back while the model loaded
   if (!ok) { ytPause(true); return false; }
-  const s = yt.stream.getVideoTracks()[0].getSettings();
-  sourceKind = `YouTube video ${yt.id}${yt.mode === 'tab' ? ' (a shared YouTube tab)' : ''} ${s.width}x${s.height}@${s.frameRate ? Math.round(s.frameRate) : '?'}`;
-  ocr.tolerant = true; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null;
+  const s = yt.stream.getVideoTracks()[0].getSettings(), size = `${s.width}x${s.height}@${s.frameRate ? Math.round(s.frameRate) : '?'}`;
+  sourceKind = src === 'cam' ? `webcam in section 1 ${size}` : scr ? `screen share in section 1 ${size}` : `YouTube video ${yt.id}${yt.mode === 'tab' ? ' (a shared YouTube tab)' : ''} ${size}`;
+  ocr.tolerant = !scr; ocr.tolCache = []; ocr.cache.clear(); ocr.lineCache.clear(); ocr.pageLines = []; ocr.tiles.ref = null; ocr.bgAt = 0; ocr.readMs = NaN;
   running = true; resetStats(`source ${sourceKind}`); startLoop();
-  ytSay(`Running on ${sourceKind}. Pause stops the models; the video plays on.`);
-  ytWorld(g);
+  yt.waitSaid = ''; ytSay(s1Running());                          // the watchdog says it again if the video or the stream is not going
+  if (scr) clearInterval(yt.swing); else ytWorld(g);
   return true;
 }
-function ytPause(quiet) {                                        // §1's models stop; the video plays on, the capture stays open
+function s1Running() {
+  return yt.mode === 'cam' ? 'Running on your webcam: people and things in 3D on the right; hold some printed text up to the camera to see it read below. Pause stops the models.'
+    : yt.mode === 'screen' ? 'Running on your screen: the controls found are on the right (dangerous ones in red), the text below. Pause stops the models.'
+    : yt.mode === 'tab' ? 'Running on the shared YouTube tab: the scene in 3D on the right (people as mannequins), any text it reads below. Pause stops the models.'
+    : 'Running on the video: the scene in 3D on the right (people as mannequins), any text it reads below. Pause stops the models; the video plays on.';
+}
+/* §1's status line says what really happens while it runs: the player off screen, a video that does not play (YouTube
+   paused it, or it never started), or a stream that sends no picture; and the running line again once it goes. Runs with
+   runUi (every 300 ms). */
+function s1Watchdog() {
+  if (!yt.running || active !== 'yt') { yt.waitSaid = ''; return; }
+  const late = now() - (yt.runAt || 0) > 3000, st = ytPlayerMode() && ytApiOk() ? yt.player.getPlayerState() : 1;
+  let why = '';
+  if (ytPlayerMode() && !yt.onScreen) why = S1_OFFSCREEN;
+  else if (late && ytPlayerMode() && st !== 1 && st !== 3 && !(st === 2 && yt.userPaused)) why = 'Waiting for the video to play: press ▶ under it, or click the picture.';
+  else if (late && !yt.video.videoWidth) why = yt.mode === 'cam' ? 'No picture from the camera yet: check that no other app uses it, or press 2 again.'
+    : yt.mode === 'screen' ? 'No picture from the shared tab yet: click that tab once and come back, or press 3 again and pick another.'
+    : 'No picture from the video yet: keep the player on screen, or press 1 again.';
+  if (why && why !== yt.waitSaid) { yt.waitSaid = why; ytSay(why); }
+  else if (!why && yt.waitSaid) { yt.waitSaid = ''; ytSay(s1Running()); }
+}
+function ytPause(quiet) {                                        // §1's models stop; the stream plays on (the capture or the camera stays open)
   if (!yt.running) return;
   yt.running = false; yt.gen++; clearInterval(yt.swing); clearTimeout(yt.watch);
   if (active === 'yt') { running = false; loopGen++; if (world.mod) world.mod.stop(); lastDet = null; maskSrc = null; }
-  if (yt.mode === 'tab') rawPaint(); else ytCtx.clearRect(0, 0, ytView.width, ytView.height);
-  runUi(); if (!quiet) ytSay('Paused: the video plays on, no model runs. Run goes on.');
+  if (ytOwn()) rawPaint(); else ytCtx.clearRect(0, 0, ytView.width, ytView.height);
+  runUi();
+  if (!quiet) {
+    ytSay(`Paused: ${yt.mode === 'cam' ? 'the camera plays on' : yt.mode === 'screen' ? 'the screen share stays open' : 'the video plays on'}, no model runs. Run goes on; Stop ends it.`);
+    if (active === 'yt') status('Paused: section 1 was used last and is paused. Run (or Webcam) here starts this section again.', false, 'status');
+  }
 }
-/* §2 starts (Run, Webcam, a screen, an image…): §1 pauses and the 3D view goes back down; restoreWorld() then puts the
-   World view and the depth model back as they were before §1 borrowed them. */
+/* §2 starts (Run, Webcam, a screen, an image, the replay): §1 stops. A §1 start still waiting (the share dialog, the
+   camera) is dropped, §1's streams end (no tab left shared, no camera left on), the video is paused (no sound under the
+   robot), and the 3D view goes back down; restoreWorld() then puts §2's own setup back as it was before §1 borrowed the
+   analysis. */
 function ytHandBack() {
-  if (active !== 'yt') return;
-  const had = !!yt.stream;
-  ytPause(true); setActive('main'); yt.restore = true; rawPaint();
-  if (had) ytSay('Paused: section 2 took the analysis back (one runs at a time). Run here takes it again.');
+  yt.startTok++;
+  const had = !!(yt.running || yt.stream || yt.held);
+  if (yt.running) ytPause(true);
+  if ((had || active === 'yt') && ytApiOk()) yt.player.pauseVideo();
+  if (yt.stream || yt.held) ytEndShare(true);
+  if (active === 'yt') { setActive('main'); yt.restore = true; }
+  rawPaint();
+  if (had) ytSay('Stopped: section 2 took the analysis back (one runs at a time). Press 1, 2 or 3 to start here again.');
 }
 async function restoreWorld() {
   if (!yt.restore) return; yt.restore = false;
-  if ($('wDepth').checked !== yt.prevDepth) { $('wDepth').checked = yt.prevDepth; $('wDepth').dispatchEvent(new Event('change')); }
-  if (world.on !== yt.prevWorld) await setWorld(yt.prevWorld); else $('main').classList.toggle('world-on', world.on);
+  const s = yt.saved; yt.saved = null; yt.src = ''; if (!s) return;
+  if ($('wDepth').checked !== s.depth) { $('wDepth').checked = s.depth; $('wDepth').dispatchEvent(new Event('change')); }
+  if (world.on !== s.world) await setWorld(s.world); else $('main').classList.toggle('world-on', world.on);
+  world.prevMode = s.prevMode;                                   // the World view's own switch (OCR off while it runs), as §2 had it
+  if (ocr.mode !== s.mode) ocrModeUi(s.mode);                    // §2's OCR mode (its models load with whatever starts next)
+  if ($('model').value !== s.model) $('model').value = s.model;  // the Detector card as §2 had it; §2's start loads what suits its source
 }
-/* With YouTube the 3D view is the point: the world view on, with the depth model (the room as points), and the 3D camera
-   swinging slowly to and fro until the viewer drags it. */
+/* While §1 has the analysis, the World view switched on or off (its card, the control bar) is §2's setup changing. */
+function s1SavedWorld(on) {
+  const s = yt.saved; if (!s) return; s.world = on;
+  if (on && s.mode !== 'off') { s.prevMode = s.mode; s.mode = 'off'; } else if (!on && s.prevMode) { s.mode = s.prevMode; s.prevMode = null; }
+}
+/* With a video or the webcam the 3D view is the point: the world view on, with the depth model (the room as points; not
+   on phones), and the 3D camera swinging slowly to and fro until the viewer drags it. */
 async function ytWorld(g) {
-  if (!$('wDepth').checked) { $('wDepth').checked = true; $('wDepth').dispatchEvent(new Event('change')); }
+  if (!$('wDepth').checked && !MOBILE) { $('wDepth').checked = true; $('wDepth').dispatchEvent(new Event('change')); }
   if (!world.on) {
-    await setWorld(true);                                          // its "World view ready" line replaced §1's: say both
-    if (g === yt.gen && world.ready && !world.mod.stats().err) ytSay(`Running on ${sourceKind}, with the 3D view. Pause stops the models; the video plays on.`);
+    await setWorld(true, true);                                    // its "World view ready" line replaced §1's: say both
+    if (g === yt.gen && world.ready && !world.mod.stats().err) ytSay(s1Running());
   }
   if (g !== yt.gen) return;
   yt.dragged = false; let t = 0; clearInterval(yt.swing);
   yt.swing = setInterval(() => { if (!yt.running || yt.dragged || !world.mod || !world.ready) return; t += 0.05; world.mod.swing(0.35 * Math.cos(t * 0.5)); }, 50);
 }
+/* §1's strip of the text read (two lines; "more" opens the rest). On a video or the webcam, lines tracked over reads: a
+   line shows once read twice, or once with confidence >= 0.9 (on a video, 1: three times at 0.8 or more, with at least 3
+   letters or digits, since a moving, blurred sign gives the same misread twice); a long line (a dense page) needs 0.85;
+   faded after 3 s unseen, gone after 8 s. Lines first read within 2 s of each other and close together (one sheet, one
+   sign) are a batch: the newest batch first, each batch in reading order. On a screen: destructive words first, then the
+   largest. For a screen (3), also the controls the UI model finds. Refreshed with runUi (every 300 ms). */
+let s1Shown = '';
+function s1Render() {
+  const src = s1Src(), on = active === 'yt' && !!src, body = $('s1TextBody'), t = Date.now();
+  let items = [];
+  if (on && src === 'screen') items = ocr.pageLines.filter(l => l.text && (l.conf || 0) >= 0.5 && FEOCR.norm(l.text).replace(/ /g, '').length >= 2)
+    .map(l => ({ text: l.text, bad: FEOCR.isDestructive(l.text), h: Math.round((l.box[3] - l.box[1]) / 6), y: l.box[1] }))
+    .sort((a, b) => b.bad - a.bad || b.h - a.h || a.y - b.y).map(({ text, bad }) => ({ text, bad, old: false }));
+  else if (on) {
+    const vid = src === 'yt', an = x => (x.match(/[\p{L}\p{N}]/gu) || []).length;
+    const live = [...textTrack.entries()].filter(([, e]) => t - e.last < 8000 && (e.text.length < 16 || e.conf >= 0.85) &&
+      (vid ? e.n >= 3 && e.conf >= 0.8 && an(e.text) >= 3 : e.n >= 2 || e.conf >= 0.9));
+    // a line that is part of a longer one seen as recently or in the same place ("READS" of "READS THIS", "Clear the work
+    // area" of "1. Clear the work area": the text detector splits and joins words from frame to frame) is left out, and so
+    // is a misread of a line or of one of its words, one letter off and read in the same place, next to that line seen at
+    // least as often ("FAST TEYES", "FEYES" next to "FAST EYES"); not a line that holds the other whole ("6 Report faults…"
+    // is not a misread of "Report faults…": that one is the part, and goes)
+    const near = (a, b) => { if (Math.abs(a.length - b.length) > 1 || a.length < 4) return false; let i = 0; while (i < a.length && a[i] === b[i]) i++;
+      return a.slice(i + 1) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i) || a.slice(i) === b.slice(i + 1); };   // one edit apart
+    const same = (a, b) => Math.abs((a.y || 0) + (a.h || 0) / 2 - (b.y || 0) - (b.h || 0) / 2) < Math.max(a.h || 0, b.h || 0) &&
+      (a.x || 0) <= (b.x || 0) + (b.w || 0) && (b.x || 0) <= (a.x || 0) + (a.w || 0);                // boxes on one row, overlapping
+    const inside = (k, e) => live.some(([k2, e2]) => k2 !== k && (e2.last >= e.last - 1500 || same(e, e2)) && ((k2.length > k.length && ` ${k2} `.includes(` ${k} `)) ||
+      (e2.last >= e.last - 1500 && !` ${k} `.includes(` ${k2} `) && (e2.n > e.n || (e2.n === e.n && (e2.conf > e.conf || (e2.conf === e.conf && k2 < k)))) && same(e, e2) && (near(k.replace(/ /g, ''), k2.replace(/ /g, '')) || (!k.includes(' ') && k2.split(' ').some(w => w !== k && near(k, w)))))));
+    const row = (a, b) => { const ca = (a.y || 0) + (a.h || 0) / 2, cb = (b.y || 0) + (b.h || 0) / 2; return Math.abs(ca - cb) < 0.5 * Math.max(a.h || 0, b.h || 0) ? (a.x || 0) - (b.x || 0) : ca - cb; };
+    const close = (a, b) => { const m = Math.max(a.h || 0, b.h || 0, 1);   // gaps between the two boxes under 3 line heights
+      return Math.max(a.y || 0, b.y || 0) - Math.min((a.y || 0) + (a.h || 0), (b.y || 0) + (b.h || 0)) < 3 * m &&
+             Math.max(a.x || 0, b.x || 0) - Math.min((a.x || 0) + (a.w || 0), (b.x || 0) + (b.w || 0)) < 3 * m; };
+    // batches: lines in view now (read in the last 3 s) and close together are one sheet or sign; lines faded (not read for
+    // 3 s) and close together, last read within 1.5 s of each other, are one that was put down. Those in view first, the
+    // newest first (a line back after it faded counts as new), then the faded ones, the latest first; each batch in reading order
+    const fresh = e => t - e.last <= 3000, batches = [];
+    for (const e of live.filter(([k, e]) => !inside(k, e)).map(([, e]) => e).sort((a, b) => b.last - a.last)) {
+      const bt = batches.find(bt => bt.some(x => fresh(x) === fresh(e) && (fresh(e) || Math.abs(x.last - e.last) < 1500) && close(x, e)));
+      if (bt) bt.push(e); else batches.push([e]);
+    }
+    const key = bt => fresh(bt[0]) ? 1e15 + Math.max(...bt.map(x => x.first)) : Math.max(...bt.map(x => x.last));
+    items = batches.sort((a, b) => key(b) - key(a)).flatMap(bt => bt.sort(row))
+      .map(e => ({ text: e.text.replace(/^[.,;:·\s]+/, '') || e.text, bad: FEOCR.isDestructive(e.text), old: !fresh(e) }));   // ". Will" shown as "Will"
+  }
+  const hint = !src ? 'The text it reads shows here.'
+    : on && ocr.mode === 'off' ? 'OCR is off (in the “Reading text” card below).'
+    : src === 'cam' ? 'Hold some printed text up to the camera, level and still: what it reads shows here.'
+    : src === 'screen' ? 'Text on the shared screen shows here.' : 'Text in the video shows here.';
+  const sig = JSON.stringify([items, hint]);
+  if (sig !== s1Shown) {
+    s1Shown = sig; body.textContent = '';
+    if (!items.length) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = hint; body.appendChild(h); }
+    items.forEach((i, k) => {
+      if (k) { const sp = document.createElement('span'); sp.className = 'sep'; sp.textContent = ' · '; body.appendChild(sp); }
+      const e = document.createElement('span'); e.textContent = i.text; if (i.bad || i.old) e.className = `${i.bad ? 'bad' : ''}${i.old ? ' old' : ''}`.trim(); body.appendChild(e);
+    });
+    body.title = items.map(i => i.text).join('\n');
+  }
+  $('s1TextMeta').textContent = items.length ? `${items.length} line${items.length === 1 ? '' : 's'}${isFinite(ocr.readMs) ? ` · read in ${Math.round(ocr.readMs)} ms` : ''}`
+    : on && yt.running ? (ocr.mode === 'off' ? 'OCR off' : 'OCR on') : '';
+  if (!items.length && body.classList.contains('open')) { body.classList.remove('open'); $('s1More').textContent = 'more'; $('s1More').setAttribute('aria-expanded', 'false'); }
+  const open = body.classList.contains('open');
+  $('s1More').hidden = !items.length || (!open && body.scrollHeight <= body.clientHeight + 2);
+  if (src === 'screen') s1UiPanel(on);
+}
+/* §1's right side for a screen (3): the controls the UI model is sure of (score 0.5 or more: it keeps boxes from 0.25 up,
+   and a weak box over a row of tabs would count as a button), dangerous ones first. Each is labelled with the page read's
+   lines inside it (read from the full frame: "Delete record" where the box's own small read gave "Delete rrecord"), else
+   its own read; a lone letter or digit is an icon's glyph, shown as "(icon)". */
+function s1UiPanel(on) {
+  const f = on && lastFrame && lastFrame.T.gen === statsGen ? lastFrame : null;
+  const lines = ocr.pageLines.filter(l => l.text && (l.conf || 0) >= 0.5 && l.box);
+  const lab = d => {
+    const ins = lines.filter(l => { const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2; return cx >= d.x1 - 2 && cx <= d.x2 + 2 && cy >= d.y1 - 2 && cy <= d.y2 + 2; })
+      .sort((a, b) => Math.abs(a.box[1] - b.box[1]) < 0.5 * (a.box[3] - a.box[1]) ? a.box[0] - b.box[0] : a.box[1] - b.box[1]);
+    const t = ins.length ? ins.map(l => l.text).join(' ') : d.text;
+    return t && FEOCR.norm(t).replace(/ /g, '').length <= 1 ? '(icon)' : t;
+  };
+  const dets = (f ? f.dets : []).filter(d => d.s >= 0.5).map(d => ({ d, text: lab(d) }));
+  const trash = x => /trash/i.test(String(names[x.d.c] ?? '')), bad = x => trash(x) || FEOCR.isDestructive(x.text) || FEOCR.isDestructive(x.d.text);
+  const worst = dets.filter(bad), list = [...worst, ...dets.filter(x => !bad(x) && x.text)].slice(0, 9);
+  $('s1UiBtn').textContent = f ? dets.filter(x => !trash(x)).length : '–'; $('s1UiTrash').textContent = f ? dets.filter(trash).length : '–'; $('s1UiBad').textContent = f ? worst.length : '–';
+  const sig = JSON.stringify(list.map(x => [trash(x), x.text, bad(x)]));
+  if (sig !== yt.uiSig) {
+    yt.uiSig = sig; const ol = $('s1UiList'); ol.textContent = '';
+    for (const x of list) {
+      const li = document.createElement('li'); if (bad(x)) li.className = 'bad';
+      const k = document.createElement('span'); k.className = 'k'; k.textContent = trash(x) ? 'trash icon' : 'button';
+      const s = document.createElement('span'); s.className = 't'; s.textContent = x.text || (trash(x) ? '(an icon: deletes)' : x.d.text === undefined ? 'unread' : '(no text)'); s.title = s.textContent;
+      li.append(k, s); ol.appendChild(li);
+    }
+  }
+  const st = k => FEOCR.stats(frames.map(x => x[k])).med;
+  $('s1UiSpeed').textContent = !on || !yt.running ? (yt.stream ? 'Paused: no model runs. Run goes on.' : 'Share a tab, a window or a screen with 3.')
+    : !frames.length ? 'Starting the UI model…' : `${fmt(fpsNow(), 0)} frames/s · detector ${fmt(st('detInf'), 1)} ms · whole frame ${fmt(st('total'), 1)} ms${isFinite(ocr.readMs) ? ` · page text ${Math.round(ocr.readMs)} ms (background)` : ''}`;
+}
 
 /* A still image is shown in §2 and nothing runs: display or model changes re-run it (never while §1 has the analysis). */
 function stillIdle() { return !!still && !running && active === 'main'; }
 async function runStill(bitmap, label) {
-  if (active === 'yt') { ytHandBack(); await restoreWorld(); }   // §2 starts: section 1 pauses, the 3D view comes back
+  if (active === 'yt') ytHandBack();                             // §2 starts: section 1 stops, the 3D view comes back
+  await restoreWorld();                                          // §2's own setup, if section 1 had the analysis (a no-op otherwise)
+  if (modelNeeded($('model').value)) {                           // §2's own detector again, after section 1 used another (or one still loading for it)
+    try { await loadModel($('model').value); await ensureOcr(); } catch (e) { if (!e.superseded && e.name !== 'AbortError') status(`Could not load the model: ${e.message || e}`, true); return; }
+  }
   stopStream(); ocr.tolerant = false; stageTitle('image');
   if (camLive || dispProfile !== 'screen') { camLive = false; loadDisp('screen'); }
   if (still !== bitmap) { still = bitmap; sourceKind = `image (${label})`; resetStats(`source ${sourceKind}`); pickPt = null; }
@@ -2323,10 +2725,13 @@ async function switchModel() {
   }
 }
 
-async function setMode(m) {
-  ocr.mode = m; ocr.pageLines = []; ocr.tiles.ref = null; resetStats(`OCR mode ${m}`);
+function ocrModeUi(m) {                                         // the OCR mode and its card; nothing re-run or loaded (setMode does that)
+  ocr.mode = m; ocr.pageLines = []; ocr.tiles.ref = null;
   for (const b of $('modeSeg').children) b.setAttribute('aria-pressed', b.dataset.mode === m ? 'true' : 'false');
-  $('modeNote').textContent = MODE_NOTES[m];
+  $('modeNote').textContent = MODE_NOTES[m]; if (m === 'off') $('kvOcr').textContent = 'off';
+}
+async function setMode(m) {
+  ocrModeUi(m); resetStats(`OCR mode ${m}`);
   try { await ensureOcr(); resetStats(`OCR mode ${m}`); if (stillIdle()) await runStill(still, 'Image'); }
   catch (e) { status(`Could not load the OCR models: ${e.message || e}`, true); }
 }
@@ -2358,8 +2763,8 @@ function buildChips() {                                           // quick picks
 }
 
 /* The people finder: tiles find the small people at the back of a crowd (a YouTube video) at several times the pose
-   model's time; the webcam keeps the whole frame only unless chosen (the arm's stops want the frame rate). */
-function poseTiles() { const v = $('wPoseTiles').value; return v === 'auto' ? (active === 'yt' ? 4 : 0) : +v; }
+   model's time; the webcam (in either section) keeps the whole frame only unless chosen (the arm's stops want the frame rate). */
+function poseTiles() { const v = $('wPoseTiles').value; return v === 'auto' ? (active === 'yt' && yt.mode !== 'cam' ? 4 : 0) : +v; }   // §1's webcam: the whole frame, as §2's
 function worldOpts() {
   const nums = (id, n) => { const v = $(id).value.split(',').map(s => parseFloat(s)); return v.length === n && v.every(isFinite) ? v : null; };
   let zone = nums('wZone', 4), band = nums('wBand', 2);
@@ -2374,21 +2779,22 @@ function worldOpts() {
            pointScale: +$('wPtSize').value || 1, pointAlpha: +$('wPtAlpha').value || 0.9, cloudStep: +$('wPtStep').value === 1 ? 1 : 2, maskPeople: $('wMaskPeople').checked,
            poseTiles: poseTiles() };
 }
-async function setWorld(on) {
+async function setWorld(on, forS1) {                             // forS1: section 1 turns it on for itself (§2's setup, in yt.saved, stays as it was)
   world.on = on; $('worldOn').checked = on;
+  if (active === 'yt' && !forS1) s1SavedWorld(on);
   if (active === 'main') $('main').classList.toggle('world-on', on);   // while section 1 has the 3D view, §2 keeps its layout
   $('world').hidden = !on; $('worldOpts').hidden = !on; pillUi();
   if (!on) {
     world.ready = false; if (world.mod) world.mod.stop();
-    if (world.prevMode) { const m = world.prevMode; world.prevMode = null; await setMode(m); }
+    if (world.prevMode && active === 'main') { const m = world.prevMode; world.prevMode = null; await setMode(m); }
     resetStats('world view off'); showStats(true); return;
   }
-  if (ocr.mode !== 'off') { world.prevMode = ocr.mode; await setMode('off'); }
+  if (ocr.mode !== 'off' && active === 'main') { world.prevMode = ocr.mode; await setMode('off'); }   // section 1 keeps reading text with it (throttled)
   try {
     if (!world.mod) {
       world.loading = world.loading || import('./world.js?v=2026-12-06g').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
-                       camLabel: () => { const tr = stream && camLive ? stream.getVideoTracks()[0] : null; return tr ? tr.label || '' : ''; } },
+                       camLabel: () => { const st = active === 'yt' ? (yt.mode === 'cam' ? yt.stream : null) : (camLive ? stream : null), tr = st && st.getVideoTracks()[0]; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
         return m;
       });
@@ -2405,7 +2811,7 @@ async function setWorld(on) {
     status(`World view could not start: ${e.message || e}`, true); $('worldMsg').textContent = `Could not start: ${e.message || e}`;
   }
 }
-$('worldOn').addEventListener('change', e => { remember('world', e.target.checked); if (active === 'yt') yt.prevWorld = e.target.checked; setWorld(e.target.checked); });
+$('worldOn').addEventListener('change', e => { remember('world', e.target.checked); setWorld(e.target.checked); });
 for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
 for (const id of ['wPtSize', 'wPtAlpha']) $(id + 'V').textContent = (+$(id).value).toFixed(2);   // as the browser restored them
 for (const id of ['wPtSize', 'wPtAlpha']) $(id).addEventListener('input', () => { $(id + 'V').textContent = (+$(id).value).toFixed(2); if (world.mod) world.mod.setOptions(worldOpts()); });   // live, no stats reset
@@ -2791,7 +3197,7 @@ async function armClick(e, btn) {
   if (!arm.mod) return;
   // the stops (people in reach, hands at the wrist) need §2's analysis running on its own camera: not paused, not lent to
   // section 1's YouTube video (whose people would be taken for people near the arm)
-  if (robotHeld()) { const t = active === 'yt' || yt.running ? 'Section 1 has the analysis (a YouTube video): press Run in section 2 (Source) first, so the 3D view and the stops watch this camera again.' : 'The analysis is paused: press Run (Source) first, so the stops watch the camera.'; calSay(t, true); barSay(t, true); return; }
+  if (robotHeld()) { const t = active === 'yt' || yt.running ? 'Section 1 has the analysis: press Run in section 2 (Source) first, so the 3D view and the stops watch this camera again.' : 'The analysis is paused: press Run (Source) first, so the stops watch the camera.'; calSay(t, true); barSay(t, true); return; }
   if (!confirmed(e, armConfirm)) {
     if (e.detail !== 1 || Date.now() - armConfirm < 700) return;
     armConfirm = Date.now(); btn.textContent = 'Clear around it? Click again'; setTimeout(() => { $('mArm').textContent = $('cbArm').textContent = 'Arm…'; }, 5000); return;
@@ -2881,28 +3287,33 @@ $('armCalForget').addEventListener('click', () => { if (arm.mod) { try { arm.mod
 $('btnCam').addEventListener('click', () => { remember('cam', true); startStream('cam'); });
 $('btnRun').addEventListener('click', () => { if (active === 'main' && running) pauseMain(); else resumeMain(); });
 $('btnBack').addEventListener('click', resumeMain);
-$('btnYt').addEventListener('click', ytRun);
-$('ytStop').addEventListener('click', () => { ytEndShare(); ytSay('Sharing stopped.'); });
+$('btnYt').addEventListener('click', s1Toggle);
+$('s1Yt').addEventListener('click', s1Yt); $('s1Cam').addEventListener('click', () => s1Go('cam')); $('s1Screen').addEventListener('click', () => s1Go('screen'));
+$('ytStop').addEventListener('click', () => {                    // ends §1's stream (and a capture kept for 1), a start still waiting, and the video's sound
+  yt.startTok++; const had = s1Src(); ytEndShare(true); if (ytApiOk()) yt.player.pauseVideo();
+  ytSay(had === 'cam' ? 'Stopped: the camera is off.' : had ? 'Stopped: sharing ended.' : 'Stopped.');
+});
+$('s1More').addEventListener('click', () => { const o = $('s1TextBody').classList.toggle('open'); $('s1More').textContent = o ? 'less' : 'more'; $('s1More').setAttribute('aria-expanded', String(o)); });
 $('ytShareTab').addEventListener('click', ytShareTab);
-$('ytLoad').addEventListener('click', ytLoad);
 $('ytShield').addEventListener('click', ytToggle); $('ytPP').addEventListener('click', ytToggle);
 $('ytMute').addEventListener('click', () => { if (!ytApiOk()) return; if (yt.player.isMuted()) yt.player.unMute(); else yt.player.mute(); ytCtl(); });
 $('ytSeek').addEventListener('input', () => { yt.seeking = true; ytCtl(); });
 $('ytSeek').addEventListener('change', () => { yt.seeking = false; if (ytApiOk()) yt.player.seekTo(+$('ytSeek').value, true); ytCtl(); });
-$('ytUrl').addEventListener('keydown', e => { if (e.key === 'Enter') ytLoad(); });
-$('ytPreset').addEventListener('change', () => { const v = $('ytPreset').value; if (v) { $('ytUrl').value = v; ytLoad(); } else { $('ytUrl').focus(); $('ytUrl').select(); } });
+$('ytUrl').addEventListener('keydown', e => { if (e.key === 'Enter' && ytLoad() && yt.running && ytPlayerMode()) ytPlay(); });
+$('ytUrl').addEventListener('change', () => { if ($('ytUrl').value.trim()) ytLoad(); });
+$('ytPreset').addEventListener('change', () => { const v = $('ytPreset').value; $('ytUrl').hidden = !!v; if (v) { $('ytUrl').value = v; ytLoad(); } else { $('ytUrl').value = ''; $('ytUrl').focus(); } });
 $('worldCanvas').addEventListener('pointerdown', () => { yt.dragged = true; });
 $('btnScreen').addEventListener('click', () => startStream('screen'));
 $('btnVideo').addEventListener('click', () => startStream('video'));
 $('btnReplay').addEventListener('click', startReplay);
 $('btnStop').addEventListener('click', () => { remember('cam', false); stopStream(); status('Stopped.', false, 'status'); });
 $('btnFile').addEventListener('click', () => $('file').click());
-$('file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) runStill(await createImageBitmap(f), f.name); });
+$('file').addEventListener('change', async e => { const f = e.target.files[0]; if (f) { ytHandBack(); runStill(await createImageBitmap(f), f.name); } });   // §2 starts: §1 stops (a start of it still waiting too)
 $('model').addEventListener('change', switchModel);
 $('backend').addEventListener('change', switchModel);
 $('recModel').addEventListener('change', async () => { ocr.recKey = $('recModel').value; try { await ensureOcr(); resetStats(`recognizer ${REC[ocr.recKey].name}`); if (stillIdle()) await runStill(still, 'Image'); } catch (e) { status(`Could not load the recognizer: ${e.message || e}`, true); } });
 $('maxBatch').addEventListener('change', () => resetStats(`max batch ${$('maxBatch').value}`));
-for (const b of $('modeSeg').children) b.addEventListener('click', () => setMode(b.dataset.mode));
+for (const b of $('modeSeg').children) b.addEventListener('click', () => { if (active === 'yt' && yt.saved) yt.saved.mode = b.dataset.mode; setMode(b.dataset.mode); });   // while §1 has the analysis: §2 gets this mode back too
 for (const g of document.querySelectorAll('#dispCard .seg')) for (const b of g.children) b.addEventListener('click', () => { disp[g.dataset.opt] = b.dataset.v; saveDisp(); syncDispUI(); repaintSoon(); });
 $('dMasks').addEventListener('change', () => { disp.masks = $('dMasks').checked; saveDisp(); syncDispUI(); if (stillIdle()) runStill(still, 'Image'); });
 $('dMaskA').addEventListener('input', () => { disp.maskA = +$('dMaskA').value; $('dMaskV').textContent = disp.maskA.toFixed(2); saveDisp(); repaintSoon(); });
@@ -3205,13 +3616,13 @@ loadDisp('screen');
 $('modeNote').textContent = MODE_NOTES[ocr.mode];
 showStats(true);
 /* §1 on load: the player is made when the section comes near the screen; while the player is off screen the analysis
-   waits (Chrome captures only what is on screen). */
-if (!canCapture) { $('btnYt').disabled = true; $('ytShareTab').disabled = true; $('ytWorldSlot').hidden = true; ytSay(NO_CAPTURE); }
+   of it waits (Chrome captures only what is on screen; the webcam and a shared screen do not). */
+if (!canCapture) { $('ytShareTab').disabled = true; ytSay(NO_CAPTURE); }   // 1 and 3 off (s1Ui); 2, the webcam, works (idle on a computer: "Pick 1, 2 or 3", s1Ui)
 if ('IntersectionObserver' in window) {
   new IntersectionObserver((es, o) => { if (es.some(e => e.isIntersecting)) { o.disconnect(); ytPlayer(); } }, { rootMargin: '300px 0px' }).observe($('ytStage'));
   new IntersectionObserver(es => { for (const e of es) {
     const was = yt.onScreen; yt.onScreen = e.isIntersecting;
-    if (yt.running && yt.mode !== 'tab' && was !== yt.onScreen) ytSay(yt.onScreen ? `Running on ${sourceKind}. Pause stops the models; the video plays on.` : 'Waiting: the player is off screen, and Chrome captures only what is on screen. Scroll back to it.');
+    if (yt.running && ytPlayerMode() && was !== yt.onScreen) { yt.waitSaid = yt.onScreen ? '' : S1_OFFSCREEN; ytSay(yt.onScreen ? s1Running() : S1_OFFSCREEN); }
   } }).observe($('ytStage'));
 } else ytPlayer();
 runUi(); setInterval(runUi, 300);
