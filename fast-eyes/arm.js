@@ -136,11 +136,13 @@ export function setBase(b) { A.base = b; place(); }
 // right (the person's left), 48 cm right of the camera and 12 cm ahead of it, standing on the desk top 45 cm below the
 // camera (0.75 m with the default 1.2 m camera: a standard desk, where the seated mannequin's hands rest). Its yaw turns
 // the two pointed feet of its base (they lie along the base's own y axis) towards the person, who sits about 0.6 m
-// straight ahead of the camera: from (0.48, 0.12) the person is at 135°, so the arm faces 45°. Joel's notes of 6 Dec
+// straight ahead of the camera: from (0.48, 0.12) the person is at 135°, so the arm faced 45°. Joel, 6 Dec evening (top
+// view, the arm reaching over his left knee): that is about 135° off, turned the other way it lies along the desk's long
+// edge, so the default is 180°; the Robot row's ⟲/⟳ buttons turn it live in 15° steps (remembered). Joel's notes of 6 Dec
 // (from 23 cm right, 25 cm below the camera, yaw 90): lower, so the base stands on the table at the sitter's belly
 // height; a grid square (25 cm) further from him; turned 90° so its feet point at him. The 8x8 readings of that
 // morning agree: they saw the desk's edge about 0.5 m out on the arm's +y side, the side its feet point to.
-const ASSUMED_BASE = [0.48, 0.12, 45], DESK_BELOW_CAM = 0.45;
+const ASSUMED_BASE = [0.48, 0.12, 180], DESK_BELOW_CAM = 0.45;
 function baseNow() {
   const c = A.host.calib(), tag = c && c.mode === 'tag';
   const deskZ = !tag && c && c.camHeight > 0.4 ? Math.max(0, c.camHeight - DESK_BELOW_CAM) : 0;

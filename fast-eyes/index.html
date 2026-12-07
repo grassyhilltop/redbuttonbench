@@ -269,6 +269,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
 .ctlbar[hidden] { display: none; }
 .ctlbar.armed { border-color: #b91c1c; box-shadow: 0 0 0 2px rgba(185,28,28,.25); }
 .ctlbar .grp { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.ctlbar .baseyaw { display: inline-flex; gap: 2px; align-items: center; } .ctlbar .baseyaw .note { min-width: 64px; text-align: center; }
 .ctlbar .lbl { font: 600 11px var(--f-mono); color: var(--ink-3); text-transform: uppercase; letter-spacing: .05em; margin-right: 2px; }
 .ctlbar button { padding: 3px 8px; font-size: 13px; }
 .ctlbar label { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; white-space: nowrap; }
@@ -455,14 +456,16 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         <div class="grp"><span class="lbl">Robot</span>
           <button id="cbConnect" type="button" title="Turns the 3D view and the arm on and connects the arm over USB">Connect arm…</button>
           <label><input id="cbTof" type="checkbox" autocomplete="off"> 8×8 sensor</label><button id="cbTofConn" type="button" hidden title="Choose the sensor's USB port">connect…</button>
-          <label title="Depth model and scene points in the 3D view"><input id="cbDepth" type="checkbox" autocomplete="off"> depth points</label></div>
+          <label title="Depth model and scene points in the 3D view"><input id="cbDepth" type="checkbox" autocomplete="off"> depth points</label>
+          <span class="baseyaw" title="Which way the arm's base faces in the 3D view (no tag: assumed). Turn it until the drawn arm points where the real one does: seen from above, ⟲ turns it counter-clockwise. Remembered on this computer; the arm card's base box has the numbers."><button id="cbYawL" type="button" aria-label="Turn the arm's base 15 degrees counter-clockwise">⟲</button><span id="cbYaw" class="note">base</span><button id="cbYawR" type="button" aria-label="Turn the arm's base 15 degrees clockwise">⟳</button></span></div>
         <div class="grp"><span class="lbl">Motion</span>
           <label><input id="cbAllow" type="checkbox" autocomplete="off"> <b>Allow</b></label>
           <button id="cbArm" type="button" disabled>Arm…</button><button id="cbStop" type="button" class="danger" disabled>STOP</button><button id="cbBackOff" type="button" disabled title="After the 8x8 stop holds: back the way the arm came, to where its last move started">Back off</button><button id="cbRelease" type="button" disabled>Release…</button></div>
         <div class="grp"><span class="lbl">Stops</span>
           <label title="Anything within 10 cm in the zones the wrist's 8x8 sensor watches"><input id="stTof" type="checkbox" checked autocomplete="off"> 8×8 sensor</label>
           <label title="A hand within 35 cm of the gripper in the wrist camera"><input id="stHand" type="checkbox" checked autocomplete="off"> hands at the wrist</label>
-          <label title="A person's joint inside the keep-out cylinder round the base (webcam)"><input id="stPeople" type="checkbox" checked autocomplete="off"> people</label></div>
+          <label title="A person's joint inside the keep-out cylinder round the base (webcam)"><input id="stPeople" type="checkbox" checked autocomplete="off"> people</label>
+          <label title="Hold when this window loses focus (another window or app, or a click into a video player). Off by default. A hidden tab always holds: there the cameras' models stop, so the other stops would be blind."><input id="stBlur" type="checkbox" autocomplete="off"> page focus</label></div>
         <div class="grp jogs" id="cbJogs"><span class="lbl">Move</span>
           <button type="button" data-j="shoulder_pan" data-s="-1" title="Base turn −">pan−</button><button type="button" data-j="shoulder_pan" data-s="1" title="Base turn +">pan+</button>
           <button type="button" data-j="shoulder_lift" data-s="-1" title="Shoulder −">lift−</button><button type="button" data-j="shoulder_lift" data-s="1" title="Shoulder +">lift+</button>
@@ -2886,7 +2889,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = $('askCard').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-06g').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-06h').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -2896,7 +2899,18 @@ async function setArmOn(on) {
 }
 $('armOn').addEventListener('change', e => setArmOn(e.target.checked));
 $('armView').addEventListener('click', () => { if (world.mod) world.mod.viewArm(); });
-$('armBase').addEventListener('change', () => { if (arm.mod) arm.mod.setBase(armBaseOpt()); });
+$('armBase').addEventListener('change', () => { if (arm.mod) arm.mod.setBase(armBaseOpt()); try { localStorage.setItem('fasteyes.arm.base', $('armBase').value.trim()); } catch (_) { /* storage blocked */ } yawUi(); });
+/* The base's facing, turned 15° a click (the Robot row): written into the arm card's base box (x, y, yaw), remembered. */
+try { const v = localStorage.getItem('fasteyes.arm.base'); if (v && !$('armBase').value.trim()) $('armBase').value = v; } catch (_) { /* storage blocked */ }
+function yawUi() { const b = arm.mod && arm.mod.baseWorld && arm.mod.baseWorld(); $('cbYaw').textContent = b ? `base ${((b[2] % 360) + 360) % 360}°` : 'base'; }
+function turnBase(d) {
+  if (!arm.mod || !arm.mod.baseWorld()) { status('Turn on the robot arm in the 3D view first.', true, 'cbMsg'); return; }
+  const s = arm.mod.motionState(); if (s.mode) { status('The arm is moving: STOP it first, then turn the base.', true, 'cbMsg'); return; }
+  const b = arm.mod.baseWorld(), yaw = Math.round((((b[2] + d) % 360) + 540) % 360 - 180);
+  $('armBase').value = `${b[0].toFixed(2)}, ${b[1].toFixed(2)}, ${yaw}`; $('armBase').dispatchEvent(new Event('change'));
+}
+$('cbYawL').addEventListener('click', () => turnBase(15)); $('cbYawR').addEventListener('click', () => turnBase(-15));
+setInterval(yawUi, 1000);
 $('armReach').addEventListener('change', () => { if (arm.mod) $('armReach').value = arm.mod.setReach(+$('armReach').value || 0.2).toFixed(2); });
 $('armSrc').addEventListener('change', async () => {
   armSrcUi(); if (!arm.mod) return;
@@ -3313,7 +3327,7 @@ $('mSpeed').addEventListener('input', () => { $('mSpeedV').textContent = $('mSpe
 const typingIn = t => !!t && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|url|email|password|tel)$/.test(t.type)));
 window.addEventListener('keydown', e => { if ((e.key === 'Escape' || (e.key === ' ' && !typingIn(e.target))) && armBusy()) { e.preventDefault(); stopNow(`${e.key === ' ' ? 'Space' : 'Esc'} pressed`); } }, true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopNow('the tab is hidden'); });
-window.addEventListener('blur', () => stopNow('the page lost focus'));
+window.addEventListener('blur', () => { if ($('stBlur').checked) stopNow('the page lost focus'); });   // a toggle (off by default): Joel, 6 Dec
 // controls that open a chooser or a file dialog take the keyboard away: hold first
 document.addEventListener('pointerdown', e => { if (e.target.closest && e.target.closest('select, input[type=file], #tofConnect, #armConnect, #cbConnect, #cbTofConn, #btnScreen, #btnFile, #btnCam, #btnCam2, #wRecal')) stopNow('a menu or chooser was opened'); }, true);
 $('armCalForget').addEventListener('click', () => { if (arm.mod) { try { arm.mod.forgetCalibration(); calSay('Calibration forgotten.'); } catch (err) { calSay(err.message || String(err), true); } } });
