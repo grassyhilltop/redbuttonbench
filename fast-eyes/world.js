@@ -624,18 +624,48 @@ function fitDepth(W, H, ppl) {
       if (inBox(u, v)) continue; const z = zFromDisp(dispAt(u, v, W, H, 0)); if (!(z > 0.1 && z < 30)) continue;
       mp.push([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]);
     }
-    if (!S.plane.n && mp.length > 30) {
-      const pl = ransacPlane(mp);
-      if (pl && pl.inliers > 0.35) { S.plane.normals.push(pl.n); S.plane.found++; }
-      if (S.plane.normals.length >= 8) {
-        const n = unit([median(S.plane.normals.map(q => q[0])), median(S.plane.normals.map(q => q[1])), median(S.plane.normals.map(q => q[2]))]);
-        S.plane.n = n; setPlaneFrame(n); S.calib.plane = `found in the depth (${S.plane.found} of ${S.plane.normals.length} maps)`; resetView();
+    // The floor (or the table) is taken only when it looks like one, map after map (fix14, Joel's live test of 7 Dec:
+    // a close webcam view gave the white wall behind a face as a "floor" tilted 55°, 5 m below the camera, and the whole
+    // scene and the virtual arm swung with it): it faces up within 45° of a level camera's up (a camera tilted further
+    // down than that is not expected here), lies 0.1-3 m below the camera, and 8 of the last 12 maps agree on it within
+    // 8°. Locked, it is checked on every map: lost for 20 maps in a row (the camera turned, a video cut to another
+    // scene), the frame goes back to level and the search starts again. The height follows the plane slowly and
+    // ignores single maps more than 20% off (only 10 such maps in a row move it), so the scene does not bob.
+    const P = S.plane, c = S.calib;
+    if (mp.length <= 30) return;
+    const tol = 0.04 * median(mp.map(p => p[2]));
+    const hOf = n => { const hs = mp.map(p => -dot(n, p)).filter(x => x > 0), h0 = median(hs); return median(hs.filter(x => Math.abs(x - h0) < tol)); };
+    const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) * 180 / Math.PI;
+    const pl = ransacPlane(mp, 0.7), hPl = pl ? hOf(pl.n) : NaN;
+    const good = !!pl && pl.inliers > 0.35 && hPl > 0.1 && hPl < 3;
+    if (!P.n) {
+      (P.hist = P.hist || []).push(good ? pl.n : null); if (P.hist.length > 12) P.hist.shift();
+      if (good) P.found++;
+      const ns = P.hist.filter(Boolean);
+      if (ns.length >= 8) {
+        const n = unit([median(ns.map(q => q[0])), median(ns.map(q => q[1])), median(ns.map(q => q[2]))]), agree = ns.filter(q => ang(q, n) < 8);
+        if (agree.length >= 8) {
+          const n2 = unit([median(agree.map(q => q[0])), median(agree.map(q => q[1])), median(agree.map(q => q[2]))]);
+          P.n = n2; P.normals = agree; P.lost = 0; P.jump = 0; setPlaneFrame(n2); c.hEst = null; c.hFrom = null;
+          c.plane = `found in the depth (${agree.length} of the last ${P.hist.length} maps)`; resetView();
+        }
+      }
+    } else {
+      P.lost = good && ang(pl.n, P.n) < 10 ? 0 : (P.lost || 0) + 1;
+      if (P.lost >= 20) {
+        P.n = null; P.normals = []; P.hist = []; P.lost = 0; P.jump = 0; setPlaneFrame(upGuess());
+        c.hEst = null; c.hFrom = null; c.camHeight = S.opt.camH; c.o = mul(c.nrm, -S.opt.camH);
+        c.plane = 'level (assumed): the floor went out of view'; zoneDirty = true; resetView(); return;
       }
     }
-    if (S.plane.n && mp.length > 30) {
-      const n = S.calib.nrm, tol = 0.04 * median(mp.map(p => p[2])), hs = mp.map(p => -dot(n, p)).filter(x => x > 0), h0 = median(hs);
-      const h = median(hs.filter(x => Math.abs(x - h0) < tol));   // the plane's own points, not things standing on it
-      if (h > 0.05 && h < 6) { const c = S.calib; c.hEst = c.hFrom === 'plane' && c.hEst ? 0.8 * c.hEst + 0.2 * h : h; c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true; }
+    if (P.n) {
+      const h = hOf(c.nrm);
+      if (h > 0.1 && h < 3) {
+        if (!(c.hEst > 0) || c.hFrom !== 'plane') { c.hEst = h; P.jump = 0; }
+        else if (Math.abs(h - c.hEst) / c.hEst < 0.2) { c.hEst = 0.9 * c.hEst + 0.1 * h; P.jump = 0; }
+        else if (++P.jump >= 10) { c.hEst = h; P.jump = 0; }      // a real change (a different floor in view)
+        c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true;
+      }
     }
     return;
   }
@@ -766,13 +796,13 @@ function fitAB(pts) {
   const err = median(pts.map(([d, , z]) => Math.abs(1 / (f.a * d + f.b) - z) / z));
   return { ...f, n: pts.length, err, terms: spread ? 2 : 1 };
 }
-function ransacPlane(P) {
+function ransacPlane(P, minUp = 0.3) {   // minUp: how much the plane must face up (-n.y); 0.3 is 72° from up at most
   let best = null; const zs = median(P.map(p => p[2])), tol = 0.04 * zs;
   for (let it = 0; it < 80; it++) {
     const a = P[(Math.random() * P.length) | 0], b = P[(Math.random() * P.length) | 0], c = P[(Math.random() * P.length) | 0];
     let n = cross(sub(b, a), sub(c, a)); const l = norm(n); if (l < 1e-9) continue; n = mul(n, 1 / l);
     let d = -dot(n, a); if (d < 0) { n = mul(n, -1); d = -d; }          // n points at the camera
-    if (n[1] > -0.3) continue;                                       // a floor or table seen from above faces up (-y)
+    if (n[1] > -minUp) continue;                                     // a floor or table seen from above faces up (-y)
     let cnt = 0; for (const p of P) if (Math.abs(dot(n, p) + d) < tol) cnt++;
     if (!best || cnt > best.cnt) best = { n, d, cnt };
   }
@@ -1545,7 +1575,10 @@ export function armHost() {
         handDist: wristHandNow() ? wristHandNow().d : null, handBox: wristHandNow() ? wristHandNow().box : null,   // Follow hand's own hand stop (any range)
         personInReach: S.arm && S.arm.reachAlert() ? 'a joint inside the ring' : null,
         peopleLive: now() - (S.poseT ?? -1e9) < 1000 && !!(S.calib && S.calib.Rw) && !!(S.arm && S.arm.reachLive && S.arm.reachLive()),   // the reach check can fire
-        handTargetLive: now() - (S.handsMainT ?? -1e9) < 1500 };
+        handTargetLive: now() - (S.handsMainT ?? -1e9) < 1500,
+        // fix14, Explore's resume: how many people and hands the webcam sees now (null: that check is not running)
+        peopleInView: now() - (S.poseT ?? -1e9) < 1000 ? S.tracks.length : null,
+        handsInView: now() - (S.handsMainT ?? -1e9) < 1500 ? (S.handsN || 0) : null };
     },
     tofBaseline: () => (S.tof && S.tof.where() === 'wrist' && S.tof.setBaseline ? S.tof.setBaseline() : -1),   // -1: nothing learned (sensor off, not on the wrist, or not reporting)
     tofSweep: (on, how) => (S.tof && S.tof.sweep ? S.tof.sweep(on, how) : -1),   // while the gripper opens and closes: the jaws' path lowers the stop's floors (-2: undone)
@@ -1649,7 +1682,7 @@ function camDirToWorld(v) { const R = S.calib.Rw; return [dot(R[0], v), dot(R[1]
    the image, within 12% of the frame width), its fingers laid out from MediaPipe's metric landmarks (camera axes)
    turned into the world frame. A hand with no body nearby is placed at the body-size distance of its own span. */
 export function setHands(hands) {
-  S.hands3d = []; S.handsMainT = now();
+  S.hands3d = []; S.handsMainT = now(); S.handsN = hands ? hands.length : 0;
   if (hands && hands.length && S.K) {             // the first hand steers Hand control (moving your hand right turns the arm to your right)
     const h = hands[0];                            // the frame as the camera gives it (the page may show it mirrored: never these numbers)
     S.handTeleop = { x: -Math.max(-1, Math.min(1, (h.px[9][0] / S.K.W - 0.5) * 2)), y: Math.max(-1, Math.min(1, (h.px[9][1] / S.K.H - 0.5) * 2)), open: handOpen(h), t: now() };
@@ -1990,7 +2023,7 @@ function calibShort() {
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
   const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
-    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'model' ? 'metric depth (Depth Pro 2)' : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'model' ? 'metric depth (Depth Pro 2 S, the smallest size)' : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
   const h = c.hFrom === 'typed' ? `camera ${c.hEst.toFixed(2)} m up ASSUMED` : c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
   return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : /^estimated/.test(c.fSrc) ? 'estimated' : 'remembered'} · plane ${S.plane.n ? 'from depth' : tiltOn() ? `tilted ${S.tilt.pitch.toFixed(0)}° (upright people)` : 'level, ASSUMED'} · ${fs}`;

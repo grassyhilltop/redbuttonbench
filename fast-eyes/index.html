@@ -568,7 +568,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="row" style="justify-content:space-between"><label for="wEvery" class="note">Depth runs</label>
             <select id="wEvery" style="width:auto"><option value="1">every frame</option><option value="2" selected>every 2nd frame</option><option value="3">every 3rd frame</option></select></div>
           <div class="row" style="justify-content:space-between"><label for="wDepthModel" class="note">Depth model</label>
-            <select id="wDepthModel" style="width:auto" autocomplete="off" title="Depth Pro 2 S (Apple, Nov 2026): depth in metres without a tag, steady from frame to frame (it remembers the last 3 depth frames); needs WebGPU; 50 MB, plus 53 MB once for its focal-length network when no tag has measured the camera. Research-only licence. Depth Anything V2 Small: relative depth, scaled by the tag, the 8x8 sensor, people's size or the floor; Apache-2.0."><option value="dp2" selected>Depth Pro 2 S (metric, 672×384)</option><option value="dav2">Depth Anything V2 S (relative)</option></select></div>
+            <select id="wDepthModel" style="width:auto" autocomplete="off" title="Depth Pro 2 S (Apple, Nov 2026): depth in metres without a tag, steady from frame to frame (it remembers the last 3 depth frames); needs WebGPU; 50 MB, plus 53 MB once for its focal-length network when no tag has measured the camera. Research-only licence. Depth Anything V2 Small: relative depth, scaled by the tag, the 8x8 sensor, people's size or the floor; Apache-2.0."><option value="dp2" selected>Depth Pro 2 S: the smallest, 24M (metric, 672×384)</option><option value="dav2">Depth Anything V2 S (relative)</option></select></div>
           <div class="row" style="justify-content:space-between"><label for="wSize" class="note">Depth input (Depth Anything only)</label>
             <select id="wSize" style="width:auto"><option value="s">364×210</option><option value="m" selected>476×266</option><option value="l">644×364</option></select></div>
           <div class="row"><button id="wRecal" type="button">Recalibrate</button><button id="wView" type="button">Reset 3D view</button><a href="world-tag.html" target="_blank" rel="noopener">Print a tag</a></div>
@@ -2870,7 +2870,7 @@ async function setWorld(on, forS1) {                             // forS1: secti
   if (ocr.mode !== 'off' && active === 'main') { world.prevMode = ocr.mode; await setMode('off'); }   // section 1 keeps reading text with it (throttled)
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-07i').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-07j').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
                        camLabel: () => { const st = active === 'yt' ? (yt.mode === 'cam' ? yt.stream : null) : (camLive ? stream : null), tr = st && st.getVideoTracks()[0]; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
@@ -2930,7 +2930,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = $('askCard').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-07g').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-07h').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -3139,11 +3139,11 @@ function motionUi() {
   const tofSay = st.tof === false ? 'OFF' : sf.tofLive ? (sf.tofBlind ? 'NO (it does not see the gripper: covered?)' : `yes (watches ${sf.tofRegion === 'narrow' && sf.tofStopN != null ? `${sf.tofStopN} zones in front of the jaws` : `${sf.tofWatched ?? '?'} zones`}${sf.tofNear != null ? `, nearest ${sf.tofNear.toFixed(2)} m` : ', nothing there'})`) : 'NO' + (sf.tofWhy ? ` (${sf.tofWhy})` : '');
   const live = `stops: 8x8 sensor ${tofSay}, hands at the wrist ${st.hand === false ? 'OFF' : sf.handLive ? 'yes' : 'no'}, people ${st.people === false ? 'OFF' : sf.peopleLive ? 'yes' : 'no'}`;
   const say = !s.allowed ? 'Motion off: tick Allow.' : s.arming ? 'Arming…' : !s.armed ? `Not armed.${s.reason ? ' Last: ' + s.reason : ''} · ${live}` :
-    `ARMED${s.mode ? ', ' + (s.modeSay || s.mode) : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''}${s.gripperFree ? '' : ' · gripper fixed until Learn gripper sweep'} · ${live}`;
+    `ARMED${s.mode ? ', ' + (s.modeSay || s.mode) : ', holding'} · disarms in ${Math.ceil(s.left / 60)} min${s.reason ? ' · held: ' + s.reason : ''}${s.resume ? ' · ' + s.resume : ''}${s.gripperFree ? '' : ' · gripper fixed until Learn gripper sweep'} · ${live}`;
   $('mStatus').textContent = say; if (!barMsgHold()) { $('cbMsg').textContent = say; $('cbMsg').classList.remove('err'); }
   // the bar stays while torque is on (after goals stopped the servos still hold their last goal): Release makes it limp
   $('armedBar').hidden = !(s.armed || s.arming || s.torqueOn); $('armedStop').hidden = !(s.armed || s.arming);
-  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + (s.modeSay || s.mode) : ', holding'}${s.reason ? ' · ' + s.reason : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Esc stops (Space too, outside text boxes)`;
+  if (s.armed || s.arming) $('armedText').textContent = `ARMED${s.arming ? ' (arming…)' : s.mode ? ': ' + (s.modeSay || s.mode) : ', holding'}${s.reason ? ' · ' + s.reason : ''}${s.resume ? ' · ' + s.resume : ''}${off.length ? ` · STOPS OFF: ${off.join(', ')}` : ''} · Esc stops (Space too, outside text boxes)`;
   else if (s.torqueOn) $('armedText').textContent = `Not moving, torque still on (holding)${s.reason ? ' · ' + s.reason : ''} · Release (torque off) makes it limp`;
   const t = document.title.replace(/^(ARMED|TORQUE ON) · /, ''); document.title = s.armed || s.arming ? `ARMED · ${t}` : s.torqueOn ? `TORQUE ON · ${t}` : t;
 }

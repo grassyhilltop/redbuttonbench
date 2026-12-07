@@ -994,9 +994,17 @@ export function hold(reason = 'stop', fault = false) {   // the commanded pose s
   const m = A.motion; if (!m.armed) return;
   const was = m.mode, t = now();
   m.holds = (m.holds || 0) + 1;     // every hold counts, also one with the same reason as the last (the page's Ask row: a hold ends its plan)
+  const need = m.need;
   endSweep(); m.mode = null; m.script = null; m.need = null; m.reason = reason; if (fault) m.fault = reason;
   m.target = m.cmd ? { ...m.cmd } : { ...A.rad };
   mlog(`hold: ${reason}`);
+  // fix14 (Joel, 7 Dec: "once there is no human it goes back to exploring"): Explore held by a person in the keep-out
+  // or a hand at the gripper resumes by itself once the webcam has seen no person and no hand for RESUME_CLEAR_MS.
+  // Any other hold (STOP, Space, Esc, the 8x8 sensor, the tab or focus lost, a servo) cancels that, as does any other start.
+  if (PEOPLE_HOLD.test(reason) && (was === 'explore' || m.resume)) {
+    if (!m.resume) { m.resume = { mode: 'explore', clear: null, need: need || {} }; mlog(`explore resumes by itself ${RESUME_CLEAR_MS / 1000} s after no person or hand is in view (STOP or Esc cancels)`); }
+    else m.resume.clear = null;
+  } else m.resume = null;
   holdSaid(reason, was, t);
 }
 /* The page's stop flash (index.html, round 14): fn(reason, { mode, t }) runs the moment a hold stops a motion (t:
@@ -1005,6 +1013,17 @@ export function hold(reason = 'stop', fault = false) {   // the commanded pose s
 let onHoldFn = null;
 export function onHold(fn) { onHoldFn = typeof fn === 'function' ? fn : null; }
 const NOT_A_STOP = /^look around done$|^found | cut short (by|to back off)/;   // find ends its own Look around with hold('found <id>')
+const PEOPLE_HOLD = /^a person inside the arm's keep-out|^a hand [\d.]+ m from the gripper/, RESUME_CLEAR_MS = 3000;
+function resumeCheck(sf) {         // fix14: held Explore, waiting for the view to clear (motionTick, nothing running)
+  const m = A.motion, r = m.resume;
+  const clear = !!sf.peopleLive && sf.peopleInView === 0 && !sf.personInReach && !sf.handsInView && sf.hand == null && (!r.need.hands || !!sf.handLive);
+  if (!clear) { r.clear = null; return; }
+  if (r.clear == null) { r.clear = now(); return; }
+  if (now() - r.clear < RESUME_CLEAR_MS) return;
+  m.resume = null;
+  try { startMode(r.mode); mlog(`no person or hand in view for ${RESUME_CLEAR_MS / 1000} s: ${r.mode} resumes`); }
+  catch (e) { mlog(`${r.mode} did not resume: ${e.message}`); }
+}
 function holdSaid(reason, mode, t) { if (onHoldFn && mode && !NOT_A_STOP.test(reason)) { try { onHoldFn(reason, { mode, t }); } catch (_) { /* the flash only */ } } }
 export function disarm(reason = 'disarmed') { const m = A.motion; if (!m.armed) return; hold(reason); m.armed = false; mlog(`${reason} (torque stays on, holding the last pose)`); }
 // Torque off on every servo. Goals stop first (a goal write would switch torque back on). Returns which servos confirmed.
@@ -1216,7 +1235,7 @@ export function tofReady() { return !stopOn.tof || !!safetyNow().tofLive; }
 // canBackOff: backOff() would start now; backOffWhy: why not, or (when it can) where it would go.
 export function motionState() {
   const m = A.motion, bp = backOffPlan();
-  return { canBackOff: !bp.why, backOffWhy: bp.why || `back to where ${bp.label} started, ${bp.deg.toFixed(0)}° back`, allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, modeSay: m.mode ? modeSay() : '', reason: m.reason, holds: m.holds || 0, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
+  return { canBackOff: !bp.why, backOffWhy: bp.why || `back to where ${bp.label} started, ${bp.deg.toFixed(0)}° back`, resume: m.resume ? (m.resume.clear != null ? `explore resumes in ${Math.max(0, (RESUME_CLEAR_MS - (now() - m.resume.clear)) / 1000).toFixed(0)} s unless a person or hand shows up (STOP or Esc cancels)` : 'explore resumes 3 s after no person or hand is in view (STOP or Esc cancels)') : '', allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, modeSay: m.mode ? modeSay() : '', reason: m.reason, holds: m.holds || 0, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
     stops: { ...stopOn }, gripperFree: gripperFree(), gripper: gripperState(), pose: m.cmd ? { ...m.cmd } : null,
     skill: m.mode === 'skill' && m.script ? { name: m.script.name, step: m.script.i, of: m.script.steps.length, label: (m.script.steps[m.script.i] || {}).label || 'done', expect: m.script.expect } : null, skillId: m.skillId || 0, skillDone: m.skillDone || 0, holding: !!A.holding };
 }
@@ -1490,8 +1509,10 @@ async function motionTick(raw) {
   if (ck >= 0) { const c = A.caps[ck]; stopGoals(`servo ${IDS[ck]} restarted or changed`); m.reason = `servo ${IDS[ck]} (${JOINTS[ck]}) reads torque ${c.torque}, acceleration ${c.accel}, torque cap ${c.limit} (it restarted?): goals stopped, the others hold. Release, then arm again`; return; }
   const present = Object.fromEntries(JOINTS.map((j, k) => [j, rawToRad(j, raw[k])]));
   const sf = eff(safetyNow()), why = holdReason(sf); nearSeen(sf);
+  if (m.mode && m.resume) m.resume = null;              // something else started: no resume (fix14)
   if (why) { if (m.mode) hold(why); else if (m.reason !== why) { if (sameHold(m.reason, why)) m.reason = why; else hold(why); } }
   else if (m.mode) scriptTarget(present, sf);
+  else if (m.resume && m.armed) resumeCheck(sf);
   if (!m.armed) return;
   const dt = Math.min(0.05, Math.max(0.01, (now() - (m.lastT || now())) / 1000)); m.lastT = now();
   const speed = m.mode === 'backoff' ? Math.min(m.maxDegPerS, BACK_DEG_S) : m.mode === 'wristfollow' ? Math.min(m.maxDegPerS, WF_DEG_S) : m.maxDegPerS;   // backing off, following a hand: slowly
