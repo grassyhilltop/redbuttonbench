@@ -67,7 +67,7 @@ let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
   opt: { depthEvery: 2, depthSize: 'm', depthModel: 'dp2', tagSide: 0.16, camH: 1.2, staticS: 1.5, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90,
-    pointScale: 1, pointAlpha: 0.9, cloudStep: 2, maskPeople: false, poseTiles: 0 },
+    pointScale: 1, pointAlpha: 0.9, cloudStep: 2, maskPeople: false, poseTiles: 0, people: 'stick', meshW: 'medium', meshN: 3, meshSkel: true, meshShare: 0.5 },
   objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
   K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
@@ -180,6 +180,8 @@ export function setOptions(o) {
   if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; manAlpha(1); }   // no scene points: solid mannequins
   if (S.opt.maskPeople) manAlpha(1);
   if (o.view && o.view !== before.view && renderer) { userMovedView = false; placeView(); }
+  if (o.people && o.people !== before.people) { dsTracks.clear(); S.dsHands = []; S.hands3d = []; meshTracks.clear(); if (scene) drawHands3d(); dirty = true; S.peopleErr = ''; if (o.people === 'mesh') { S.meshFailed = false; S.meshErr = ''; } }
+  if (S.opt.people === 'mesh' && !S.meshFailed && S.loaded) meshEnsure();     // loads (or swaps the weights) only when picked
   if (S.opt.depthOn && !S.depth && !S.depthLoading && S.loaded) loadDepth();
   if (!S.opt.depthOn && before.depthOn) { S.disp = null; S.fit = S.calib && S.calib.mode === 'tag' ? S.fit : null; }
 }
@@ -253,11 +255,12 @@ export function resetCalibration() {
   dp2Reset(); S.fEst = null;
   S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
   S.fit = null; S.tracks = []; S.objs = []; S.bg = null; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
+  dsTracks.clear(); S.dsHands = []; meshTracks.clear();
   S.tilt = null; S.tiltBuf = null; S.tiltInfo = null;
 }
 // (the source changing also comes through here: the scene points' memory and the camera-motion reference go with it)
-export function stop() { dp2Reset(); S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
-export function release() { dp2Reset(); focalDrop(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.loaded = false; }
+export function stop() { dp2Reset(); dsTracks.clear(); meshTracks.clear(); S.dsHands = []; S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
+export function release() { dp2Reset(); focalDrop(); if (meshRun) { meshRun.release(); meshRun = null; } meshTracks.clear(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.loaded = false; }
 
 /* ---------- per frame ---------- */
 const poseCanvas = document.createElement('canvas'), pctx = poseCanvas.getContext('2d', { willReadFrequently: true });
@@ -298,6 +301,12 @@ export async function frame(src, W, H, T, det) {
   }
   // 4. lift, filter, track
   t = now(); lift(ppl, W, H); T.wLift = now() - t + (T.wFit || 0); T.wFit = 0; rec('lift', T.wLift);
+  try {                              // display only (People in 3D): an error here never stops the frame loop (nor S.poseT)
+    if (S.testFault === 'frame' && dsOn()) throw new Error('test: the depth skeleton failed');
+    if (dsOn()) { t = now(); liftDepthSkel(ppl, W, H); T.wDs = now() - t; rec('ds', T.wDs); }
+    if (peopleMode() === 'mesh') { t = now(); meshSchedule(src, W, H, ppl); T.wMesh = now() - t; rec('meshCrop', T.wMesh); }   // crops now, the runs queue behind
+  } catch (e) { peopleFail(e, 'placing'); }
+  if (S.dsLogBuf) dsLogFrame(ppl);
   if (T.detInf > 0) rec('masks', T.detInf + (T.boxPost || 0));   // only frames where the detector ran (it skips depth frames)
   S.people = ppl; S.poseT = now();
   // 5. things: each mask a box at its depth, tracked; still ones frozen into the map; stop zone; scene graph
@@ -1130,6 +1139,450 @@ function lift(ppl, W, H) {
   S.tracks = S.tracks.filter(tr => tS - tr.seen < 0.6);
 }
 
+/* ---------- people in 3D, display mode "Depth skeleton" (8 Dec) ----------
+   DISPLAY ONLY. The arm's people stop (armHost: tracks, the reach ring) keeps reading the round-14 joints above (S.tracks,
+   tr.j); nothing here writes to them. This builds a second set of joints per track, drawn when "People in 3D" is set to
+   "Depth skeleton":
+   - each joint's depth is the median of the depth map over a small patch round it (its radius a share of the person's
+     shoulder width), only inside the person's box and the eroded capsules of the limbs that meet at that joint (the
+     shoulders' and hips' patches pulled a quarter of the way into the torso), and not on a nearer person whose box
+     overlaps (their body capsules); samples more than 0.45 m + 8% behind the
+     torso's own depth (the wall between the limbs) or well in front of it (someone passing in front) are left out;
+   - the joint sits behind the visible surface by a per-joint thickness (hips 9 cm, shoulders 7, wrists 3);
+   - it is back-projected along its pixel's ray with the focal length the page has locked (S.K), into the floor frame;
+   - bone lengths are learned per track from good frames (both ends confident and measured, within plausible human
+     ranges; the median of 15+ samples over 1 s or of 40) and then locked (left and right averaged when they agree). A
+     joint whose bone to its parent then breaks the locked length by more than 20% is moved along its own ray to the
+     depth that fits that length (the solution nearer where it was drawn); before the lock, to the plausible range; a
+     hidden joint keeps its last depth relative to its parent; the joints drawn keep locked bones within 10%;
+   - one-euro filters per joint, on the ray's direction (light: keypoints are precise) and on the depth (heavier: the
+     depth is what jitters), so a standing person is steady and a moving arm does not lag much;
+   - a joint with low confidence is drawn faded; one lost from view is held faded for 0.4 s, then dropped.
+   Without a depth map (depth model off, or no scale yet) the round-14 joints are drawn in the same style. */
+const DS_BONES = [[5, 7], [7, 9], [6, 8], [8, 10], [11, 13], [13, 15], [12, 14], [14, 16], [5, 6], [11, 12], [5, 11], [6, 12]];
+// plausible 3D lengths (m) between COCO keypoints, a child (about 0.45 of an adult) to a tall adult
+const DS_RANGE = [[0.14, 0.40], [0.12, 0.36], [0.14, 0.40], [0.12, 0.36], [0.22, 0.58], [0.22, 0.56], [0.22, 0.58], [0.22, 0.56],
+  [0.18, 0.47], [0.12, 0.38], [0.28, 0.66], [0.28, 0.66]];
+const DS_MIRROR = [[0, 2], [1, 3], [4, 6], [5, 7], [10, 11]];
+const DS_CHAIN = [[7, 5, 0], [9, 7, 1], [8, 6, 2], [10, 8, 3], [13, 11, 4], [15, 13, 5], [14, 12, 6], [16, 14, 7]];   // child, parent, bone
+// per joint: patch radius (shoulder widths), thickness behind the surface (m), pull of the patch towards the torso centre
+const DS_PATCH = [0.10, 0.07, 0.07, 0.07, 0.07, 0.12, 0.12, 0.09, 0.09, 0.07, 0.07, 0.13, 0.13, 0.10, 0.10, 0.08, 0.08];
+const DS_OFF = [0.02, 0.03, 0.03, 0.02, 0.02, 0.07, 0.07, 0.05, 0.05, 0.03, 0.03, 0.09, 0.09, 0.06, 0.06, 0.05, 0.05];
+const DS_PULL = [0, 0, 0, 0, 0, 0.25, 0.25, 0, 0, 0, 0, 0.25, 0.25, 0, 0, 0, 0];
+const DS_ERODE = 0.6, DS_TOL = 0.2, DS_HOLD = 0.1, DS_COAST_S = 0.4, DS_GOOD = 0.6, DS_FADE = 0.55;
+const DS_HEAD_BACK = 0.05;
+const DS_EURO = [[1.0, 6], [0.3, 1.5], [0.6, 1.5]];   // one-euro (min cutoff Hz, beta): the ray's direction (radians), a joint's depth relative to the torso, the torso's depth (m)           // the head's centre behind the face's points
+const dsTracks = new Map();          // track id -> depth-skeleton state
+const dsBuf = new Float32Array(1024), dsCaps = new Float32Array(5 * 8), dsOcc = new Float32Array(5 * 96);
+let dsCapN = 0, dsOccN = 0;
+// 'mesh' runs the depth skeleton too (the mesh is placed by it); a mesh that failed falls back to the skeleton
+const peopleMode = () => (S.opt.people === 'mesh' && !S.meshFailed ? 'mesh' : S.opt.people === 'depth' || S.opt.people === 'mesh' ? 'depth' : 'stick');
+const dsOn = () => peopleMode() !== 'stick';
+function dsNew() {
+  const [a, z, t] = S.opt.dsTune || DS_EURO;     // (dsTune: for tests)
+  return { fz: new OneEuro(t[0], t[1], 1.0), f: Array.from({ length: 17 }, () => [new OneEuro(a[0], a[1], 1.0), new OneEuro(a[0], a[1], 1.0), new OneEuro(z[0], z[1], 1.0)]),
+    w: new Array(17).fill(null), qf: new Array(17).fill(null), fade: new Array(17).fill(false), tv: new Float64Array(17).fill(-1e9),
+    zr: new Float64Array(17).fill(NaN), tz: new Float64Array(17).fill(-1e9),
+    bl: Array.from({ length: 12 }, () => []), bt: new Float64Array(12), lk: new Float64Array(12).fill(NaN),
+    head: null, headFade: false, zt: NaN, seenZt: -1e9, seen: 0, fixed: 0, fixB: new Uint32Array(12), miss: 0, frames: 0, depth: false };
+}
+function dsCap(ax, ay, bx, by, r) { if (dsCapN >= 8) return; const o = 5 * dsCapN++; dsCaps[o] = ax; dsCaps[o + 1] = ay; dsCaps[o + 2] = bx; dsCaps[o + 3] = by; dsCaps[o + 4] = r; }
+/* Someone nearer whose box overlaps: their body (BODY_CAPS round their pose, the head as a disc) is left out of the
+   samples, so a joint hidden behind them reads nothing (and is then placed from its parent) instead of their depth. */
+function dsOccluders(p, ppl, k, ky) {
+  dsOccN = 0;
+  for (const o of ppl) {
+    if (o === p || !(o.z < p.z - 0.3) || o.box[0] > p.box[2] || o.box[2] < p.box[0] || o.box[1] > p.box[3] || o.box[3] < p.box[1]) continue;
+    const kp = o.kp, vis = j => kp[3 * j + 2] > VIS_MIN, X = j => kp[3 * j] * k - 0.5, Y = j => kp[3 * j + 1] * ky - 0.5;
+    let sw = 0.2 * Math.max((o.box[2] - o.box[0]) * k, (o.box[3] - o.box[1]) * ky);
+    if (vis(5) && vis(6)) sw = Math.max(sw, Math.hypot(X(5) - X(6), Y(5) - Y(6)));
+    const add5 = (ax, ay, bx, by, r) => { if (dsOccN >= 96) return; const i = 5 * dsOccN++; dsOcc[i] = ax; dsOcc[i + 1] = ay; dsOcc[i + 2] = bx; dsOcc[i + 3] = by; dsOcc[i + 4] = r; };
+    for (const [a, b, r] of BODY_CAPS) if (vis(a) && vis(b)) add5(X(a), Y(a), X(b), Y(b), r * sw);
+    if ([5, 6, 11, 12].every(vis)) add5((X(5) + X(6)) / 2, (Y(5) + Y(6)) / 2, (X(11) + X(12)) / 2, (Y(11) + Y(12)) / 2, 0.4 * sw);
+    const face = [0, 1, 2, 3, 4].filter(vis);
+    if (face.length) { const hx = face.reduce((s, j) => s + X(j), 0) / face.length, hy = face.reduce((s, j) => s + Y(j), 0) / face.length; add5(hx, hy, hx, hy, 0.34 * sw); }
+  }
+}
+function dsInOcc(x, y) {
+  for (let i = 0; i < dsOccN; i++) {
+    const o = 5 * i, ax = dsOcc[o], ay = dsOcc[o + 1], ex = dsOcc[o + 2] - ax, ey = dsOcc[o + 3] - ay, ee = ex * ex + ey * ey;
+    const t = ee > 1e-9 ? Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / ee)) : 0, dx = x - ax - t * ex, dy = y - ay - t * ey;
+    if (dx * dx + dy * dy <= dsOcc[o + 4] * dsOcc[o + 4]) return true;
+  }
+  return false;
+}
+function dsInCaps(x, y) {
+  for (let i = 0; i < dsCapN; i++) {
+    const o = 5 * i, ax = dsCaps[o], ay = dsCaps[o + 1], ex = dsCaps[o + 2] - ax, ey = dsCaps[o + 3] - ay, ee = ex * ex + ey * ey;
+    const t = ee > 1e-9 ? Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / ee)) : 0, dx = x - ax - t * ex, dy = y - ay - t * ey;
+    if (dx * dx + dy * dy <= dsCaps[o + 4] * dsCaps[o + 4]) return true;
+  }
+  return dsCapN === 0;
+}
+/* The median depth (m) over the depth-map pixels within r of (cx, cy) (depth-map pixel units), inside box b and the
+   capsules set with dsCap, between lo and hi; NaN when fewer than 3 (or under 30% of those tried) pass. */
+function dsPatch(cx, cy, r, b, lo, hi) {
+  const D = S.disp, dW = S.dW, dH = S.dH, r2 = r * r;
+  const x0 = Math.max(0, Math.floor(cx - r), Math.floor(b[0])), x1 = Math.min(dW - 1, Math.ceil(cx + r), Math.ceil(b[2]));
+  const y0 = Math.max(0, Math.floor(cy - r), Math.floor(b[1])), y1 = Math.min(dH - 1, Math.ceil(cy + r), Math.ceil(b[3]));
+  let n = 0, tried = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const dx = x - cx, dy = y - cy; if (dx * dx + dy * dy > r2 || !dsInCaps(x, y) || (dsOccN && dsInOcc(x, y))) continue;
+    tried++;
+    const z = zFromDisp(D[y * dW + x]); if (!(z > lo && z < hi)) continue;
+    if (n < dsBuf.length) dsBuf[n++] = z;
+  }
+  if (n < 3 || n < 0.3 * tried) return NaN;
+  const a = dsBuf.subarray(0, n).sort(); return n % 2 ? a[n >> 1] : (a[n / 2 - 1] + a[n / 2]) / 2;
+}
+function liftDepthSkel(ppl, W, H) {
+  if (!S.calib || !S.calib.Rw || !S.K) return;
+  const tS = now() / 1000, depth = !!(S.disp && S.fit && !S.flat);
+  for (const p of ppl) {
+    if (p.track == null) continue;
+    const tr = S.tracks.find(t => t.id === p.track); if (!tr) continue;
+    let ds = dsTracks.get(tr.id); if (!ds) { ds = dsNew(); dsTracks.set(tr.id, ds); }
+    ds.seen = tS; ds.depth = depth; ds.frames++;
+    if (depth) { dsOccluders(p, ppl, S.dW / W, S.dH / H); dsPerson(p, ds, tS, W, H); }
+    else {                           // no depth map: the round-14 joints, in this style
+      for (let j = 0; j < 17; j++) { ds.w[j] = tr.j[j] && tr.j[j].slice(); ds.fade[j] = !!tr.j[j] && p.kp[3 * j + 2] < DS_FADE; }
+      const face = [0, 1, 2, 3, 4].filter(j => tr.j[j]);
+      ds.head = face.length ? mul(face.map(j => tr.j[j]).reduce(add), 1 / face.length) : null; ds.headFade = false; ds.zt = p.z; ds.seenZt = -1e9;
+    }
+  }
+  for (const id of dsTracks.keys()) if (!S.tracks.some(t => t.id === id)) dsTracks.delete(id);
+}
+function dsPerson(p, ds, tS, W, H) {
+  const kp = p.kp, K = S.K, k = S.dW / W, ky = S.dH / H, conf = j => kp[3 * j + 2], vis = j => conf(j) > VIS_MIN;
+  const X = j => kp[3 * j] * k - 0.5, Y = j => kp[3 * j + 1] * ky - 0.5;          // frame pixel -> depth-map pixel
+  const box = [p.box[0] * k - 0.5, p.box[1] * ky - 0.5, p.box[2] * k - 0.5, p.box[3] * ky - 0.5];
+  // a shoulder width in depth-map pixels (as bodyMask): the shoulders, 0.71 x the torso or a fifth of the box, the largest
+  let sw = 0.2 * Math.max(box[2] - box[0], box[3] - box[1]);
+  if (vis(5) && vis(6)) sw = Math.max(sw, Math.hypot(X(5) - X(6), Y(5) - Y(6)));
+  const torsoJ = TORSO.filter(vis), torso4 = torsoJ.length === 4;
+  const mid = (a, b) => [(X(a) + X(b)) / 2, (Y(a) + Y(b)) / 2];
+  const spine = torso4 ? [mid(5, 6), mid(11, 12)] : null;
+  if (spine) sw = Math.max(sw, 0.71 * Math.hypot(spine[0][0] - spine[1][0], spine[0][1] - spine[1][1]));
+  const face = [0, 1, 2, 3, 4].filter(vis);
+  const fc = face.length ? [face.reduce((s, j) => s + X(j), 0) / face.length, face.reduce((s, j) => s + Y(j), 0) / face.length] : null;
+  const tc = torsoJ.length >= 2 ? [torsoJ.reduce((s, j) => s + X(j), 0) / torsoJ.length, torsoJ.reduce((s, j) => s + Y(j), 0) / torsoJ.length] : null;
+  // the torso's own depth: a patch in the middle of the torso (else the face, else round 14's person depth)
+  // (near the last one, when there is one: someone in front of the torso, as a seated person's head in front of the one
+  // standing behind, is left out instead of pulling the depth to them)
+  const torsoZ = (lo, hi) => {
+    let z = NaN;
+    if (tc) { dsCapN = 0; if (spine) dsCap(spine[0][0], spine[0][1], spine[1][0], spine[1][1], DS_ERODE * 0.4 * sw); z = dsPatch(tc[0], tc[1], Math.max(1.5, Math.min(9, 0.2 * sw)), box, lo, hi); }
+    if (!isFinite(z) && fc) { dsCapN = 0; z = dsPatch(fc[0], fc[1], Math.max(1.5, Math.min(7, 0.12 * sw)), box, lo, hi); }
+    return z;
+  };
+  const prev = tS - ds.seenZt < 0.5 && isFinite(ds.zt) ? ds.zt : NaN;
+  let zt = isFinite(prev) ? torsoZ(prev - 0.6, prev + 0.6) : NaN;
+  if (!isFinite(zt)) zt = torsoZ(0.15, 30);
+  if (!isFinite(zt)) zt = p.z;
+  if (!isFinite(zt)) return;
+  ds.zt = zt; ds.seenZt = tS;
+  const far = zt + 0.45 + 0.08 * zt;
+  const un = j => (kp[3 * j] - K.cx) / K.f, vn = j => (kp[3 * j + 1] - K.cy) / K.f;
+  const q = new Array(17).fill(null), meas = new Array(17).fill(false);
+  for (let j = 0; j < 17; j++) {
+    if (!vis(j)) continue;
+    // the capsules this joint's samples must fall in: the limbs that meet here, eroded; the torso's middle; the head
+    dsCapN = 0;
+    for (const [a, b, r] of BODY_CAPS) if ((a === j || b === j) && vis(a) && vis(b)) dsCap(X(a), Y(a), X(b), Y(b), DS_ERODE * r * sw);
+    if (spine && (j === 5 || j === 6 || j === 11 || j === 12)) dsCap(spine[0][0], spine[0][1], spine[1][0], spine[1][1], DS_ERODE * 0.4 * sw);
+    if (j <= 4 && fc) dsCap(fc[0], fc[1], fc[0], fc[1], DS_ERODE * 0.34 * sw);
+    if (j === 9 || j === 10) { const e = j - 2; if (vis(e)) dsCap(X(j), Y(j), X(j) + 0.35 * (X(j) - X(e)), Y(j) + 0.35 * (Y(j) - Y(e)), DS_ERODE * 0.15 * sw); }   // the hand
+    let cx = X(j), cy = Y(j);
+    if (DS_PULL[j] && tc) { cx += (tc[0] - cx) * DS_PULL[j]; cy += (tc[1] - cy) * DS_PULL[j]; }
+    const core = j <= 6 || j === 11 || j === 12, r = Math.max(1.5, Math.min(7, DS_PATCH[j] * sw));
+    const z = dsPatch(cx, cy, r, box, zt - (core ? 0.4 : 0.9), far);
+    let zj = NaN;
+    if (isFinite(z)) { zj = z + DS_OFF[j]; meas[j] = true; ds.zr[j] = zj; ds.tz[j] = tS; }
+    else if (tS - ds.tz[j] < 0.5 && isFinite(ds.zr[j])) zj = ds.zr[j];             // a moment without a reading: the last one
+    else if (core) zj = zt + DS_OFF[j];
+    if (isFinite(zj)) q[j] = [un(j) * zj, vn(j) * zj, zj];
+  }
+  ds.meas = meas;
+  // learn the bone lengths (then locked)
+  const len = b => norm(sub(q[DS_BONES[b][0]], q[DS_BONES[b][1]]));
+  for (let b = 0; b < 12; b++) {
+    if (ds.lk[b] > 0) continue;
+    const [a, c] = DS_BONES[b];
+    if (meas[a] && meas[c] && conf(a) > DS_GOOD && conf(c) > DS_GOOD) {
+      const L = len(b); if (L >= DS_RANGE[b][0] && L <= DS_RANGE[b][1]) { if (!ds.bl[b].length) ds.bt[b] = tS; ds.bl[b].push(L); }
+    }
+    const n = ds.bl[b].length;
+    if (n >= 40 || (n >= 15 && tS - ds.bt[b] >= 1.0)) {
+      ds.lk[b] = median(ds.bl[b]); ds.bl[b] = [];
+      for (const [l, r] of DS_MIRROR) if ((l === b || r === b) && ds.lk[l] > 0 && ds.lk[r] > 0 && Math.max(ds.lk[l], ds.lk[r]) / Math.min(ds.lk[l], ds.lk[r]) < 1.25) ds.lk[l] = ds.lk[r] = (ds.lk[l] + ds.lk[r]) / 2;
+    }
+  }
+  // gate: a joint whose bone breaks the locked length (or the plausible range, before the lock) goes along its ray to the
+  // depth that fits, the solution nearer where it was drawn last (else nearer its measured depth)
+  const ray = j => unit([un(j), vn(j), 1]);
+  const place = (c, from, L, bi) => {
+    const d = ray(c), P = q[from], b = dot(d, P), disc = b * b - dot(P, P) + L * L;
+    const pref = ds.qf[c] && tS - ds.tv[c] < DS_COAST_S ? norm(ds.qf[c]) : q[c] ? norm(q[c]) : norm(P);   // the side it was on (no flipping)
+    let t = b; if (disc >= 0) { const s = Math.sqrt(disc); t = Math.abs(b - s - pref) < Math.abs(b + s - pref) ? b - s : b + s; } else ds.miss++;
+    if (!(t > 0.15)) return; q[c] = mul(d, t); ds.fixed++; ds.fixB[bi]++;
+  };
+  const target = (b, L) => {          // null: fine; else the length to put it at
+    const lk = ds.lk[b];
+    if (lk > 0) return Math.abs(L / lk - 1) > DS_TOL ? lk : null;
+    const [lo, hi] = DS_RANGE[b]; return L < lo ? lo : L > hi ? hi : null;
+  };
+  for (const [a, c, b] of [[5, 6, 8], [11, 12, 9]]) if (q[a] && q[c]) {
+    const L = target(b, len(b)); if (L != null) { const [lo, hi] = conf(a) < conf(c) ? [a, c] : [c, a]; place(lo, hi, L, b); }
+  }
+  // the floor's up direction in the camera frame (for legs hidden behind something: below)
+  const up = S.calib && S.calib.Rw ? S.calib.Rw[2] : null;
+  for (const [c, par, b] of DS_CHAIN) {
+    if (!vis(c) || !q[par]) continue;
+    const leg = c >= 13, legUp = leg && up && !meas[c] && meas[c === 13 || c === 15 ? 11 : 12];
+    if (legUp) {                     // a knee or ankle with no reading under a measured hip (legs behind someone seated, a
+      // table): hung straight down from its parent, the point of its ray nearest the vertical line under the parent
+      // (not the parent's relative depth, which drew a standing person sitting on an invisible chair)
+      const d = ray(c), P = q[par], du = dot(d, up), dh = sub(d, mul(up, du)), Ph = sub(P, mul(up, dot(P, up))), hh = dot(dh, dh);
+      const t = hh > 1e-4 ? dot(dh, Ph) / hh : NaN;
+      if (t > 0.15) { q[c] = mul(d, t); ds.up = (ds.up || 0) + 1; }
+    }
+    if (!q[c]) {                     // no reading (hidden behind something): its last depth relative to the parent, else the parent's depth
+      const z = q[par][2] + (ds.qf[c] && ds.qf[par] && tS - ds.tv[c] < 1.0 ? ds.qf[c][2] - ds.qf[par][2] : 0); q[c] = [un(c) * z, vn(c) * z, z];
+    }
+    const L = target(b, len(b)); if (L != null) place(c, par, L, b);
+  }
+  // filter (ray direction lightly, depth more: the torso's depth, and each joint's depth relative to it, which is what
+  // the small patches make noisy) and hand out
+  const ztF = ds.fz.f(zt, tS);
+  for (let j = 0; j < 17; j++) {
+    const F = ds.f[j];
+    if (!q[j] && !(vis(j) && isFinite(zt))) {
+      if (ds.qf[j] && tS - ds.tv[j] < DS_COAST_S) { ds.fade[j] = true; continue; }   // held, faded
+      ds.qf[j] = null; ds.w[j] = null; F[0].x = F[1].x = F[2].x = null; continue;
+    }
+    const qj = q[j] || [un(j) * (zt + DS_OFF[j]), vn(j) * (zt + DS_OFF[j]), zt + DS_OFF[j]];
+    const z = ztF + F[2].f(qj[2] - zt, tS), u = F[0].f(qj[0] / qj[2], tS), v = F[1].f(qj[1] / qj[2], tS);
+    ds.qf[j] = [u * z, v * z, z]; ds.tv[j] = tS;
+    ds.fade[j] = conf(j) < DS_FADE || !meas[j];
+  }
+  // drawn: the filtered joints with the locked bones held to within 10% (each child along its own ray, to the nearest
+  // length in that band; the filters keep their own state)
+  const qd = ds.qf.map((v, j) => (v && tS - ds.tv[j] < DS_COAST_S ? v : null));
+  const hold = (c, par, lk) => {
+    if (!(lk > 0) || !qd[c] || !qd[par]) return;
+    const L = norm(sub(qd[c], qd[par])); if (Math.abs(L / lk - 1) <= DS_HOLD) return;
+    const Lt = L > lk ? lk * (1 + DS_HOLD) : lk * (1 - DS_HOLD), d = unit(qd[c]), P = qd[par], b = dot(d, P), disc = b * b - dot(P, P) + Lt * Lt, t0 = norm(qd[c]);
+    let t = b; if (disc >= 0) { const s = Math.sqrt(disc); t = Math.abs(b - s - t0) < Math.abs(b + s - t0) ? b - s : b + s; }
+    if (t > 0.15) qd[c] = mul(d, t);
+  };
+  for (const [a, c, b] of [[5, 6, 8], [11, 12, 9]]) hold(conf(a) < conf(c) ? a : c, conf(a) < conf(c) ? c : a, ds.lk[b]);
+  for (const [c, par, b] of DS_CHAIN) hold(c, par, ds.lk[b]);
+  for (let j = 0; j < 17; j++) if (ds.qf[j]) ds.w[j] = qd[j] ? toWorld(qd[j]) : ds.w[j];
+  const fq = [0, 1, 2, 3, 4].filter(j => ds.qf[j] && tS - ds.tv[j] < DS_COAST_S);
+  if (fq.length) { const c = mul(fq.map(j => ds.qf[j]).reduce(add), 1 / fq.length); ds.head = toWorld(add(c, mul(unit(c), DS_HEAD_BACK))); ds.headFade = fq.every(j => ds.fade[j]); }
+  else ds.head = null;
+}
+
+/* ---------- people in 3D, display mode "Body mesh (InstantHMR)" (8 Dec) ----------
+   DISPLAY ONLY, like the depth skeleton (which runs alongside: the mesh is placed by it). The arm's people stop keeps
+   reading the round-14 joints (S.tracks); nothing here writes to them.
+   - hmr.js (loaded only when the mode is picked) holds InstantHMR medium (fit1) and the MHR body layer on WebGPU.
+   - Each frame, if no mesh job is running and the last one's rest is over (a job of J ms is followed by J (1/share - 1)
+     ms, share 50% by default: the GPU is already busy with the pose, depth and detector models): up to meshN tracked people (3 by default) of the 8 largest (boxes at least 8%
+     of the frame tall), those meshed longest ago first (round robin when there are more), are cropped from this frame
+     at once (the frame's canvas is reused), then the network runs one person at a time and the body layer once for all
+     of them, each run a separate turn in the page's GPU queue, so the frame loop's pose and depth runs slot in between;
+     the frame loop never waits for a mesh.
+   - Per track: the pose (root and body angles, mhr_params 3..135) through a one-euro filter that wraps angles; the
+     shape (shape_params, and the bone-scale part 136..203) averaged over the first 8 runs and then locked.
+   - Placed at draw time (meshPlace, review fixes 8 Dec): scaled by the depth ratio and moved so that its measured torso
+     and leg joints (else face and shoulders) sit on the depth skeleton's, which follows the depth map every frame; not
+     placeable (no anchor, a ratio outside 0.5..2): faded out, the skeleton drawn. Without a depth map, the model's own
+     translation (it uses the page's focal length). Then the camera-to-floor transform, as for everything else; parts
+     outside the webcam's picture are cut (clipping planes). A new mesh morphs in from the one shown over 60..150 ms (no
+     jumps at a few updates a second); an old one fades with its age (round robin in a crowd does not blink).
+   - Never while the arm is armed or moving (armBusy): no runs, no loads.
+   Tug clip, 2 people (7 Dec, headless Chrome, M5 Max): about 25 ms a person in the page (network 17, body layer 14 for
+   both), each mesh updated 5-6 times a second at the 50% share; joints steadier than the skeleton for the half-hidden
+   person, bone lengths 3x steadier; the mesh's joints trail a moving keypoint by about 22 px (the skeleton 5).
+   - Drawn see-through, one colour per person, with the depth skeleton inside (or alone, an option); a person not
+     meshed (yet) is drawn as their depth skeleton. If WebGPU or the model fails: back to the depth skeleton, and the
+     page says why. */
+const MESH_SHAPE_N = 8, MESH_STALE_S = 0.6, MESH_DROP_S = 1.5, MESH_MIN_H = 0.08, MESH_POOL = 8, MESH_CAND = 8;
+const MESH_EURO = [[6, 0.5], [1.2, 1.5]];   // one-euro (min cutoff Hz, beta): the pose angles (rad), the placement (m)
+const MESH_TORSO = [5, 6, 11, 12];
+const meshTracks = new Map();        // track id -> mesh state
+let meshRun = null, meshLoading = null, meshBusy = false, MeshRunnerCls = null, COCO2MHR = null;
+/* While the arm is armed (or arming, or moving) the body mesh does not run at all: its loads and runs share the GPU
+   queue with the pose model, so they would slow the people stop's input (13-35% fewer updates measured, 7 Dec; a
+   first load held it up to 0.4 s). The meshes fade out, the depth skeleton is drawn, the HUD says why; a load waits. */
+let armBusyT = -1e9, armBusyV = false;
+function armBusy() {
+  if (now() - armBusyT < 100) return armBusyV;
+  armBusyT = now();
+  let m = null; try { m = S.arm && S.arm.motionState ? S.arm.motionState() : null; } catch (e) { m = null; }
+  armBusyV = !!(m && (m.armed || m.arming || m.pending || m.mode));
+  return armBusyV;
+}
+function meshEnsure() {
+  const w = S.opt.meshW === 'medium-commercial' ? 'medium-commercial' : 'medium';
+  if (meshLoading || (meshRun && meshRun.weights === w)) return;     // (a load in flight checks again when it ends)
+  if (armBusy()) { S.meshWait = true; if (!meshRun) { S.meshState = 'waiting'; S.meshMsg = 'loads when the arm is idle'; } return; }   // meshSchedule retries
+  S.meshWait = false;
+  if (meshRun) { meshRun.release(); meshRun = null; meshTracks.clear(); }
+  S.meshState = 'loading'; const say = m => { S.meshMsg = m; api.status(`World view, body mesh: ${m}`); };
+  meshLoading = (async () => {
+    if (!MeshRunnerCls) { const mod = await import('./hmr.js?v=2026-12-08p'); MeshRunnerCls = mod.MeshRunner; COCO2MHR = mod.COCO2MHR; S.meshCredit = mod.HMR_CREDIT; }
+    const r = new MeshRunnerCls(api); await r.load(w, say); return r;
+  })().then(r => {
+    meshLoading = null; meshRun = r; S.meshState = 'ready'; S.meshMsg = '';
+    api.status(`Body mesh ready: ${r.name} on WebGPU${r.nc ? ' (non-commercial weights)' : ''}; about 25-30 ms of GPU time a person, up to ${S.opt.meshN} people a frame. Paused while the arm is armed.`);
+    if (S.opt.people === 'mesh') meshEnsure();                        // the weights were switched while it loaded
+  }, e => { meshLoading = null; meshFail(e, 'could not load'); });
+}
+function meshFail(e, when) {
+  const why = (e && e.message) || String(e);
+  S.meshErr = `Body mesh (InstantHMR) ${when}: ${why}. Showing the depth skeleton instead.`;
+  S.meshFailed = true; S.meshState = 'failed'; S.meshFails = (S.meshFails || 0) + 1;
+  const wasMesh = S.opt.people === 'mesh';                           // the user may have switched away during the load
+  if (wasMesh) S.opt.people = 'depth';                               // as the page's selector now shows (picking Body mesh again retries)
+  if (meshRun) { meshRun.release(); meshRun = null; }
+  meshTracks.clear(); dirty = true;
+  api.status(S.meshErr, true);
+  if (wasMesh && api.peopleFallback) api.peopleFallback('depth', S.meshErr);   // only when Body mesh was the mode: never override another pick
+}
+function meshSchedule(src, W, H, ppl) {
+  S.meshPaused = armBusy();
+  if (S.meshPaused) return;                                          // the arm is armed: no mesh work at all (above)
+  if (S.meshWait && !meshLoading && !S.meshFailed) meshEnsure();     // a load (or weights swap) that waited for the arm
+  if (!meshRun || meshRun.dead || meshBusy || !S.K || !S.calib || !S.calib.Rw || now() < (S.meshNextT || 0)) return;
+  const area = b => (b[2] - b[0]) * (b[3] - b[1]);
+  const cand = ppl.filter(p => p.track != null && p.box[3] - p.box[1] >= MESH_MIN_H * H).sort((a, b) => area(b.box) - area(a.box)).slice(0, (S.opt.poseTiles | 0) > 0 ? MESH_CAND_TILES : MESH_CAND);
+  if (!cand.length) return;
+  const asked = p => { const m = meshTracks.get(p.track); return m ? m.asked : -1; };
+  const pick = cand.map((p, i) => [p, i]).sort((a, b) => asked(a[0]) - asked(b[0]) || a[1] - b[1]).slice(0, Math.max(1, S.opt.meshN | 0)).map(x => x[0]);
+  const r = meshRun, f = S.K.f, job = [];
+  for (const p of pick) {
+    let m = meshTracks.get(p.track); if (!m) { m = meshNew(); meshTracks.set(p.track, m); }
+    m.asked = now(); job.push({ id: p.track, c: r.crop(src, W, H, p.box, f) });
+  }
+  meshBusy = true; const t0 = now();
+  meshJob(r, job).then(() => {
+    const J = now() - t0, share = meshShareNow();
+    rec('meshJob', J); S.meshJobs = (S.meshJobs || 0) + 1;
+    S.meshNextT = now() + J * (1 / share - 1);       // the GPU share: a job of J ms is followed by a rest, so the pose and depth keep their pace
+  }, e => { if (r === meshRun && !r.dead) meshFail(e, 'stopped with an error'); }).finally(() => { meshBusy = false; });
+}
+/* The GPU share: as picked; but the default 50% becomes 30% while the pose model runs on tiles (YouTube crowds: the
+   pose model already runs several times a frame there; 50% cost 28% of the frame rate on a dance video, 7 Dec). */
+const MESH_SHARE_TILES = 0.3, MESH_CAND_TILES = 4;     // (and only the 4 largest people meshed: drawing 8 meshes cost frames too)
+function meshShareNow() {
+  const sh = Math.min(1, Math.max(0.05, +S.opt.meshShare || 0.5));
+  return sh === 0.5 && (S.opt.poseTiles | 0) > 0 ? MESH_SHARE_TILES : sh;
+}
+function meshNew() {
+  return { asked: -1, n: 0, shape: new Float64Array(45), scale: new Float64Array(68), shapeL: new Float32Array(45), pose: { x: null, dx: null, t: 0 },
+    P: new Float32Array(204), ft: [0, 1, 2].map(() => new OneEuro(MESH_EURO[1][0], MESH_EURO[1][1], 1.0)), verts: null, joints: null, trans: null,
+    t: -1e9, ver: 0, runs: 0, ms: 0, Tc: null, ratio: 1, how: '', gap: 0.2, sc: 1, sF: 0, sT: 0, vis: 0, visT: 0, op: 0,
+    vShow: null, vFrom: null, jShow: new Float32Array(3 * 70), jFrom: new Float32Array(3 * 70), tShow: new Float32Array(3), tFrom: new Float32Array(3), mt0: 0, mdur: 0, mver: -1, sver: 0 };
+}
+// a one-euro filter over a vector of angles (each residual wrapped to -pi..pi, so crossing +-pi is not a jump)
+function euroAngles(st, x, i0, i1, t, minCut, beta) {
+  const n = i1 - i0;
+  if (!st.x) { st.x = Float64Array.from(x.subarray(i0, i1)); st.dx = new Float64Array(n); st.t = t; return; }
+  const dt = Math.max(1e-3, t - st.t), al = c => 1 / (1 + 1 / (2 * Math.PI * c * dt)), ad = al(1.0); st.t = t;
+  for (let i = 0; i < n; i++) {
+    let r = x[i0 + i] - st.x[i]; r -= 2 * Math.PI * Math.round(r / (2 * Math.PI));
+    st.dx[i] += ad * (r / dt - st.dx[i]); st.x[i] += al(minCut + beta * Math.abs(st.dx[i])) * r;
+  }
+}
+async function meshJob(r, job) {
+  const [pc, pb] = (S.opt.meshTune || MESH_EURO)[0];     // (meshTune: for tests)
+  const done = [];
+  for (const it of job) {                                 // the network, one person a call
+    if (r.dead) return;
+    const o = await r.runNet(it.c);
+    const m = meshTracks.get(it.id); if (!m || r.dead) continue;   // the person left (or the mode changed) meanwhile
+    const tS = now() / 1000;
+    // shape and bone scales: the mean of the first runs, then locked
+    if (m.n < MESH_SHAPE_N) { for (let i = 0; i < 45; i++) m.shape[i] += o.shape[i]; for (let i = 0; i < 68; i++) m.scale[i] += o.params[136 + i]; m.n++; }
+    for (let i = 0; i < 45; i++) m.shapeL[i] = m.shape[i] / m.n;
+    euroAngles(m.pose, o.params, 3, 136, tS, pc, pb);
+    const P = m.P; P[0] = o.params[0]; P[1] = o.params[1]; P[2] = o.params[2];
+    for (let i = 3; i < 136; i++) P[i] = m.pose.x[i - 3];
+    for (let i = 0; i < 68; i++) P[136 + i] = m.scale[i] / m.n;
+    done.push({ m, o }); rec('meshNet', o.ms);
+  }
+  if (!done.length || r.dead) return;
+  const B = done.length, P = new Float32Array(204 * B), SH = new Float32Array(45 * B);    // the body layer, everyone at once
+  done.forEach(({ m }, i) => { P.set(m.P, 204 * i); SH.set(m.shapeL, 45 * i); });
+  const b = await r.runBody(P, SH, B);
+  if (r.dead) return;
+  rec('meshBody', b.ms); const tS = now() / 1000;
+  done.forEach(({ m, o }, i) => {
+    if (m.runs) m.gap = 0.7 * m.gap + 0.3 * Math.min(1, tS - m.t);   // the time between this track's updates (for the morph)
+    m.verts = b.out[i].verts; m.joints = b.out[i].joints; m.trans = o.trans; m.t = tS; m.ver++; m.runs++; m.ms = o.ms + b.ms / B;
+    rec('meshPerson', o.ms + b.ms / B);
+    (S.meshUpd || (S.meshUpd = [])).push(now());
+  });
+  while (S.meshUpd.length && now() - S.meshUpd[0] > 3000) S.meshUpd.shift();
+  dirty = true;
+}
+/* A new mesh is not swapped in at once (at a few updates a second the body would jump): the shown vertices and joints
+   morph from what was shown to the new ones over the time between updates (60..150 ms; so at most that much lag). */
+function meshMorph(m, tS) {
+  if (!m.verts) return false;
+  const n = m.verts.length;
+  if (!m.vShow) { m.vShow = Float32Array.from(m.verts); m.vFrom = new Float32Array(n); m.jShow.set(m.joints); m.tShow.set(m.trans); m.mver = m.ver; m.sver++; return true; }
+  if (m.mver !== m.ver) { m.vFrom.set(m.vShow); m.jFrom.set(m.jShow); m.tFrom.set(m.tShow); m.mt0 = tS; m.mdur = Math.max(0.06, Math.min(0.15, m.gap)); m.mver = m.ver; }
+  if (m.mdur <= 0) return false;
+  const a = Math.min(1, (tS - m.mt0) / m.mdur), V = m.vShow, F = m.vFrom, T = m.verts, J = m.jShow, JF = m.jFrom, JT = m.joints;
+  for (let i = 0; i < n; i++) V[i] = F[i] + a * (T[i] - F[i]);
+  for (let i = 0; i < 210; i++) J[i] = JF[i] + a * (JT[i] - JF[i]);
+  for (let i = 0; i < 3; i++) m.tShow[i] = m.tFrom[i] + a * (m.trans[i] - m.tFrom[i]);
+  if (a >= 1) m.mdur = 0;
+  m.sver++; return true;
+}
+/* Where a track's mesh goes, from the depth skeleton (fix 8 Dec): the model's mesh (pelvis-local) scaled by s and moved
+   by T (camera frame: q = s v + T), so that the anchor joints the skeleton measured sit on the skeleton's. The anchor:
+   the torso (shoulders and hips) when 2 or more of them were measured, with the measured knees and ankles, else the face and shoulders when one of them was
+   (a desk webcam's head and shoulders: often only the nose has its own reading), else the torso joints held a moment. s is the depth ratio (the skeleton's anchor depth over the
+   model's own), which keeps the mesh where the model saw it in the image and brings it to the room's scale (the model's
+   own body size put feet through the floor on a crowd video); smoothed. With no anchor, or a ratio outside 0.5-2 (a
+   wrong depth reading), the mesh is not placed: it fades out and the skeleton is drawn. Without a depth map at all:
+   the model's own translation, unscaled. Returns false when it cannot be placed. */
+const MESH_FACE = [0, 1, 2, 3, 4, 5, 6], MESH_BODY = [5, 6, 11, 12, 13, 14, 15, 16], MESH_RATIO = [0.5, 2.0], MESH_SCALE_TAU = 0.35;
+function meshPlace(id, m, tS) {
+  const ds = dsTracks.get(id), J = m.jShow, tr = m.tShow;
+  let T = [tr[0], tr[1], tr[2]], sc = 1, how = 'model';
+  if (ds && ds.depth) {
+    const ok = j => ds.qf[j] && tS - ds.tv[j] < DS_COAST_S, meas = j => ok(j) && !ds.fade[j];
+    let A = MESH_TORSO.filter(meas);
+    if (A.length >= 2) { how = 'torso'; A = MESH_BODY.filter(meas); }      // with the measured legs (feet on the skeleton's feet)
+    else if (MESH_FACE.some(meas) && (A = MESH_FACE.filter(ok)).length >= 2) how = 'face';   // (the eyes and ears at the face's depth)
+    else if ((A = MESH_TORSO.filter(ok)).length >= 2) how = 'torso, held';
+    else { m.how = 'no anchor'; m.sig = null; return false; }   // (when it is placed again it glides back: m.off)
+    const D = [0, 0, 0], M = [0, 0, 0];
+    for (const j of A) { const q = ds.qf[j], k = 3 * COCO2MHR[j]; for (let a = 0; a < 3; a++) { D[a] += q[a] / A.length; M[a] += J[k + a] / A.length; } }
+    const zm = M[2] + tr[2], ratio = zm > 0.05 ? D[2] / zm : NaN; m.ratio = ratio;
+    if (!(ratio >= MESH_RATIO[0] && ratio <= MESH_RATIO[1])) { m.how = 'ratio out of range'; m.sig = null; return false; }
+    const dt = Math.max(0, Math.min(1, tS - (m.sT || 0))); m.sT = tS;
+    m.sF = m.sF > 0 && dt < 1 ? Math.exp(Math.log(m.sF) + (1 - Math.exp(-dt / MESH_SCALE_TAU)) * (Math.log(ratio) - Math.log(m.sF))) : ratio;
+    sc = m.sF;
+    // T is not filtered: the model's anchor M moves with every new mesh (morphed), and T must follow it in the same
+    // frame or the head shakes (a filtered T lagged it: 8 mm a frame on a desk webcam); the skeleton's joints are
+    // filtered already. When the anchor's joints change (an ankle read or lost), the jump that would make is taken up
+    // by an offset that fades over 0.25 s.
+    const Tr = sub(D, mul(M, sc)), sig = A.join(',');
+    if (m.sig !== sig && m.Tc && m.vis > 0) m.off = sub(m.Tc, Tr);
+    m.sig = sig; m.off = m.off ? mul(m.off, Math.exp(-dt / 0.25)) : [0, 0, 0];
+    m.how = how; m.sc = sc; m.Tc = add(Tr, m.off);
+    return true;
+  }
+  m.how = how; m.sc = sc; m.Tc = T.map((v, a) => m.ft[a].f(v, tS));
+  return true;
+}
+
 /* ---------- things: masks to boxes, tracking, static memory ---------- */
 // Person-like classes are drawn as mannequins from the pose model, not as boxes.
 const PERSONISH = new Set(['person', 'man', 'woman', 'boy', 'girl', 'child', 'baby', 'people', 'human', 'lady', 'gentleman', 'kid']);
@@ -1668,6 +2121,7 @@ export function clearMap() { if (S.map) S.map.clear(); }
 /* ---------- hands with fingers (MediaPipe landmarks) ---------- */
 const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
 let handLines = null;
+const HAND_LINES_MAX = 12;           // hands drawn as lines at once (the webcam's and the wrist camera's)
 /* How open a hand is (Hand control's open hand / fist): the four fingertips' mean distance from the wrist over the palm's
    length (wrist to the middle finger's knuckle). From the hand's metric 3D landmarks when it has them (a fist pointed at
    the camera reads the same), else from the image. About 1.8 open, under 1.1 as a fist; null without landmarks. */
@@ -1688,6 +2142,7 @@ export function setHands(hands) {
     S.handTeleop = { x: -Math.max(-1, Math.min(1, (h.px[9][0] / S.K.W - 0.5) * 2)), y: Math.max(-1, Math.min(1, (h.px[9][1] / S.K.H - 0.5) * 2)), open: handOpen(h), t: now() };
   }
   if (!hands || !S.calib || !S.calib.Rw || !S.K) return;
+  if (dsOn()) { dsSetHands(hands); drawHands3d(); return; }   // on the depth skeleton's wrists, drawn with it (also in Body mesh)
   for (const h of hands) {
     if (!h.world || h.world.length !== 21) continue;
     let anchor = null, bestD = 0.12 * S.K.W;
@@ -1706,12 +2161,43 @@ export function setHands(hands) {
   }
   drawHands3d();
 }
+/* Depth skeleton: each webcam hand kept as its shape (MediaPipe's metric landmarks, turned into the world frame) and the
+   track and wrist it belongs to (the pose wrist nearest the hand's own wrist in the image, within 12% of the frame's
+   width), so it follows that wrist on every frame (hands run every 3rd frame). A hand with no body nearby sits at the
+   depth map's depth over its palm (else the distance its span gives). */
+function dsSetHands(hands) {
+  const out = [], K = S.K;
+  for (const h of hands) {
+    if (!h.world || h.world.length !== 21 || out.length >= DS_MAX_H) continue;
+    let id = null, jj = 0, bestD = 0.12 * K.W;
+    for (const p of S.people) if (p.track != null) for (const j of [9, 10]) {
+      if (!(p.kp[3 * j + 2] > VIS_MIN)) continue;
+      const d = Math.hypot(p.kp[3 * j] - h.px[0][0], p.kp[3 * j + 1] - h.px[0][1]), ds = dsTracks.get(p.track);
+      if (d < bestD && ds && ds.w[j]) { bestD = d; id = p.track; jj = j; }
+    }
+    let at = null;
+    if (id == null) {
+      let z = S.disp && S.fit ? median([0, 5, 9, 13, 17].map(i => zFromDisp(dispAt(h.px[i][0], h.px[i][1], K.W, K.H, 1))).filter(v => v > 0.1)) + 0.02 : NaN;
+      if (!(z > 0.1)) { const span = Math.hypot(h.px[9][0] - h.px[0][0], h.px[9][1] - h.px[0][1]); if (span < 8) continue; z = K.f * 0.095 / span; }
+      at = toWorld([z * (h.px[0][0] - K.cx) / K.f, z * (h.px[0][1] - K.cy) / K.f, z]);
+    }
+    const w0 = h.world[0];
+    out.push({ id, j: jj, at, rel: h.world.map(p => camDirToWorld([p[0] - w0[0], p[1] - w0[1], p[2] - w0[2]])) });
+  }
+  S.dsHands = out; S.dsHandsT = now(); dirty = true;
+}
 function drawHands3d() {
   if (!scene) return;
-  if (!handLines) { handLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x6ee7b7 })); handLines.frustumCulled = false; scene.add(handLines); }
-  const pts = [];
-  for (const hp of [...(S.hands3d || []), ...(S.wristHands3d || [])]) for (const [a, b] of HAND_EDGES) pts.push(W3(hp[a]), W3(hp[b]));
-  handLines.geometry.setFromPoints(pts); dirty = true;
+  // one buffer for up to HAND_LINES_MAX hands, drawn up to what is there (three's setFromPoints keeps the first
+  // buffer it made: one made with no hands could never draw any)
+  if (!handLines) {
+    const g = new THREE.BufferGeometry(), a = new THREE.BufferAttribute(new Float32Array(HAND_LINES_MAX * HAND_EDGES.length * 6), 3);
+    a.setUsage(THREE.DynamicDrawUsage); g.setAttribute('position', a); g.setDrawRange(0, 0);
+    handLines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x6ee7b7 })); handLines.frustumCulled = false; scene.add(handLines);
+  }
+  const arr = handLines.geometry.attributes.position.array; let n = 0;
+  for (const hp of [...(S.hands3d || []), ...(S.wristHands3d || [])].slice(0, HAND_LINES_MAX)) for (const [a, b] of HAND_EDGES) for (const w of [hp[a], hp[b]]) { const v = W3(w); arr[3 * n] = v.x; arr[3 * n + 1] = v.y; arr[3 * n + 2] = v.z; n++; }
+  handLines.geometry.setDrawRange(0, n); handLines.geometry.attributes.position.needsUpdate = true; S.handLineN = n; dirty = true;
 }
 /* The wrist camera's hands: placed in 3D at the 8x8 sensor's distance along the ray to the hand's middle; a hand
    closer than 35 cm to the gripper raises the flag that scripted motion stops on. Follow hand (S.wristHand) gets the
@@ -1869,6 +2355,159 @@ class Mannequin {
   }
 }
 
+/* The depth skeleton drawn (People in 3D: Depth skeleton): capsule limbs of one thickness, ball joints, a round head,
+   one colour per track (darker where a joint is unsure or held), the webcam's hands as thin capsules on its wrists.
+   Five instanced meshes for every person and hand (no per-frame allocations); the heads see-through over the scene points. Drawn twice: once like any solid, and
+   once see-through on top of everything (the scene points on a person's own front would otherwise hide it: the joints
+   sit behind that surface); far people first, so the nearer one covers them. */
+const DS_R = 0.03, DS_JR = 0.037, DS_HEAD_R = 0.095, DS_HAND_R = 0.006, DS_HAND_JR = 0.008;
+const DS_COLORS = [0x60a5fa, 0xf59e0b, 0x34d399, 0xf472b6, 0xa78bfa, 0xf87171, 0x22d3ee, 0xa3e635].map(c => new THREE.Color(c));
+const DS_DRAW = [[5, 7], [7, 9], [6, 8], [8, 10], [11, 13], [13, 15], [12, 14], [14, 16], [5, 6], [11, 12], [5, 11], [6, 12]];
+const DS_MAX_P = 24, DS_MAX_H = 6, DS_MAX_B = DS_MAX_P * 13 + DS_MAX_H * 21, DS_MAX_J = DS_MAX_P * 13 + DS_MAX_H * 21;
+let dsMesh = null;
+const _m4 = new THREE.Matrix4(), _pa = new THREE.Vector3(), _pb = new THREE.Vector3(), _dir = new THREE.Vector3(), _quat = new THREE.Quaternion(),
+  _scl = new THREE.Vector3(), _col = new THREE.Color(), _Y = new THREE.Vector3(0, 1, 0), _BG = new THREE.Color(0x0e1013), _ord = [];
+const _w3 = (v, w) => v.set(w[0], w[2], -w[1]);
+function dsSetup() {
+  const cyl = new THREE.CylinderGeometry(1, 1, 1, 10, 1, true), sph = new THREE.SphereGeometry(1, 16, 12);
+  const solid = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.05 });
+  const xray = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.05, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false });
+  const mk = (g, n) => {
+    const a = new THREE.InstancedMesh(g, solid, n); a.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < n; i++) a.setColorAt(i, _col.setRGB(1, 1, 1));
+    a.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    const b = new THREE.InstancedMesh(g, xray, n); b.instanceMatrix = a.instanceMatrix; b.instanceColor = a.instanceColor; b.renderOrder = 6;
+    for (const m of [a, b]) { m.frustumCulled = false; m.count = 0; m.visible = false; scene.add(m); }
+    return [a, b];
+  };
+  const [bA, bB] = mk(cyl, DS_MAX_B), [jA, jB] = mk(sph, DS_MAX_J);
+  // heads on their own: see-through over the face's own scene points (a solid ball hid the face), never drawn on top
+  const hm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.05, transparent: true, opacity: 1 });
+  const hA = new THREE.InstancedMesh(sph, hm, DS_MAX_P); hA.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  for (let i = 0; i < DS_MAX_P; i++) hA.setColorAt(i, _col.setRGB(1, 1, 1));
+  hA.frustumCulled = false; hA.count = 0; hA.visible = false; scene.add(hA);
+  dsMesh = { bA, bB, jA, jB, hA, nb: 0, nj: 0, nh: 0 };
+}
+function dsBone(a, b, r, c) {
+  if (dsMesh.nb >= DS_MAX_B) return;
+  _w3(_pa, a); _w3(_pb, b); _dir.subVectors(_pb, _pa); const L = _dir.length(); if (L < 1e-3) return;
+  _quat.setFromUnitVectors(_Y, _dir.multiplyScalar(1 / L)); _pa.add(_pb).multiplyScalar(0.5); _scl.set(r, L, r);
+  _m4.compose(_pa, _quat, _scl); dsMesh.bA.setMatrixAt(dsMesh.nb, _m4); dsMesh.bA.setColorAt(dsMesh.nb, c); dsMesh.nb++;
+}
+function dsJoint(a, r, c) {
+  if (dsMesh.nj >= DS_MAX_J) return;
+  _w3(_pa, a); _quat.identity(); _scl.set(r, r, r); _m4.compose(_pa, _quat, _scl);
+  dsMesh.jA.setMatrixAt(dsMesh.nj, _m4); dsMesh.jA.setColorAt(dsMesh.nj, c); dsMesh.nj++;
+}
+const dsCol = (id, faded) => { _col.copy(DS_COLORS[id % DS_COLORS.length]); return faded ? _col.lerp(_BG, 0.7) : _col; };
+function dsShow(on) {
+  if (!dsMesh) { if (!on) return; dsSetup(); }
+  const xr = on && manA < 1;          // scene points drawn on people: the see-through pass too
+  dsMesh.bA.visible = dsMesh.jA.visible = dsMesh.hA.visible = on; dsMesh.bB.visible = dsMesh.jB.visible = xr;
+  const ha = xr ? 0.3 : 1; if (dsMesh.hA.material.opacity !== ha) { dsMesh.hA.material.opacity = ha; dsMesh.hA.material.depthWrite = ha === 1; dsMesh.hA.material.needsUpdate = true; }
+}
+function dsDraw(skip) {             // skip: track ids drawn as a mesh alone (their skeleton left out; hands still drawn)
+  dsShow(true);
+  dsMesh.nb = dsMesh.nj = dsMesh.nh = 0;
+  const tS = now() / 1000;
+  _ord.length = 0; for (const [id, ds] of dsTracks) if (_ord.length < DS_MAX_P) _ord.push(id);
+  _ord.sort((a, b) => (dsTracks.get(b).zt || 0) - (dsTracks.get(a).zt || 0));       // far first
+  for (const id of _ord) {
+    if (skip && skip.has(id)) continue;
+    const ds = dsTracks.get(id), J = ds.w, stale = tS - ds.seen > 0.15;
+    for (const [a, b] of DS_DRAW) if (J[a] && J[b]) dsBone(J[a], J[b], DS_R, dsCol(id, stale || ds.fade[a] || ds.fade[b]));
+    if (ds.head && J[5] && J[6]) {
+      const n = [(J[5][0] + J[6][0]) / 2, (J[5][1] + J[6][1]) / 2, (J[5][2] + J[6][2]) / 2];
+      const hv = sub(ds.head, n), L = norm(hv);
+      if (L > DS_HEAD_R) dsBone(n, add(n, mul(hv, (L - 0.7 * DS_HEAD_R) / L)), DS_R, dsCol(id, stale || ds.headFade));   // the neck, to the head's underside
+    }
+    for (let j = 5; j < 17; j++) if (J[j]) dsJoint(J[j], DS_JR, dsCol(id, stale || ds.fade[j]));
+    if (ds.head && dsMesh.nh < DS_MAX_P) { _w3(_pa, ds.head); _quat.identity(); _scl.set(DS_HEAD_R, DS_HEAD_R, DS_HEAD_R); _m4.compose(_pa, _quat, _scl); dsMesh.hA.setMatrixAt(dsMesh.nh, _m4); dsMesh.hA.setColorAt(dsMesh.nh, dsCol(id, stale || ds.headFade)); dsMesh.nh++; }
+  }
+  // the webcam's hands, on the wrists they belong to
+  for (const h of now() - (S.dsHandsT ?? -1e9) < 600 ? S.dsHands || [] : []) {
+    const ds = h.id != null ? dsTracks.get(h.id) : null, base = ds ? ds.w[h.j] : h.at;
+    if (!base) continue;
+    const c = dsCol(h.id != null ? h.id : 7, !ds || tS - ds.seen > 0.15), P = dsHandPts;
+    for (let i = 0; i < 21; i++) { const r = h.rel[i]; P[i][0] = base[0] + r[0]; P[i][1] = base[1] + r[1]; P[i][2] = base[2] + r[2]; }
+    for (const [a, b] of HAND_EDGES) dsBone(P[a], P[b], DS_HAND_R, c);
+    for (let i = 1; i < 21; i++) dsJoint(P[i], DS_HAND_JR, c);
+  }
+  for (const [A, B, n] of [[dsMesh.bA, dsMesh.bB, dsMesh.nb], [dsMesh.jA, dsMesh.jB, dsMesh.nj], [dsMesh.hA, dsMesh.hA, dsMesh.nh]]) {
+    A.count = B.count = n; A.instanceMatrix.needsUpdate = true; A.instanceColor.needsUpdate = true;
+  }
+}
+const dsHandPts = Array.from({ length: 21 }, () => [0, 0, 0]);
+/* Body meshes: a pool of meshes sharing the faces; each frame a track's newest vertices (pelvis-local) are uploaded once
+   and its placement goes into the object's matrix (camera frame -> floor frame -> three.js), so no per-vertex work on
+   the CPU. Flat shading from screen-space derivatives (no normals to compute). See-through: front faces only, no depth
+   writes; with the scene points drawn, a faint pass on top too, as the skeleton's. */
+let meshPool = null, meshIndex = null;
+const _mm = new THREE.Matrix4();
+function meshSlot() {
+  const geo = new THREE.BufferGeometry(), pos = new THREE.BufferAttribute(new Float32Array(3 * 18439), 3);
+  pos.setUsage(THREE.DynamicDrawUsage); geo.setAttribute('position', pos); geo.setIndex(meshIndex);
+  const mk = (xr) => {
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.0, flatShading: true, transparent: true,
+      opacity: xr ? 0.14 : 0.5, depthWrite: false, depthTest: !xr, side: THREE.FrontSide, clippingPlanes: meshClip });
+    const o = new THREE.Mesh(geo, mat); o.matrixAutoUpdate = false; o.frustumCulled = false; o.visible = false; o.renderOrder = xr ? 8 : 7; scene.add(o); return o;
+  };
+  return { geo, pos, a: mk(false), b: mk(true), id: null, ver: -1 };
+}
+function meshShowNone() { if (meshPool) for (const s of meshPool) { s.a.visible = s.b.visible = false; s.id = null; } }
+// a track's mesh fades from MESH_STALE_S (or 2.5 x its own update gap, so a crowd's round robin does not blink) and
+// is dropped later; while the arm is armed no mesh is drawn (no mesh runs then: armBusy)
+const meshStaleS = m => Math.max(MESH_STALE_S, 2.5 * m.gap), meshDropS = m => Math.max(MESH_DROP_S, meshStaleS(m) + 0.9);
+/* The webcam's view as 4 clipping planes (three.js frame, a 3% margin): a mesh part outside the picture (legs under a
+   desk webcam's bottom edge) was never seen, so it is not drawn. */
+const meshClip = [0, 1, 2, 3].map(() => new THREE.Plane());
+function meshClipUpdate() {
+  const K = S.K, m = 0.03, C = W3(toWorld([0, 0, 0]));
+  const dir = (u, v) => W3(camDirToWorld([(u - K.cx) / K.f, (v - K.cy) / K.f, 1]));
+  const x0 = -m * K.W, x1 = (1 + m) * K.W, y0 = -m * K.H, y1 = (1 + m) * K.H, c = dir(K.cx, K.cy);
+  const cs = [dir(x0, y0), dir(x1, y0), dir(x1, y1), dir(x0, y1)];
+  for (let i = 0; i < 4; i++) {
+    const n = new THREE.Vector3().crossVectors(cs[i], cs[(i + 1) % 4]).normalize();
+    if (n.dot(c) < 0) n.negate();
+    meshClip[i].setFromNormalAndCoplanarPoint(n, C);
+  }
+}
+function meshDraw() {
+  if (!meshRun || !meshRun.faces) { meshShowNone(); return new Set(); }
+  if (!meshPool) { meshIndex = new THREE.BufferAttribute(meshRun.faces, 1); meshPool = Array.from({ length: MESH_POOL }, meshSlot); renderer.localClippingEnabled = true; }
+  const tS = now() / 1000, drawn = new Set(), Rw = S.calib && S.calib.Rw, o = S.calib && S.calib.o;
+  for (const id of meshTracks.keys()) if (!S.tracks.some(t => t.id === id)) meshTracks.delete(id);
+  if (!Rw || S.meshPaused) { meshShowNone(); S.meshDrawn = 0; return drawn; }
+  meshClipUpdate();
+  const live = [...meshTracks].filter(([, m]) => m.verts && tS - m.t < meshDropS(m)).slice(0, MESH_POOL);
+  const used = new Set();
+  for (const [id, m] of live) {
+    meshMorph(m, tS);
+    const placed = meshPlace(id, m, tS), dt = Math.max(0, Math.min(0.2, tS - (m.visT || tS))); m.visT = tS;
+    m.vis = Math.max(0, Math.min(1, (m.vis || 0) + (placed ? 1 : -1) * dt / 0.25));   // fades in and out over 0.25 s (no jumps)
+    if (!placed && !m.Tc) m.vis = 0;
+    if (m.vis <= 0) { m.op = 0; continue; }
+    let s = meshPool.find(x => x.id === id && !used.has(x)) || meshPool.find(x => !used.has(x) && !live.some(([i]) => i === x.id)) || meshPool.find(x => !used.has(x));
+    used.add(s);
+    if (s.id !== id) { s.id = id; s.ver = -1; }
+    if (s.ver !== m.sver) { s.pos.array.set(m.vShow); s.pos.needsUpdate = true; s.ver = m.sver; }
+    const T = m.Tc, k = m.sc || 1;
+    // three.js <- world (x, z, -y) <- camera (Rw (q - o)), q = k v + T
+    const r0 = Rw[0], r1 = Rw[2], r2 = [-Rw[1][0], -Rw[1][1], -Rw[1][2]], tq = sub(T, o);
+    _mm.set(k * r0[0], k * r0[1], k * r0[2], dot(r0, tq), k * r1[0], k * r1[1], k * r1[2], dot(r1, tq), k * r2[0], k * r2[1], k * r2[2], dot(r2, tq), 0, 0, 0, 1);
+    const st = meshStaleS(m), a = Math.max(0, Math.min(1, (tS - m.t - st) / (meshDropS(m) - st)));   // 0 fresh .. 1 about to drop
+    for (const x of [s.a, s.b]) { x.matrix.copy(_mm); x.matrixWorld.copy(_mm); }
+    dsCol(id, false); s.a.material.color.copy(_col); s.b.material.color.copy(_col);
+    m.op = m.vis * (0.5 - 0.35 * a);
+    s.a.material.opacity = m.op; s.b.material.opacity = 0.14 * m.vis * (1 - a);
+    s.a.visible = true; s.b.visible = manA < 1 && s.b.material.opacity > 0.01;
+    if (m.vis >= 0.5) drawn.add(id);           // (mesh alone: below half faded in, the skeleton is drawn too)
+  }
+  for (const s of meshPool) if (!used.has(s)) { s.a.visible = s.b.visible = false; }
+  S.meshDrawn = drawn.size;
+  return drawn;
+}
+
 /* The stop zone in 3D: the four rays through the rectangle's corners, cut by the planes at the band's two heights
    (cut at 8 m when a ray does not reach a plane). */
 function buildZone() {
@@ -1939,22 +2578,46 @@ function updateFog() {
   if (Math.abs(near - f.near) > 0.01 || Math.abs(far - f.far) > 0.01) { f.near += 0.05 * (near - f.near); f.far += 0.05 * (far - f.far); }
   S.fogNear = f.near; S.fogFar = f.far;
 }
+/* People in 3D failing at run time (a bug, a GPU result gone wrong): said in the status line, the world card and the
+   HUD, and the view drops back to stick figures (the remembered choice is kept: the page tries it again next time).
+   Display only: the arm's reach ring is computed before any of it, in loop3, from S.tracks. */
+function peopleFail(e, where) {
+  const was = peopleMode(), why = (e && e.message) || String(e);
+  S.peopleErrs = (S.peopleErrs || 0) + 1; S.peopleErrT = now();
+  if (was === 'stick') { S.peopleErr = `People in 3D: stick figures ${where} failed (${why}).`; return; }
+  S.peopleErr = `People in 3D: ${was === 'mesh' ? 'Body mesh' : 'Depth skeleton'} stopped while ${where} (${why}); showing stick figures. Pick it again to retry.`;
+  console.warn(S.peopleErr, e);
+  S.opt.people = 'stick';
+  try { dsTracks.clear(); S.dsHands = []; meshTracks.clear(); meshShowNone(); if (dsMesh) dsShow(false); } catch (e2) { /* the stick figures still draw */ }
+  dirty = true;
+  if (api) { api.status(S.peopleErr, true); if (api.peopleFallback) api.peopleFallback('stick', S.peopleErr); }
+}
+// (tests) make the People in 3D code throw: 'draw' (drawn in depth or mesh), 'drawAll' (also stick figures), 'frame'
+export function testFault(f) { S.testFault = f || null; }
+function drawPeople() {             // People in 3D: the round-14 mannequins (stick figures), the depth skeleton or body meshes
+  if (S.testFault === 'drawAll' || (S.testFault === 'draw' && peopleMode() !== 'stick')) throw new Error('test: drawing failed');
+  const ds = dsOn(), mesh = peopleMode() === 'mesh';
+  const meshed = mesh ? meshDraw() : (meshShowNone(), null);
+  if (ds) dsDraw(mesh && !S.opt.meshSkel ? meshed : null); else if (dsMesh) dsShow(false);
+  const live = new Set(); let guessed = 0;
+  if (!ds) for (const tr of S.tracks) {
+    let m = mannequins.get(tr.id); if (!m) { m = new Mannequin(); mannequins.set(tr.id, m); }
+    const body = completeBody(tr); m.update(body.J, body.inf); live.add(tr.id);
+    if (body.inf.has(5) && body.inf.has(6)) guessed++;
+  }
+  if (!ds) S.shouldersGuessed = guessed;      // people seen head only: both shoulders guessed (for the read-out and the tests)
+  for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
+}
 function loop3() {
   if (!running3) return;
   raf = requestAnimationFrame(loop3);
   if (!el.visible()) return;
   const t = now();
-  const live = new Set(); let guessed = 0;
-  for (const tr of S.tracks) {
-    let m = mannequins.get(tr.id); if (!m) { m = new Mannequin(); mannequins.set(tr.id, m); }
-    const body = completeBody(tr); m.update(body.J, body.inf); live.add(tr.id);
-    if (body.inf.has(5) && body.inf.has(6)) guessed++;
-  }
-  S.shouldersGuessed = guessed;      // people seen head only: both shoulders guessed (for the read-out and the tests)
-  for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
+  // the arm first: its tick computes the reach ring (the people stop) from S.tracks; nothing drawn below can hold it up
+  if (S.arm) S.arm.tick(now() / 1000);
+  try { drawPeople(); } catch (e) { peopleFail(e, 'drawing'); }      // display only: an error drops back to stick figures
   if (zoneDirty) buildZone();
   drawObjects();
-  if (S.arm) S.arm.tick(now() / 1000);
   wristTick();
   if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
   controls.update();
@@ -1977,7 +2640,17 @@ export function stats() {
            objects: S.objs.length, staticN: S.objs.filter(o => o.static).length, objMs: med('objects'),
            graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert, cloudN: S.cloudN || 0,
            cloudHeldN: S.cloudHeldN || 0, cloudP90: S.cloudP90 || 0, fog: [S.fogNear, S.fogFar], camSteady: camSteady(), camMoves: S.mot ? S.mot.moves : 0, camMotion: S.mot && S.mot.last,
-           limited: S.tracks.reduce((n, t) => n + (t.limited || 0), 0), bars: S.bars || null, uiMask: S.uiMask || null, shouldersGuessed: S.shouldersGuessed || 0, poseRuns: S.poseRuns || 1, tilt: S.tiltInfo || null };
+           limited: S.tracks.reduce((n, t) => n + (t.limited || 0), 0), bars: S.bars || null, uiMask: S.uiMask || null, shouldersGuessed: S.shouldersGuessed || 0, poseRuns: S.poseRuns || 1, tilt: S.tiltInfo || null,
+           peopleMode: peopleMode(), ds: med('ds'), dsTracks: dsTracks.size, dsHands: (S.dsHands || []).length, dsHandsOnWrist: (S.dsHands || []).filter(h => h.id != null).length,
+           mannequins: [...mannequins.values()].filter(m => m.group.visible).length, dsBones: dsMesh && dsMesh.bA.visible ? dsMesh.nb : 0,
+           ...meshStats() };
+}
+function meshStats() {
+  const u = S.meshUpd || [], rate = u.length > 1 ? (u.length - 1) * 1000 / (u[u.length - 1] - u[0]) : 0, shown = S.meshDrawn || 0;
+  return { meshState: S.meshState || 'off', meshWeights: meshRun ? meshRun.weights : '', meshNC: !!(meshRun && meshRun.nc), meshMs: med('meshPerson'), meshNet: med('meshNet'), meshBody: med('meshBody'),
+           meshJob: med('meshJob'), meshCrop: med('meshCrop'), meshDrawn: peopleMode() === 'mesh' ? shown : 0, meshTracks: meshTracks.size, meshRate: rate, meshRateEach: shown ? rate / shown : 0,
+           meshJobs: S.meshJobs || 0, meshErr: S.meshErr || '', meshFails: S.meshFails || 0, meshMsg: S.meshMsg || '',
+           meshPaused: !!S.meshPaused && peopleMode() === 'mesh', meshShare: meshShareNow(), peopleErr: S.peopleErr || '', peopleErrs: S.peopleErrs || 0, handLines: S.handLineN || 0 };
 }
 export function calibText() {
   const c = S.calib, fit = S.fit;
@@ -2001,6 +2674,7 @@ function hud() {
   const s = stats(), every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
   if (!S.hudFull) {                  // one line by default; a click on it shows every stage
     el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}  ▸`,
+      ...(meshLine(s, false) ? [meshLine(s, false)] : []),
       ...(S.arm ? [S.arm.hudLine(KP)] : []), ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
       ...(S.map && S.map.rays ? [`map    ${S.map.stats().occupied} cells from ${S.map.rays} rays (4 cm)${S.selfHits ? `, ${S.selfHits} zones on the gripper ignored` : ''}`] : []), ...(S.opt.zoneShow && S.zone.alert ? [`zone   ALERT: ${S.zone.hits[0]} (display only)`] : [])].join('\n');
   } else el.hud.textContent = [
@@ -2008,7 +2682,8 @@ function hud() {
     `pose   ${f1(s.pose)} ms (${s.people} ${s.people === 1 ? 'person' : 'people'})`,
     `depth  ${f1(s.depth)} ms, ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}`,
     `masks  ${f1(s.masks)} ms (detector${s.depthEvery > 1 ? ', frames without depth' : ''})`,
-    `lift   ${f1(s.lift)} ms · 3D render ${f1(s.render)} ms (CPU side)`,
+    `lift   ${f1(s.lift)} ms${s.peopleMode !== 'stick' ? ` + depth skeleton ${f1(s.ds)} ms` : ''} · 3D render ${f1(s.render)} ms (CPU side)`,
+    ...(meshLine(s, true) ? [meshLine(s, true)] : []),
     `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB · webcam ${s.camSteady ? 'steady: still/moving judged in the image' : `moving (${S.mot.why}): judged in 3D`}`,
     `zone   ${!S.opt.zoneShow ? 'not shown' : S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
     ...(S.arm ? [S.arm.hudLine(KP)] : []),
@@ -2016,7 +2691,20 @@ function hud() {
     `scene  ${S.cloudN || 0} points from the depth map${S.cloudHeldN ? ` + ${S.cloudHeldN} held behind people (faint)` : ''} (${S.opt.cloud ? 'on' : 'off'}) · fog from ${f1(S.fogNear)} m  ▾`,
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
-  if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + calibText();
+  if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + (S.peopleErr ? S.peopleErr + ' ' : '') + (S.meshErr ? S.meshErr + ' ' : '') + calibText();
+}
+/* The HUD's mesh line: what it costs a person (the network and the body layer, GPU queue waits left out), how many are
+   meshed and how often each is updated; or why it is not there. */
+function meshLine(s, full) {
+  if (S.peopleErr) return `people ${S.peopleErr}`;
+  if (s.meshErr && S.opt.people !== 'stick' && peopleMode() !== 'mesh') return `mesh   OFF: ${s.meshErr}`;
+  if (peopleMode() !== 'mesh') return '';
+  if (s.meshPaused) return `mesh   paused: the arm is armed${full ? ' (mesh runs would slow its people stop)' : ''}; depth skeleton meanwhile`;
+  if (s.meshState === 'waiting') return 'mesh   loads when the arm is idle (depth skeleton meanwhile)';
+  if (s.meshState === 'loading') return `mesh   loading: ${s.meshMsg || 'InstantHMR'} (the depth skeleton meanwhile)`;
+  const w = s.meshWeights === 'medium-commercial' ? 'medium-commercial' : 'medium, non-commercial weights', sh = Math.round(100 * s.meshShare);
+  return full ? `mesh   InstantHMR ${w}: ${f1(s.meshMs)} ms a person (network ${f1(s.meshNet)} + body ${f1(s.meshBody)} for all at once), ${s.meshDrawn} meshed, up to ${S.opt.meshN} a frame, each updated ${f1(s.meshRateEach)}/s, GPU share ${sh}%${sh === 30 && S.opt.meshShare === 0.5 ? ' (pose tiles on)' : ''} · crops ${f1(s.meshCrop)} ms`
+    : `mesh   ${f1(s.meshMs)} ms a person · ${s.meshDrawn} meshed · ${f1(s.meshRateEach)}/s each${s.meshNC ? ' (NC)' : ''}`;
 }
 function calibShort() {
   const c = S.calib, fit = S.fit;
@@ -2029,3 +2717,54 @@ function calibShort() {
   return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : /^estimated/.test(c.fSrc) ? 'estimated' : 'remembered'} · plane ${S.plane.n ? 'from depth' : tiltOn() ? `tilted ${S.tilt.pitch.toFixed(0)}° (upright people)` : 'level, ASSUMED'} · ${fs}`;
 }
 export function setVisible(v) { if (v) { dirty = true; } }
+
+/* For tests: the depth skeleton's state per track (bones locked, joints re-placed), a per-frame log of both sets of
+   joints (round 14's and the depth skeleton's, world frame, mm), and the 3D view drawn now in a given people mode. */
+export function dsInfo() {
+  return [...dsTracks].map(([id, d]) => ({ id, depth: d.depth, zt: d.zt, frames: d.frames, fixed: d.fixed, fixB: [...d.fixB], miss: d.miss, locked: [...d.lk].map(v => (v > 0 ? +v.toFixed(3) : null)),
+    joints: d.w.filter(Boolean).length, faded: d.fade.filter(Boolean).length, fade: d.fade.map(f => +f).join(''), meas: (d.meas || []).map(f => +f).join(''), legsHung: d.up || 0 }));
+}
+export function meshInfo(full) {
+  const tS = now() / 1000;
+  return [...meshTracks].map(([id, m]) => ({ id, runs: m.runs, shapeN: m.n, locked: m.n >= MESH_SHAPE_N, age: +(tS - m.t).toFixed(2), ms: +m.ms.toFixed(1), how: m.how, ratio: +m.ratio.toFixed(3), scale: +(m.sc || 1).toFixed(3), vis: +(m.vis || 0).toFixed(2), opacity: +(m.op || 0).toFixed(3),
+    trans: m.trans ? [...m.trans].map(v => +v.toFixed(3)) : null, placed: m.Tc ? m.Tc.map(v => +v.toFixed(3)) : null, verts: m.verts ? m.verts.length / 3 : 0, ...(full ? meshDrawnSpan(m) : {}) }));
+}
+// (tests) of a mesh as drawn now: the share of its vertices inside the webcam's view (the clipping planes) and the
+// lowest and highest of those above the floor (m)
+function meshDrawnSpan(m) {
+  if (!m.vShow || !m.Tc || !S.calib || !S.calib.Rw) return {};
+  const V = m.vShow, c = m.sc || 1, p = new THREE.Vector3(); let n = 0, lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < V.length; i += 3) {
+    const w = toWorld([c * V[i] + m.Tc[0], c * V[i + 1] + m.Tc[1], c * V[i + 2] + m.Tc[2]]); p.copy(W3(w));
+    if (meshClip.some(pl => pl.distanceToPoint(p) < 0)) continue;
+    n++; lo = Math.min(lo, w[2]); hi = Math.max(hi, w[2]);
+  }
+  return { inView: +(n / (V.length / 3)).toFixed(3), lowZ: n ? +lo.toFixed(3) : null, highZ: n ? +hi.toFixed(3) : null };
+}
+// (tests) the network session breaks under the running mesh, as a WebGPU device loss would: the next run throws
+export function meshTestBreak() { if (!meshRun || !meshRun.net) return false; const s = meshRun.net; meshRun.net = { run: () => Promise.reject(new Error('test: the session broke')) }; api.lock.run(() => s.release()).catch(() => {}); return true; }
+// a track's mesh joints (COCO order) in the floor frame, as drawn now (null without a mesh)
+function meshJointsW(id) {
+  const m = meshTracks.get(id); if (!m || !m.vShow || !m.Tc || !(m.op > 0) || S.meshPaused || !S.calib || !S.calib.Rw || now() / 1000 - m.t > meshDropS(m)) return null;
+  const J = m.jShow, c = m.sc || 1; return COCO2MHR.map(k => toWorld([c * J[3 * k] + m.Tc[0], c * J[3 * k + 1] + m.Tc[1], c * J[3 * k + 2] + m.Tc[2]]));
+}
+export function dsLog(on) { if (on) { S.dsLogBuf = []; return true; } const b = S.dsLogBuf || []; S.dsLogBuf = null; return b; }
+const mm = w => (w ? w.map(v => Math.round(v * 1000)) : null);
+function dsLogFrame(ppl) {
+  if (S.dsLogBuf.length > 5000) return;
+  S.dsLogBuf.push({ n: S.frameN, t: Math.round(now()), fresh: S.dispFrame === S.frameN, ds: med('ds'), people: ppl.filter(p => p.track != null).map(p => {
+    const tr = S.tracks.find(t => t.id === p.track), d = dsTracks.get(p.track);
+    return { id: p.track, box: p.box.map(v => Math.round(v)), kp: Array.from(p.kp, (v, i) => (i % 3 === 2 ? Math.round(v * 100) / 100 : Math.round(v * 10) / 10)),
+      j: tr ? tr.j.map(mm) : null, d: d ? d.w.map(mm) : null, fade: d ? d.fade.slice() : null,
+      m: (() => { const J = meshJointsW(p.track); return J && J.map(mm); })(), mv: meshTracks.has(p.track) ? meshTracks.get(p.track).ver : -1,
+      mo: meshTracks.has(p.track) ? +(meshTracks.get(p.track).op || 0).toFixed(3) : -1, mh: meshTracks.has(p.track) ? meshTracks.get(p.track).how : '',
+      pm: (() => { const J = meshJointsW(p.track); return J && J.map(w => { const x = project(w); return x && x.map(v => Math.round(v)); }); })(),
+      pj: tr ? tr.j.map(w => { const x = w && project(w); return x && x.map(v => Math.round(v)); }) : null, pd: d ? d.w.map(w => { const x = w && project(w); return x && x.map(v => Math.round(v)); }) : null };
+  }) });
+}
+export function snap3d(mode) {
+  if (!renderer) return null;
+  const keep = S.opt.people; S.opt.people = mode;
+  try { drawPeople(); controls.update(); renderer.render(scene, cam3); return renderer.domElement.toDataURL('image/png'); }
+  finally { S.opt.people = keep; drawPeople(); dirty = true; }
+}

@@ -1,0 +1,35 @@
+InstantHMR body mesh (Fast Eyes world view, "People in 3D: Body mesh (InstantHMR)")
+==================================================================================
+
+Source: InstantHMR, Naturalpad-studio (https://github.com/Naturalpad-studio/InstantHMR; paper arXiv 2611.09195,
+Nov 2026). Weights from https://huggingface.co/momolesang/InstantHMR (not gated), downloaded 7 Dec 2026. A per-person
+body mesh regressor distilled from SAM 3D Body; it outputs Meta's MHR body model. The ONNX graphs are the authors'
+official exports, unmodified; only split into parts of 25,000,000 bytes for GitHub Pages (cat the parts in order to
+get the original file back).
+
+Files (bytes, sha256 of the whole file after joining the parts):
+- instanthmr-medium-fit1.onnx.partaa..partad: 83,175,072 bytes in all (3 x 25,000,000 + 8,175,072)
+  whole file sha256 80ade00315dd38a3579c476a809efa3735374c0e127e9334d9cf05f5cf8a5311
+  InstantHMR medium with the one-crop kinematic fit (fp16 inside). The page's default mesh weights.
+  NON-COMMERCIAL: the medium weights were trained on images whose licences forbid commercial use.
+- instanthmr-medium-commercial-fit1.onnx.partaa..partad: 83,175,072 bytes in all (same split)
+  whole file sha256 48d26dce52da3fb167922e36734c16b64d08d439230801414ee484be41d4fe35
+  InstantHMR medium-commercial (trained only on commercially usable images; less accurate: EMDB-1 72.2 vs 48.8 mm).
+- instanthmr-mhr-body.onnx: 12,676,712 bytes, sha256 eca2224d724f91b9e4f4bd7c86f6eafc74ab59ff0494bfb462e375cd04dac0fb
+  The MHR body layer (pose and shape parameters to 70 joints and 18,439 vertices). Renamed from mhr-body.onnx.
+- instanthmr-mhr-faces-u16.bin: 221,244 bytes, sha256 f2ac1f031a34dc4fd475b5d735904a65c2cd1b76a37c77ff2c44cb77597a5c36
+  The mesh's 36,874 triangles as little-endian uint16 vertex indices, copied out of mhr-body.onnx's "mesh_faces"
+  metadata (base64 int32 there), so the browser need not parse the ONNX metadata.
+- LICENSE-InstantHMR-SAM.txt: the SAM License, as shipped in the Hugging Face repo (LICENSE).
+
+Licences:
+- All InstantHMR weights and mhr-body.onnx: SAM License (copy in LICENSE-InstantHMR-SAM.txt). It allows use,
+  including commercial use, requires this licence to travel with any redistribution, and forbids reverse engineering
+  and ITAR / military / nuclear / espionage uses. Uses SAM Materials.
+- On top of that, the nano, tiny, small and medium weights are NON-COMMERCIAL only (their training images).
+  medium-commercial has no such restriction.
+- The MHR body model inside mhr-body.onnx: Apache-2.0 (Meta).
+- InstantHMR code: Apache-2.0 (not shipped here; the page has its own JavaScript for the crop and the filters).
+
+Credit line used on the page: "Body mesh: InstantHMR (Naturalpad-studio; arXiv 2611.09195) medium, SAM License,
+non-commercial weights; MHR body model Apache-2.0; uses SAM Materials."

@@ -154,6 +154,7 @@ table.t caption { caption-side: top; text-align: left; font-size: 12px; color: v
 .card, #worldOpts, .wcol, #tofOpts, #armOpts, #armUsbRow, #scanOpts, .motion { grid-template-columns: minmax(0, 1fr); }
 .card h2 { font: 600 11px/1 var(--f-body); letter-spacing: .09em; text-transform: uppercase; color: var(--ink-3); margin: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#wMeshOpts .row { flex-wrap: nowrap; } #wMeshOpts .row label { flex: 1 1 auto; min-width: 0; } #wMeshOpts .row select { flex: 0 1 auto; min-width: 0; max-width: 55%; }   /* one layout for the mesh rows, also at 375 px */
 button, select, input[type="text"], input[type="url"], input[type="number"] { font: 500 14px var(--f-body); color: var(--ink); background: var(--bg);
   border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; }
 button { cursor: pointer; }
@@ -563,6 +564,18 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         <div class="check"><input id="worldOn" type="checkbox"><label for="worldOn">Show a live 3D guess of the scene beside the video</label></div>
         <div id="worldOpts" hidden>
           <div class="wcol" id="wColScene">
+          <div class="row" style="justify-content:space-between"><label for="wPeople" class="note">People in 3D</label>
+            <select id="wPeople" style="width:auto" autocomplete="off" title="How people are drawn in the 3D view (display only: the arm's people stop always uses the round-14 joints). Stick figures: round 14's grey mannequins, rebuilt upright facing the camera, missing limbs guessed. Depth skeleton: each joint at the depth model's depth over a small patch of the body, bone lengths learned then locked per person, smoothed; one colour per person, faded where unsure; needs the depth model. Body mesh: InstantHMR (Nov 2026) fits a whole body mesh to each person (up to 3 a frame, about 25-30 ms of GPU time each on WebGPU), placed and scaled by the depth skeleton, cut at the picture's edges; paused while the arm is armed (the depth skeleton is drawn then); downloads 96 MB once when picked; needs WebGPU; medium weights are non-commercial (SAM License)."><option value="stick" selected>Stick figures (round 14)</option><option value="depth">Depth skeleton</option><option value="mesh">Body mesh (InstantHMR)</option></select></div>
+          <div id="wPeopleNote" class="note" hidden></div>
+          <div id="wMeshOpts" hidden>
+          <div class="row" style="justify-content:space-between"><label for="wMeshN" class="note">Body mesh: people a frame</label>
+            <select id="wMeshN" style="width:auto" autocomplete="off" title="At most this many people get a new mesh each frame (the largest first; round robin when more are in view). Each costs about 25-30 ms of GPU time on an M-series Mac (measured in the page)."><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="5">5</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wMeshShare" class="note">Body mesh: GPU share</label>
+            <select id="wMeshShare" style="width:auto" autocomplete="off" title="The most of the GPU's time the body meshes may take (the pose, depth and detector models need the rest). More: meshes update more often, the frame rate drops more. 50% becomes 30% while the pose model runs on tiles (YouTube crowds), and only the 4 largest people are meshed then. No mesh runs while the arm is armed."><option value="0.25">25% (lightest)</option><option value="0.5" selected>50%</option><option value="0.75">75%</option><option value="1">no limit (smoothest)</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wMeshW" class="note">Body mesh weights</label>
+            <select id="wMeshW" style="width:auto" autocomplete="off" title="InstantHMR medium: the most accurate (EMDB-1 48.8 mm), non-commercial use only (its training images). Medium-commercial: commercial use allowed, less accurate (72.2 mm). Both 83 MB, SAM License."><option value="medium" selected>Medium (non-commercial)</option><option value="medium-commercial">Medium-commercial</option></select></div>
+          <div class="check"><input id="wMeshSkel" type="checkbox" checked autocomplete="off"><label for="wMeshSkel">Depth skeleton inside the mesh</label></div>
+          </div>
           <div class="row" style="justify-content:space-between"><label for="wTag" class="note">Tag side (the black square), cm</label><input id="wTag" type="number" min="2" max="100" step="0.1" value="16"></div>
           <div class="row" style="justify-content:space-between"><label for="wCamH" class="note">No tag: camera height above the floor or table, m (assumed)</label><input id="wCamH" type="number" min="0.1" max="5" step="0.05" value="1.2"></div>
           <div class="row" style="justify-content:space-between"><label for="wEvery" class="note">Depth runs</label>
@@ -657,7 +670,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           </div>
           </div>
         </div>
-        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Apple's Depth Pro 2 S (or Depth Anything V2 Small, see Depth model). It works with no setup: Depth Pro 2 gives depth in metres once its focal-length network has looked at a few frames (remembered for the camera); with Depth Anything the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads about 62 MB once, plus 53 MB for the focal-length network (licences: pose AGPL-3.0, Depth Pro 2 research only, Depth Anything Apache-2.0; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
+        <p class="note" id="worldNote" style="margin:0">People drawn as grey mannequins in 3D, from YOLO26n-pose (17 joints) and Apple's Depth Pro 2 S (or Depth Anything V2 Small, see Depth model). It works with no setup: Depth Pro 2 gives depth in metres once its focal-length network has looked at a few frames (remembered for the camera); with Depth Anything the scale comes from people's size (eyes, shoulders) or the typical size of the things in view, and the floor from people's feet, all marked ASSUMED; a printed AprilTag on the table (type its size) makes the calibration measured, and its field of view is remembered for that camera. Downloads about 62 MB once, plus 53 MB for the focal-length network (licences: pose AGPL-3.0, Depth Pro 2 research only, Depth Anything Apache-2.0; the optional body mesh, InstantHMR medium, SAM License with non-commercial weights, 96 MB when picked; details on the <a href="models/">models page</a>). Reading text (OCR) is switched off while it runs, and the detector skips the frames that run depth. A visualisation only: the safety guard does not read it.</p>
       </div>
 
       <div class="card">
@@ -850,7 +863,11 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
       The world view's depth is Apple's Depth Pro 2 S by default (Apple Machine Learning Research Model is licensed under the
       Apple Machine Learning Research Model License Agreement; research use only): obraia's ONNX of Apple's streaming step and
       christianengel's ONNX of its focal-length network, both unmodified Model Derivatives; licence and notices in
-      <a href="models/">models/</a>. Depth Anything V2 Small (Apache-2.0) remains selectable.</div>
+      <a href="models/">models/</a>. Depth Anything V2 Small (Apache-2.0) remains selectable.
+      People in 3D, Body mesh (only downloaded when picked): InstantHMR (Naturalpad-studio; arXiv 2611.09195) medium,
+      SAM License, <b>non-commercial weights</b> (medium-commercial selectable, no such limit); MHR body model Apache-2.0;
+      uses SAM Materials. The authors' official ONNX graphs, unmodified (split for Pages); licence and notice in
+      <a href="models/">models/</a> (LICENSE-InstantHMR-SAM.txt, NOTICE-InstantHMR.txt).</div>
   </div>
   </section>
 
@@ -2855,7 +2872,8 @@ function worldOpts() {
            staticS: Math.max(0.5, parseFloat($('wStatic').value) || 1.5), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked,
            depthOn: $('wDepth').checked, view: $('wViewMode').value, labels: $('wLabels').value, mapOn: $('wMap').checked, wristHfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)),
            pointScale: +$('wPtSize').value || 1, pointAlpha: +$('wPtAlpha').value || 0.9, cloudStep: +$('wPtStep').value === 1 ? 1 : 2, maskPeople: $('wMaskPeople').checked,
-           poseTiles: poseTiles() };
+           poseTiles: poseTiles(), people: ['depth', 'mesh'].includes($('wPeople').value) ? $('wPeople').value : 'stick',
+           meshN: +$('wMeshN').value || 3, meshW: $('wMeshW').value === 'medium-commercial' ? 'medium-commercial' : 'medium', meshSkel: $('wMeshSkel').checked, meshShare: +$('wMeshShare').value || 0.5 };
 }
 async function setWorld(on, forS1) {                             // forS1: section 1 turns it on for itself (§2's setup, in yt.saved, stays as it was)
   world.on = on; $('worldOn').checked = on;
@@ -2870,8 +2888,8 @@ async function setWorld(on, forS1) {                             // forS1: secti
   if (ocr.mode !== 'off' && active === 'main') { world.prevMode = ocr.mode; await setMode('off'); }   // section 1 keeps reading text with it (throttled)
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-07j').then(async m => {
-        await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow,
+      world.loading = world.loading || import('./world.js?v=2026-12-08q').then(async m => {
+        await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow, peopleFallback,
                        camLabel: () => { const st = active === 'yt' ? (yt.mode === 'cam' ? yt.stream : null) : (camLive ? stream : null), tr = st && st.getVideoTracks()[0]; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
         return m;
@@ -2883,14 +2901,33 @@ async function setWorld(on, forS1) {                             // forS1: secti
     if (!world.on) return;                                         // switched off while it loaded
     world.ready = true; resetStats('world view on'); showStats(true);
     const s = world.mod.stats();
-    status(`World view ready: pose on ${ep2name(s.ep)}, depth ${!s.depthEp || s.depthEp === '-' ? 'model off (tick “Depth model” to load it)' : 'on ' + ep2name(s.depthEp)}.` + (running && !(active === 'main' && replay) ? '' : ' Start the webcam to see people in 3D.') + (s.err ? ' ' + s.err : ''), !!s.err);
+    status(`World view ready: pose on ${ep2name(s.ep)}, depth ${!s.depthEp || s.depthEp === '-' ? 'model off (tick “Depth model” to load it)' : 'on ' + ep2name(s.depthEp)}.` + (running && !(active === 'main' && replay) ? '' : ' Start the webcam to see people in 3D.') + (s.err ? ' ' + s.err : '') + (s.meshErr ? ' ' + s.meshErr : ''), !!(s.err || s.meshErr));
   } catch (e) {
     world.loading = null; world.ready = false;
     status(`World view could not start: ${e.message || e}`, true); $('worldMsg').textContent = `Could not start: ${e.message || e}`;
   }
 }
 $('worldOn').addEventListener('change', e => { remember('world', e.target.checked); setWorld(e.target.checked); });
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wDepthModel', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wDepthModel', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles', 'wPeople', 'wMeshN', 'wMeshW', 'wMeshSkel', 'wMeshShare']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+{ const v = lsGet('fasteyes.world.people'); if (v && [...$('wPeople').options].some(o => o.value === v && !o.disabled)) $('wPeople').value = v; }   // People in 3D: as last chosen, in this browser
+$('wPeople').addEventListener('change', () => { lsSet('fasteyes.world.people', $('wPeople').value === 'stick' ? '' : $('wPeople').value); lsSet('fasteyes.world.peopleNote', ''); $('wPeopleNote').hidden = true; $('wMeshOpts').hidden = $('wPeople').value !== 'mesh'; });
+$('wMeshOpts').hidden = $('wPeople').value !== 'mesh';
+// the Body mesh options, as last chosen in this browser
+const MESH_OPTS = ['wMeshN', 'wMeshShare', 'wMeshW', 'wMeshSkel'];
+{ let o = null; try { o = JSON.parse(lsGet('fasteyes.world.mesh') || 'null'); } catch (e) { o = null; }
+  if (o) for (const id of MESH_OPTS) if (id in o) { const e = $(id); if (e.type === 'checkbox') e.checked = !!o[id]; else if ([...e.options].some(x => x.value === String(o[id]))) e.value = String(o[id]); } }
+for (const id of MESH_OPTS) $(id).addEventListener('change', () => lsSet('fasteyes.world.mesh', JSON.stringify(Object.fromEntries(MESH_OPTS.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value])))));
+/* People in 3D failed (Body mesh: no WebGPU, the download or the model; or any mode's drawing at run time): the world
+   view has dropped back (to the depth skeleton, or to stick figures); the selector follows. The remembered choice is
+   kept (a one-off GPU hiccup does not lose it: the next visit tries it again); the reason is shown under the selector,
+   and again on the next visit until the selector is changed. */
+function peopleFallback(mode, why) {
+  $('wPeople').value = mode; $('wMeshOpts').hidden = mode !== 'mesh';
+  $('wPeople').title = $('wPeople').title.replace(/ Last failure:.*$/, '') + ` Last failure: ${why}`;
+  lsSet('fasteyes.world.peopleNote', `${new Date().toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} ET: ${why}`);
+  $('wPeopleNote').textContent = `${why} (Your choice is kept: it is tried again next visit.)`; $('wPeopleNote').hidden = false;
+}
+{ const n = lsGet('fasteyes.world.peopleNote'); if (n && $('wPeople').value !== 'stick') { $('wPeopleNote').textContent = `Last time (${n}). Trying it again.`; $('wPeopleNote').hidden = false; } }
 for (const id of ['wPtSize', 'wPtAlpha']) $(id + 'V').textContent = (+$(id).value).toFixed(2);   // as the browser restored them
 for (const id of ['wPtSize', 'wPtAlpha']) $(id).addEventListener('input', () => { $(id + 'V').textContent = (+$(id).value).toFixed(2); if (world.mod) world.mod.setOptions(worldOpts()); });   // live, no stats reset
 $('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
