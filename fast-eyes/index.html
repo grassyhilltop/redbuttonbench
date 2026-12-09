@@ -172,6 +172,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .big { font: 600 30px/1 var(--f-mono); font-variant-numeric: tabular-nums; }
 .big small { font-size: 13px; color: var(--ink-3); font-weight: 400; }
 .mono { font-family: var(--f-mono); }
+.memlines { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; display: grid; gap: 2px; margin: 6px 0; }
+.memlines:empty { display: none; }
+.memlines .memh { font-weight: 600; margin-top: 4px; }
 #status, .status { font: 13px var(--f-mono); color: var(--ink-2); overflow-wrap: anywhere; }
 #status.err, .status.err { color: var(--bad); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -340,8 +343,8 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
   <p class="lede" id="worldLede"><b>New: the world view.</b> An ordinary webcam and this tab, nothing else: no install, no cloud,
     no depth camera. Three small models run on the laptop's GPU inside the page (YOLO26n-pose 12 MB, Apple's Depth Pro 2 S
     50 MB for depth in metres, YOLOE-26n 11 MB) and turn the video into a live 3D model of the room:
-    people as upright 3D skeletons, things as tracked boxes that are remembered once they stop moving, the room
-    itself as points, a robot arm in the same frame, and a JSON scene graph (positions, speeds, who is near what) that a
+    people as upright 3D skeletons, things as tracked boxes that are remembered while they are hidden or out of view
+    (with where and when each was last seen), the room itself as points, a robot arm in the same frame, and a JSON scene graph (positions, speeds, who is near what) that a
     robot or a safety guard can read. Without a printed tag it says what it assumes; with a tag, an 8×8 depth sensor or
     the arm's own encoders the numbers become measured.</p>
   <div class="recs" id="recs" aria-label="Recording of this page">
@@ -555,7 +558,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
         <div class="row"><select id="skSkill" aria-label="Skill" style="flex:1 1 120px;width:auto"></select><select id="skTarget" aria-label="Target" style="flex:1 1 140px;width:auto"><option value="">(no target)</option></select><button id="skPick" type="button">Plan this</button></div>
         <div class="row"><label class="note" for="skUrl">Model server</label><input id="skUrl" type="text" value="http://127.0.0.1:8090/v1/chat/completions" style="flex:1 1 220px;width:auto;min-width:0"></div>
         <div class="check"><input id="skImg" type="checkbox" autocomplete="off"><label for="skImg" title="Off by default: the scene list already has what the model needs, and with Inkling 2 Mini the picture makes it think longer (about 1-3 s more)">send the camera image too</label></div>
-        <p class="note" style="margin:0">Skills: pick up, look at, follow, put down, find, look around, explore, open the gripper, go home, stop. Pick up first aims the wrist camera at the thing and measures it (wrist camera and 8x8 sensor); if neither confirms it there, it holds and says so instead of grasping. Find looks around until it sees the kind of thing asked for; "pick up what you found" then uses it. Explore turns the base about 90° each side of the middle (about 180°) at the top speed until you press Stop: clear the space round the arm first. To have the arm follow your hand, press <b>Follow hand</b> (wrist camera) or <b>Hand control</b> (webcam): Ask cannot start them, and its follow skill keeps the wrist camera on a thing, not a hand. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini and Gemma 4 26B-A4B); Chrome asks once to let this page reach it (local network access). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
+        <p class="note" style="margin:0">Skills: pick up, look at, verify (look at it with the wrist camera, touch nothing), follow, put down, find, look around, explore, open the gripper, go home, stop. Pick up first aims the wrist camera at the thing and measures it (wrist camera and 8x8 sensor); if neither confirms it there, it holds and says so instead of grasping. Find looks around until it sees the kind of thing asked for; "pick up what you found" then uses it. Explore turns the base about 90° each side of the middle (about 180°) at the top speed until you press Stop: clear the space round the arm first. To have the arm follow your hand, press <b>Follow hand</b> (wrist camera) or <b>Hand control</b> (webcam): Ask cannot start them, and its follow skill keeps the wrist camera on a thing, not a hand. The model runs on this computer (llama.cpp's <span class="mono">llama-server</span> or any OpenAI-style server; tested with Inkling 2 Mini and Gemma 4 26B-A4B); Chrome asks once to let this page reach it (local network access). Armed, Do it moves the arm (Allow motion, then Arm, as for the modes); not armed, it plays the plan on the drawn arm only. A pick moves the gripper: with the 8x8 stop on that needs Learn gripper sweep first. While a skill reaches for its target, and while the jaws hold something, the 8×8 stop holds only for what is nearer than that (a held object hides part of its view); the hand and people stops are unchanged. Using any other arm control stops the plan.</p>
         <p class="note" style="margin:0">Learn gripper sweep is needed once after arming. After Release and Arm it is reused when the 8×8 sees the same jaws and the gripper is as open as it was (a pick or put down moves it); the state beside the button says which.</p>
       </div>
 
@@ -567,6 +570,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="row" style="justify-content:space-between"><label for="wPeople" class="note">People in 3D</label>
             <select id="wPeople" style="width:auto" autocomplete="off" title="How people are drawn in the 3D view (display only: the arm's people stop always uses the round-14 joints). Stick figures: round 14's grey mannequins, rebuilt upright facing the camera, missing limbs guessed. Depth skeleton: each joint at the depth model's depth over a small patch of the body, bone lengths learned then locked per person, smoothed; one colour per person, faded where unsure; needs the depth model. Body mesh: InstantHMR (Nov 2026) fits a whole body mesh to each person (up to 3 a frame, about 25-30 ms of GPU time each on WebGPU), placed and scaled by the depth skeleton, cut at the picture's edges; paused while the arm is armed (the depth skeleton is drawn then); downloads 96 MB once when picked; needs WebGPU; medium weights are non-commercial (SAM License)."><option value="stick" selected>Stick figures (round 14)</option><option value="depth">Depth skeleton</option><option value="mesh">Body mesh (InstantHMR)</option></select></div>
           <div id="wPeopleNote" class="note" hidden></div>
+          <div class="check" title="On live stick figures and the depth skeleton (not the body mesh, not remembered people): small dots on the head for the nose, eyes and ears that are seen, and a short blue ray along the nose's direction (blue: the forward axis in the usual red-green-blue axis colours). Turned from the face points (nose against the ears or eyes; one ear seen: a profile; ears without nose or eyes: facing away) and the shoulders; smoothed; faded when unsure. Display only."><input id="wHeadDir" type="checkbox" checked autocomplete="off"><label for="wHeadDir">Head direction (face dots and a forward ray)</label></div>
           <div id="wMeshOpts" hidden>
           <div class="row" style="justify-content:space-between"><label for="wMeshN" class="note">Body mesh: people a frame</label>
             <select id="wMeshN" style="width:auto" autocomplete="off" title="At most this many people get a new mesh each frame (the largest first; round robin when more are in view). Each costs about 25-30 ms of GPU time on an M-series Mac (measured in the page)."><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="5">5</option></select></div>
@@ -578,6 +582,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           </div>
           <div class="row" style="justify-content:space-between"><label for="wTag" class="note">Tag side (the black square), cm</label><input id="wTag" type="number" min="2" max="100" step="0.1" value="16"></div>
           <div class="row" style="justify-content:space-between"><label for="wCamH" class="note">No tag: camera height above the floor or table, m (assumed)</label><input id="wCamH" type="number" min="0.1" max="5" step="0.05" value="1.2"></div>
+          <div class="check" title="Depth Pro 2 on this page's webcam (no tag): the floor frame starts level and turns, slowly (2° a second), only to a floor the depth maps agree on: rolled under 5°, pitched up to 45° down. Once there it holds unless the webcam moves; a nearer surface (a lap, an arm, a desk edge) is not taken without a move. A single depth map far off a person's last two is not taken for them (never while the arm is armed: the people stop then reads round 14's distance). The calibration line says what the frame is doing and why a map was turned down. Untick for round 14's floor search (any plane facing up within 45°; it can jump), for example for a webcam rolled on purpose."><input id="wLevelCam" type="checkbox" checked autocomplete="off"><label for="wLevelCam">Level webcam (steady floor frame)</label></div>
           <div class="row" style="justify-content:space-between"><label for="wEvery" class="note">Depth runs</label>
             <select id="wEvery" style="width:auto"><option value="1">every frame</option><option value="2" selected>every 2nd frame</option><option value="3">every 3rd frame</option></select></div>
           <div class="row" style="justify-content:space-between"><label for="wDepthModel" class="note">Depth model</label>
@@ -590,6 +595,15 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="check"><input id="wHands" type="checkbox" checked><label for="wHands">Hands with fingers (MediaPipe, 22 MB, loaded with the world view)</label></div>
           <div class="check"><input id="wDepth" type="checkbox"><label for="wDepth">Depth model (50 MB, loaded when ticked): things at their depth, the room as points</label></div>
           <div class="check"><input id="wCloud" type="checkbox" checked><label for="wCloud">Scene points (needs the depth model): the room in the video's colours</label></div>
+          <div class="check"><input id="wRoomMap" type="checkbox" autocomplete="off"><label for="wRoomMap">Room map: fuse the depth into a 3D map of the room (experimental; needs the depth model and a fixed webcam)</label></div>
+          <div class="row" style="justify-content:space-between"><label for="wRoomDraw" class="note">Room drawn as</label>
+            <select id="wRoomDraw" style="width:auto" autocomplete="off"><option value="points" selected>live depth points (as before)</option><option value="map">the fused room map</option><option value="both">both</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wRoomRange" class="note">Fuse out to</label>
+            <select id="wRoomRange" style="width:auto" autocomplete="off"><option value="2" selected>2 m (the more accurate part)</option><option value="4">4 m (whole room, coarse)</option></select></div>
+          <div class="row" style="justify-content:space-between"><label for="wRoomScale" class="note">Map scale</label>
+            <select id="wRoomScale" style="width:auto" autocomplete="off"><option value="auto" selected>the live depth's, every frame</option><option value="map">held to the first view (experiment)</option></select></div>
+          <div class="row"><button id="wRoomClear" type="button">Clear room map</button><span class="status" id="wRoomStatus" aria-live="polite"></span></div>
+          <p class="note" style="margin:0">Each depth map is fused into 4 cm cells: a signed distance field, the kind Atlas 2020 predicts, here built from the depth instead. It covers 2 m from the webcam (4 m if chosen; beyond about 1.5 m Depth Pro 2's shape errors are several centimetres, and counts stop there). From one fixed webcam the map holds the surfaces it can see; what is behind them stays unknown. People are left out (the mannequins show them), and so is the arm while its angles are real (USB or a feed): check the dashed arm on the video lies on the real one. Something moved away fades from the map in about 2 s. The map starts again when the webcam moves, on Recalibrate, when a tag locks, when the focal length is first estimated and when the source changes. Its scale is the live depth's: measured with a tag or the 8×8 sensor by the webcam, otherwise Depth Pro 2's own metres, which are not measured and typically 4-9% off. "Held to the first view" keeps the map steadier from frame to frame but not more accurate, and starts again if it drifts more than 5% from the live depth. Display and planning aid only: the arm's stops never read it.</p>
           <div class="row" style="justify-content:space-between"><label for="wPtSize" class="note">Point size (× the patch each stands for)</label><input id="wPtSize" autocomplete="off" type="range" min="0.3" max="2" step="0.05" value="1" style="flex:1;max-width:160px"><span class="mono" id="wPtSizeV">1.00</span></div>
           <div class="row" style="justify-content:space-between"><label for="wPtAlpha" class="note">Point opacity</label><input id="wPtAlpha" autocomplete="off" type="range" min="0.2" max="1" step="0.05" value="0.9" style="flex:1;max-width:160px"><span class="mono" id="wPtAlphaV">0.90</span></div>
           <div class="row" style="justify-content:space-between"><label for="wPtStep" class="note">Points from</label>
@@ -606,6 +620,16 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
           <div class="row" style="justify-content:space-between"><label for="wBand" class="note">Stop zone: height above the plane, m (min,max)</label><input id="wBand" type="text" value="0,0.35" style="width:170px"></div>
           <p class="note" id="wZoneNote" style="margin:0">The stop zone is display only: it controls nothing, and the guard does not read it. Its defaults copy stop-zone v2's defaults (rectangle 0.35,0.35,0.65,0.95; v2's height band, −0.03 to 0.35, is in relative depth units and is taken here as metres). No stop-zone calibration exists yet, so this is a picture of those defaults, not of a calibrated guard. It turns red when a joint or a hand of a person is inside.</p>
           <div class="row"><button id="wGraph" type="button">Scene graph (JSON)</button><button id="wRec" type="button">Record 10 s</button><span class="status" id="wRecStatus"></span></div>
+          <div class="check"><input id="wMem" type="checkbox" checked autocomplete="off"><label for="wMem">Object memory: keep things known while they are hidden or out of view</label></div>
+          <div class="check"><input id="wMemPeople" type="checkbox" checked autocomplete="off"><label for="wMemPeople">Remember hidden people (grey figures; the arm's people stop never uses them)</label></div>
+          <div class="row" style="justify-content:space-between"><label for="wMemShow" class="note">Hidden things (3D and video)</label>
+            <select id="wMemShow" style="width:auto" autocomplete="off"><option value="faint" selected>drawn faint, with how long ago</option><option value="off">not drawn</option></select></div>
+          <details id="memPanel"><summary>What the page remembers: <span id="memSum">nothing yet</span></summary>
+            <div class="row"><button id="memForget" type="button">Forget everything</button><button id="memSave" type="button">Memory (JSON)</button><span class="status" id="memStatus"></span></div>
+            <div id="memList" class="mono memlines"></div>
+            <div id="memLog" class="mono memlines"></div>
+            <p class="note" style="margin:0">Each thing keeps its number while it is hidden: behind something (the depth map shows something nearer, or a person or the arm is in front of it) or out of the webcam's view, with when it was last seen. It is marked gone only when the webcam should have seen it, with a clear line of sight, and did not for about 1.5 s (3 s for a static thing; longer when the depth cannot tell what is in front). "Likely" and "unsure" are rough guesses, not measured chances. Remembered people are drawn as grey figures for up to 3 s behind something and 10 s out of view; the arm's people stop never uses them: it counts only people seen in the last 0.6 s, as before. The arm never acts on a remembered place: Ask's pick up measures with the wrist camera first, and a put down onto something not seen in the last 3 s looks at it first (verify). The memory lives in this tab only and is cleared by Recalibrate, a new source, Pause or Stop, and turning the world view off.</p>
+          </details>
           <div class="check"><input id="scanOn" type="checkbox" autocomplete="off"><label for="scanOn">Room scan (Gaussian splats) in the 3D view</label></div>
           <div id="scanOpts" hidden style="display:grid;gap:8px">
             <div class="row"><button id="scanSample" type="button">Load the sample room</button><label class="note" for="scanFile">or your own scan</label><input id="scanFile" type="file" accept=".ply,.spz,.splat,.ksplat,.sog" style="max-width:220px"></div>
@@ -629,7 +653,7 @@ button.danger { background: #b91c1c; color: #fff; border-color: #7f1d1d; font-we
               <select id="tofSteady" style="width:auto" autocomplete="off"></select></div>
             <div class="row" style="justify-content:space-between"><label for="tofWhere" class="note">Mounted</label>
               <select id="tofWhere" style="width:auto"><option value="wrist" selected>on the arm's wrist, beside its camera</option><option value="webcam">next to the webcam</option></select></div>
-            <div class="row"><span class="check" style="margin:0"><input id="wMap" type="checkbox" autocomplete="off"><label for="wMap">Map the room from the wrist sensor (with the arm's real angles)</label></span><button id="wMapClear" type="button">Clear map</button></div>
+            <div class="row"><span class="check" style="margin:0"><input id="wMap" type="checkbox" autocomplete="off"><label for="wMap">Map the desk from the wrist sensor (2 cm cells in the arm's own frame; only with the arm's real angles, while the wrist turns under 30°/s)</label></span><button id="wMapClear" type="button">Clear desk map</button></div>
             <div class="row" style="justify-content:space-between"><label for="wWristFov" class="note">Wrist camera field of view, ° (assumed until measured)</label><input id="wWristFov" type="number" min="40" max="150" step="1" value="90"></div>
             <canvas id="tofHeat" width="240" height="240" style="width:240px;max-width:100%;border-radius:8px;background:#0e1013" aria-label="The 8x8 depth sensor as a heat map"></canvas>
             <div class="status" id="tofStatus" aria-live="polite"></div>
@@ -902,8 +926,15 @@ const STAGES = [
   ['wTag', 'World: tag search (until calibrated)', '--s7', false, true], ['wPose', 'World: pose (YOLO26n-pose, incl. preprocess)', '--s3', false, true],
   ['wDepth', 'World: depth (Depth Pro 2 S or Depth Anything V2 S, every Nth frame)', '--s6', false, true], ['wLift', 'World: depth fit + lift + filter', '--s4', false, true],
   ['wObj', 'World: things, stop zone, scene graph', '--s5', false, true],
+  ['wMem', 'World: memory (part of the lift and things rows, not added again)', '--s7', false, true, true],
+  // the room map (roommap.md 12): not added to the total (wRoom is already inside wLift; the other two run off the frame loop)
+  ['wRoom', 'World: room map, main thread (masks + post; inside depth fit + lift)', '--s7', true, true],
+  ['wRoomW', 'World: room map fusion (worker, not in total)', '--s7', true, true],
+  ['wRoomUp', 'World: room map upload to the 3D view (not in total)', '--s8', true, true],
 ];
 const isBg = k => !!(STAGES.find(s => s[0] === k) || [])[3];
+// a 6th element, sub: a stage already counted inside another one (shown in the table, not added to the bar again)
+const isSub = k => !!(STAGES.find(s => s[0] === k) || [])[5];
 const stagesShown = () => STAGES.filter(s => !s[4] || world.on);
 const MODE_NOTES = {
   off: 'Detector only.',
@@ -1189,21 +1220,24 @@ function iou(a, b) {
   return u > 0 ? inter / u : 0;
 }
 
-function decode(out, lb, conf) {
+/* low (optional, below conf): object memory's low band. Candidates from low up are collected; the list returned is
+   exactly the list at conf (the same boxes, order and suppression), and keep.low holds up to 12 more from low up to conf
+   (memory.md 4.1), suppressed against the kept ones and each other, never the other way round. */
+function decode(out, lb, conf, low = conf) {
   const kind = MODELS[modelKey].kind, cand = [];
   if (kind === 'prompt') {
     const o = out.output0.data, n = Math.max(1, prompts.length);
     for (let i = 0; i < N; i++) {
       let s = 0, c = 0;
       for (let k = 0; k < n; k++) { const v = o[(4 + k) * N + i]; if (v > s) { s = v; c = k; } }
-      if (s < conf || (allowed && !allowed.has(c))) continue;
+      if (s < low || (allowed && !allowed.has(c))) continue;
       cand.push({ i, s, c, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
     }
   } else if (kind === 'ui') {
     const o = out.output0.data;
     for (let i = 0; i < N; i++) {
       const s0 = o[4 * N + i], s1 = o[5 * N + i], s = Math.max(s0, s1), c = s1 > s0 ? 1 : 0;
-      if (s < conf || (allowed && !allowed.has(c))) continue;
+      if (s < low || (allowed && !allowed.has(c))) continue;
       cand.push({ i, s, c, cx: o[i], cy: o[N + i], w: o[2 * N + i], h: o[3 * N + i] });
     }
   } else {
@@ -1213,27 +1247,38 @@ function decode(out, lb, conf) {
       for (let i = 0; i < N; i++) {
         let s = 0, c = -1;
         for (const k of ids) { const v = cs[k * N + i]; if (v > s) { s = v; c = k; } }
-        if (s >= conf) cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
+        if (s >= low) cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
       }
     } else {
       const sc = out.scores.data, cl = out.classes.data;
       for (let i = 0; i < N; i++) {
-        const s = sc[i]; if (s < conf) continue;
+        const s = sc[i]; if (s < low) continue;
         const c = Number(cl[i]); if (allowed && !allowed.has(c)) continue;
         cand.push({ i, s, c, cx: bx[i], cy: bx[N + i], w: bx[2 * N + i], h: bx[3 * N + i] });
       }
     }
   }
   cand.sort((a, b) => b.s - a.s);
-  const keep = [];
-  for (const d of cand.slice(0, 300)) {
+  const keep = [], hiC = low < conf ? cand.filter(d => d.s >= conf) : cand;
+  for (const d of hiC.slice(0, 300)) {
     d.x1 = (d.cx - d.w / 2 - lb.dx) / lb.r; d.y1 = (d.cy - d.h / 2 - lb.dy) / lb.r;
     d.x2 = (d.cx + d.w / 2 - lb.dx) / lb.r; d.y2 = (d.cy + d.h / 2 - lb.dy) / lb.r;
     if (keep.every(k => (kind !== 'ui' && k.c !== d.c) || iou(k, d) < 0.5)) keep.push(d);
     if (keep.length >= 100) break;
   }
+  if (low < conf) {                  // the low band: it never suppresses or reorders the list above
+    const lo = [];
+    for (const d of cand.filter(d => d.s < conf).slice(0, 60)) {
+      d.x1 = (d.cx - d.w / 2 - lb.dx) / lb.r; d.y1 = (d.cy - d.h / 2 - lb.dy) / lb.r;
+      d.x2 = (d.cx + d.w / 2 - lb.dx) / lb.r; d.y2 = (d.cy + d.h / 2 - lb.dy) / lb.r;
+      if (keep.every(k => (kind !== 'ui' && k.c !== d.c) || iou(k, d) < 0.5) && lo.every(k => k.c !== d.c || iou(k, d) < 0.5)) lo.push(d);
+      if (lo.length >= MEM_LO_MAX) break;
+    }
+    keep.low = lo;
+  }
   return keep;
 }
+const MEM_LOW_CONF = 0.12, MEM_HI_MAX = 16, MEM_LO_MAX = 12;   // object memory's detections (memory.md 4.1)
 
 function computeMasks(out, dets) {
   const proto = out.output1 ? out.output1.data : null;
@@ -1680,7 +1725,7 @@ async function processFrame(src, sw, sh) {
     // World view: on the frames that run depth, the detector is skipped and its last boxes and masks are kept, so a
     // frame never pays for both (detector and depth alternate when depth runs every 2nd or 3rd frame).
     const skipDet = worldNow && lastDet && world.mod.depthDue();
-    let lb, dets, vis;
+    let lb, dets, vis, memDet = null;
     if (skipDet) { ({ lb, dets, vis } = lastDet); T.detPre = 0; T.detSkipped = 1; }
     else {
       lb = letterbox(snap, W, H);
@@ -1695,7 +1740,9 @@ async function processFrame(src, sw, sh) {
       T.detInf = now() - t - r.waited; T.wait += r.waited;
       t = now();
       const conf = parseFloat($('conf').value);
-      dets = decode(r.value, lb, conf).slice(0, disp.top);          // "show at most N": also read at most N
+      const all = decode(r.value, lb, conf, worldNow && world.mod.memOn && world.mod.memOn() ? MEM_LOW_CONF : conf);   // object memory: also the low band
+      dets = all.slice(0, disp.top);          // "show at most N": also read at most N (exactly the list at conf)
+      memDet = worldNow ? { hi: all.slice(0, MEM_HI_MAX), lo: all.low || [] } : null;
       maskGeom = wantMasks && dets.length ? computeMasks(r.value, dets) : null;
       vis = smoothDets(dets, disp.smooth && running && !(active === 'main' && replay));
       T.boxPost = now() - t; T.nBoxes = dets.length;
@@ -1704,7 +1751,7 @@ async function processFrame(src, sw, sh) {
                                                               cbase: kind === 'prompt' ? (4 + K) * N : 0, k4: IW / PROTO, lb, n: N } : null;
     }
 
-    if (worldNow) await world.mod.frame(snap, W, H, T, { dets, names, fresh: !skipDet, maskHit });   // pose, depth, calibration, lift, objects (times in T.w*)
+    if (worldNow) await world.mod.frame(snap, W, H, T, { dets, names, fresh: !skipDet, maskHit, hi: memDet && memDet.hi, lo: memDet && memDet.lo });   // pose, depth, calibration, lift, objects (times in T.w*)
     if (worldNow && hands.mod && $('wHands').checked && world.mod.stats().people > 0 && (++hands.tick % 3 === 0)) {   // fingers: every 3rd frame, only with a person in view
       t = now(); try { hands.lastMain = hands.mod.detect(snap, W, H); world.mod.setHands(hands.lastMain); } catch (e) { hands.err = e.message || String(e); } T.wHands = now() - t;
     }
@@ -1786,7 +1833,7 @@ function showStats(force) {
   } else $('kvNative').textContent = 'off';
   const tb = $('timing').tBodies[0]; tb.textContent = '';
   for (const r of rows) {
-    const tr = document.createElement('tr'); if (r.k === 'total') tr.className = 'total'; else if (isBg(r.k)) tr.className = 'bgrow';
+    const tr = document.createElement('tr'); if (r.k === 'total') tr.className = 'total'; else if (isBg(r.k) || isSub(r.k)) tr.className = 'bgrow';
     let label = r.label;
     if (r.k === 'rec' && T && T.batches) label += ` (batch ${T.batches})`;
     if ((r.k === 'recPage' || r.k === 'bgRec') && T && T.pageBatches && (r.k === 'bgRec') === (ocr.mode === 'C')) label += ` (batch ${T.pageBatches.length > 40 ? T.pageBatches.slice(0, 40) + '…' : T.pageBatches})`;
@@ -1798,7 +1845,7 @@ function showStats(force) {
 }
 
 function drawBudget(rows) {
-  const parts = rows.filter(r => r.k !== 'total' && !isBg(r.k) && r.med > 0), tot = rows[rows.length - 1], bg = rows.filter(r => isBg(r.k) && r.max > 0);
+  const parts = rows.filter(r => r.k !== 'total' && !isBg(r.k) && !isSub(r.k) && r.med > 0), tot = rows[rows.length - 1], bg = rows.filter(r => isBg(r.k) && !isSub(r.k) && r.max > 0);
   const sum = parts.reduce((s, r) => s + r.med, 0), scale = Math.max(40, sum * 1.1, tot.med * 1.1);
   const bar = $('budget'); bar.textContent = '';
   for (const r of parts) {
@@ -1922,6 +1969,7 @@ async function startReplay() {
   stopStream(); userStarted = true;
   const seq = startSeq;
   camLive = false; pickPt = null; loadDisp('screen'); stageTitle('replay');
+  if (world.mod) world.mod.setOptions(roomOpts());               // no room map on test screens
   try {
     await restoreWorld();
     status('Loading the test screens…');
@@ -2111,6 +2159,7 @@ async function analyse(kind, seq) {
   if (seq !== startSeq || active !== 'main') return;
   mainSrc.paused = false; $('btnStop').disabled = false;
   camLive = kind === 'cam'; pickPt = null; textTrack.clear(); renderText(true);
+  if (world.mod) world.mod.setOptions({ memForgetS: memForgetS(), ...roomOpts() });   // object memory: 30 min on a camera, 1 min on a video; the room map only on a webcam
   loadDisp(camLive ? 'live' : 'screen'); stageTitle(kind);      // the webcam: people and things; screens: buttons
   if (camLive) { cam.used = true; await refreshCams(); }
   rawPaint();                                                    // the live feed, undecorated, while a model loads
@@ -2129,7 +2178,7 @@ async function analyse(kind, seq) {
 }
 function stopStream() {                                          // ends §2's source; section 1's YouTube capture is its own
   startSeq++; replay = null; mainSrc.kind = null; mainSrc.paused = false;   // also cancels a start that is still loading its model
-  if (active === 'main') { running = false; loopGen++; if (world.mod) world.mod.stop(); lastDet = null; maskSrc = null; }
+  if (active === 'main') { running = false; loopGen++; if (world.mod) world.mod.stop('the source stopped'); lastDet = null; maskSrc = null; }
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; video.pause(); video.srcObject = null; video.removeAttribute('src'); $('btnStop').disabled = true;
   runUi();
@@ -2140,7 +2189,7 @@ function pauseMain() {
   if (armBusy()) { status(ARMED_SAY, true, 'status'); return; }
   if (active !== 'main' || !mainSrc.kind) return;
   running = false; loopGen++; startSeq++; mainSrc.paused = true;  // also cancels a start still loading its model
-  if (world.mod) world.mod.stop(); lastDet = null; maskSrc = null;
+  if (world.mod) world.mod.stop('paused'); lastDet = null; maskSrc = null;
   rawPaint(); runUi(); status('Paused: the camera plays on, no model runs. Run goes on.', false, 'status');
 }
 function resumeMain() {
@@ -2175,7 +2224,7 @@ function setActive(to) {
   if (to === 'yt') $('ytDuo').insertBefore($('world'), $('ytWorldSlot')); else $('duo').insertBefore($('world'), $('worldSlot'));
   view = to === 'yt' ? ytView : mainView; vctx = view.getContext('2d');
   $('worldFig').textContent = to === 'yt' ? 'Fig. 2b' : 'Fig. 4b';
-  if (world.mod) { world.mod.stop(); world.mod.resetCalibration(); world.mod.setOptions({ poseTiles: poseTiles() }); }
+  if (world.mod) { world.mod.stop('a new source'); world.mod.resetCalibration('a new source'); world.mod.setOptions({ poseTiles: poseTiles() }); }
   // the robot arm belongs to section 2's scene: out of the 3D view while a YouTube video has it (arming waits meanwhile)
   if (world.mod && arm.mod && $('armOn').checked) { arm.mod.setVisible(to !== 'yt'); world.mod.setArm(to === 'yt' ? null : arm.mod); }
   lastDet = null; maskSrc = null; trk.list = []; pickPt = null;
@@ -2428,7 +2477,7 @@ function ytLoad(play) {
   const p = yt.player, f = !p && $('ytBox').querySelector('iframe');
   if (p && typeof p.cueVideoById === 'function') { if (play || (yt.running && ytPlayerMode()) || (!ytOwn() && [1, 3].includes(p.getPlayerState()))) p.loadVideoById(ytCue(id)); else p.cueVideoById(ytCue(id)); }   // playing: the new one plays   // 2 or 3 running: cued for 1
   else if (f) f.src = ytEmbed(id);                               // the plain player (no API)
-  if (active === 'yt' && world.mod && ytPlayerMode()) { world.mod.stop(); world.mod.resetCalibration(); }   // another camera: calibrate afresh
+  if (active === 'yt' && world.mod && ytPlayerMode()) { world.mod.stop('a new source'); world.mod.resetCalibration('a new source'); }   // another camera: calibrate afresh
   if (active === 'yt' && yt.running && ytPlayerMode()) {        // another video while 1 runs: its own stats and text
     sourceKind = sourceKind.replace(/YouTube video [\w-]{11}/, `YouTube video ${id}`); textTrack.clear(); ocr.pageLines = []; ocr.tolCache = []; ocr.bgAt = 0; ocr.readMs = NaN;
     resetStats(`source ${sourceKind}`); s1Render(); ytSay(s1Running());
@@ -2594,9 +2643,10 @@ async function ytTakeOver() {
   const src = s1Src(), scr = src === 'screen';
   clearTimeout(yt.watch); if (ytPlayerMode()) yt.watch = setTimeout(ytWatch, 12000);
   camLive = false; pickPt = null; loadDisp(scr ? 'screen' : 'live');   // a video or the webcam: people and things (as on §2's webcam); a screen: buttons
+  if (world.mod) world.mod.setOptions({ memForgetS: memForgetS(), ...roomOpts() });   // object memory: 30 min on a camera, 1 min on YouTube or a screen; the room map only on a webcam
   if (src !== yt.src) {                                          // another source: the 3D scene and the text read start afresh
     yt.src = src; textTrack.clear();
-    if (world.mod) { world.mod.stop(); world.mod.resetCalibration(); world.mod.setOptions({ poseTiles: poseTiles() }); }
+    if (world.mod) { world.mod.stop('a new source'); world.mod.resetCalibration('a new source'); world.mod.setOptions({ poseTiles: poseTiles() }); }
   }
   if (ocr.mode !== 'C') ocrModeUi('C');
   let ok = true;
@@ -2640,7 +2690,7 @@ function s1Watchdog() {
 function ytPause(quiet) {                                        // §1's models stop; the stream plays on (the capture or the camera stays open)
   if (!yt.running) return;
   yt.running = false; yt.gen++; clearInterval(yt.swing); clearTimeout(yt.watch);
-  if (active === 'yt') { running = false; loopGen++; if (world.mod) world.mod.stop(); lastDet = null; maskSrc = null; }
+  if (active === 'yt') { running = false; loopGen++; if (world.mod) world.mod.stop('paused'); lastDet = null; maskSrc = null; }
   if (ytOwn()) rawPaint(); else ytCtx.clearRect(0, 0, ytView.width, ytView.height);
   runUi();
   if (!quiet) {
@@ -2860,6 +2910,17 @@ function buildChips() {                                           // quick picks
 /* The people finder: tiles find the small people at the back of a crowd (a YouTube video) at several times the pose
    model's time; the webcam (in either section) keeps the whole frame only unless chosen (the arm's stops want the frame rate). */
 function poseTiles() { const v = $('wPoseTiles').value; return v === 'auto' ? (active === 'yt' && yt.mode !== 'cam' ? 4 : 0) : +v; }   // §1's webcam: the whole frame, as §2's
+// object memory: how long a hidden thing is kept: 30 min on a camera, 1 min on videos, YouTube and screens (memory.md 16.7)
+function memForgetS() { return (active === 'yt' ? yt.mode === 'cam' : mainSrc.kind === 'cam') ? 1800 : 60; }
+/* The room map needs a fixed webcam (roommap.md 9): a video's camera moves and cuts, so a map of it means nothing. */
+function mapAllowed() { return (active === 'main' && camLive) || (active === 'yt' && yt.mode === 'cam'); }
+function roomMapUi() {
+  const ok = mapAllowed(), b = $('wRoomMap');
+  b.disabled = !ok; b.title = ok ? '' : 'A video\'s camera moves and cuts: the room map needs a fixed webcam.';
+  const st = $('wRoomStatus'), paused = 'Paused: the source is not a webcam (the room map needs a fixed webcam).';
+  if (b.checked && !ok) st.textContent = paused; else if (st.textContent === paused) st.textContent = '';
+  return ok;
+}
 function worldOpts() {
   const nums = (id, n) => { const v = $(id).value.split(',').map(s => parseFloat(s)); return v.length === n && v.every(isFinite) ? v : null; };
   let zone = nums('wZone', 4), band = nums('wBand', 2);
@@ -2872,8 +2933,14 @@ function worldOpts() {
            staticS: Math.max(0.5, parseFloat($('wStatic').value) || 1.5), zone, band, zoneShow: $('wZoneOn').checked, cloud: $('wCloud').checked,
            depthOn: $('wDepth').checked, view: $('wViewMode').value, labels: $('wLabels').value, mapOn: $('wMap').checked, wristHfov: Math.min(150, Math.max(40, +$('wWristFov').value || 90)),
            pointScale: +$('wPtSize').value || 1, pointAlpha: +$('wPtAlpha').value || 0.9, cloudStep: +$('wPtStep').value === 1 ? 1 : 2, maskPeople: $('wMaskPeople').checked,
-           poseTiles: poseTiles(), people: ['depth', 'mesh'].includes($('wPeople').value) ? $('wPeople').value : 'stick',
-           meshN: +$('wMeshN').value || 3, meshW: $('wMeshW').value === 'medium-commercial' ? 'medium-commercial' : 'medium', meshSkel: $('wMeshSkel').checked, meshShare: +$('wMeshShare').value || 0.5 };
+           poseTiles: poseTiles(), memOn: $('wMem').checked, memPeople: $('wMemPeople').checked, memShow: $('wMemShow').value, memForgetS: memForgetS(),
+           people: ['depth', 'mesh'].includes($('wPeople').value) ? $('wPeople').value : 'stick',
+           meshN: +$('wMeshN').value || 3, meshW: $('wMeshW').value === 'medium-commercial' ? 'medium-commercial' : 'medium', meshSkel: $('wMeshSkel').checked, meshShare: +$('wMeshShare').value || 0.5, headDir: $('wHeadDir').checked, levelCam: $('wLevelCam').checked,
+           ...roomOpts() };
+}
+function roomOpts() {                // the room map's options (roommap.md 12); mapAllowed re-read at every source start
+  const ok = roomMapUi();
+  return { roomMap: $('wRoomMap').checked && ok, mapAllowed: ok, roomDraw: $('wRoomDraw').value, roomMaxM: +$('wRoomRange').value === 4 ? 4 : 2, mapAnchor: $('wRoomScale').value === 'map' ? 'map' : 'auto' };
 }
 async function setWorld(on, forS1) {                             // forS1: section 1 turns it on for itself (§2's setup, in yt.saved, stays as it was)
   world.on = on; $('worldOn').checked = on;
@@ -2881,20 +2948,21 @@ async function setWorld(on, forS1) {                             // forS1: secti
   if (active === 'main') $('main').classList.toggle('world-on', on);   // while section 1 has the 3D view, §2 keeps its layout
   $('world').hidden = !on; $('worldOpts').hidden = !on; pillUi();
   if (!on) {
-    world.ready = false; if (world.mod) world.mod.stop();
+    world.ready = false; if (world.mod) world.mod.stop('the world view was switched off');
     if (world.prevMode && active === 'main') { const m = world.prevMode; world.prevMode = null; await setMode(m); }
     resetStats('world view off'); showStats(true); return;
   }
   if (ocr.mode !== 'off' && active === 'main') { world.prevMode = ocr.mode; await setMode('off'); }   // section 1 keeps reading text with it (throttled)
   try {
     if (!world.mod) {
-      world.loading = world.loading || import('./world.js?v=2026-12-08q').then(async m => {
+      world.loading = world.loading || import('./world.js?v=2026-12-08v').then(async m => {
         await m.init({ ort, lock, fetchInto, ensureRuntime, epOrder, gpuGuard, ep2name, status, fps: fpsNow, peopleFallback,
                        camLabel: () => { const st = active === 'yt' ? (yt.mode === 'cam' ? yt.stream : null) : (camLive ? stream : null), tr = st && st.getVideoTracks()[0]; return tr ? tr.label || '' : ''; } },
                      { canvas: $('worldCanvas'), hud: $('worldHud'), msg: $('worldMsg'), calib: $('worldCalib'), visible: () => world.on && !document.hidden });
         return m;
       });
       world.mod = await world.loading;
+      if (world.mod.setMemKind) world.mod.setMemKind((a, b) => skKind(a, b) || skKind(b, a));   // memory matches labels as Ask does ("toy" and "cat" on a small thing)
     }
     world.mod.setOptions(worldOpts());
     ensureHands();
@@ -2908,7 +2976,10 @@ async function setWorld(on, forS1) {                             // forS1: secti
   }
 }
 $('worldOn').addEventListener('change', e => { remember('world', e.target.checked); setWorld(e.target.checked); });
-for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wDepthModel', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles', 'wPeople', 'wMeshN', 'wMeshW', 'wMeshSkel', 'wMeshShare']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
+// the room map: ticking it draws the fused map, unticking goes back to the live points
+$('wRoomMap').addEventListener('change', () => { $('wRoomDraw').value = $('wRoomMap').checked ? 'map' : 'points'; });
+$('wRoomClear').addEventListener('click', () => { if (world.mod) world.mod.clearMap('room'); $('wRoomStatus').textContent = 'Cleared: the room map starts again.'; setTimeout(() => { $('wRoomStatus').textContent = ''; }, 3000); });
+for (const id of ['wTag', 'wCamH', 'wEvery', 'wSize', 'wDepthModel', 'wStatic', 'wZone', 'wBand', 'wZoneOn', 'wCloud', 'wDepth', 'wViewMode', 'wLabels', 'wMap', 'wWristFov', 'wPtStep', 'wMaskPeople', 'wPoseTiles', 'wPeople', 'wMeshN', 'wMeshW', 'wMeshSkel', 'wMeshShare', 'wHeadDir', 'wRoomMap', 'wRoomDraw', 'wRoomRange', 'wRoomScale']) $(id).addEventListener('change', () => { if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } });
 { const v = lsGet('fasteyes.world.people'); if (v && [...$('wPeople').options].some(o => o.value === v && !o.disabled)) $('wPeople').value = v; }   // People in 3D: as last chosen, in this browser
 $('wPeople').addEventListener('change', () => { lsSet('fasteyes.world.people', $('wPeople').value === 'stick' ? '' : $('wPeople').value); lsSet('fasteyes.world.peopleNote', ''); $('wPeopleNote').hidden = true; $('wMeshOpts').hidden = $('wPeople').value !== 'mesh'; });
 $('wMeshOpts').hidden = $('wPeople').value !== 'mesh';
@@ -2928,6 +2999,74 @@ function peopleFallback(mode, why) {
   $('wPeopleNote').textContent = `${why} (Your choice is kept: it is tried again next visit.)`; $('wPeopleNote').hidden = false;
 }
 { const n = lsGet('fasteyes.world.peopleNote'); if (n && $('wPeople').value !== 'stick') { $('wPeopleNote').textContent = `Last time (${n}). Trying it again.`; $('wPeopleNote').hidden = false; } }
+// object memory's switches and the Level webcam box, remembered in this browser (the only things memory stores: its switches; memory.md S-11)
+for (const [id, key] of [['wMem', 'fasteyes.memOn'], ['wMemPeople', 'fasteyes.memPeople'], ['wLevelCam', 'fasteyes.levelCam']]) {
+  try { const v = localStorage.getItem(key); if (v === '0' || v === '1') $(id).checked = v === '1'; } catch (_) { /* storage blocked */ }
+  $(id).addEventListener('change', () => { try { localStorage.setItem(key, $(id).checked ? '1' : '0'); } catch (_) { /* storage blocked */ } if (world.mod) { world.mod.setOptions(worldOpts()); resetStats('world view options'); } memPanel(true); });
+}
+try { const v = localStorage.getItem('fasteyes.memShow'); if (v === 'faint' || v === 'off') $('wMemShow').value = v; } catch (_) { /* storage blocked */ }
+$('wMemShow').addEventListener('change', () => { try { localStorage.setItem('fasteyes.memShow', $('wMemShow').value); } catch (_) { /* storage blocked */ } if (world.mod) world.mod.setOptions({ memShow: $('wMemShow').value }); });
+/* "What the page remembers" (memory.md 9.1): the summary every 2 s, the lists twice a second while the panel is open.
+   Text only (textContent): labels come from the detector. Times in ET. */
+const MEM_SEEN = { visible: 'in view', occluded: 'behind something', out_of_view: 'out of view', missing: 'not seen where it was', held: 'in the gripper', gone: 'gone' };
+const memConfWord = c => (c == null || c >= 0.8 ? null : c >= 0.5 ? 'likely' : 'unsure');
+const memEt = agoS => new Date(Date.now() - 1000 * (agoS || 0)).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour12: false }) + ' ET';
+const memAgo = s => (s < 60 ? `${Math.max(0, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+function memEventLine(e) {
+  const d = e.data || {}, id = e.eid || '', why = d.why ? ` (${d.why})` : '';
+  const say = e.ev === 'cleared' ? `memory cleared${why}` : e.ev === 'appeared' && d.start ? `${d.n} things seen at start`
+    : e.ev === 'back' ? (d.from === 'gone' ? `${id} back where it was (it had been marked gone)` : `${id} back in view${d.gap_s ? ` after ${Math.round(d.gap_s)} s` : ''}`)
+    : e.ev === 'merged' ? `${id} was ${d.into || 'an earlier thing'}, seen again after the webcam moved (it keeps that number)`
+    : e.ev === 'relabelled' ? `${id} now looks like a ${d.to}` : e.ev === 'moved' ? `${id} moved ${d.cm} cm` : e.ev === 'gone' ? `${id} gone: ${d.why || 'not seen where it was'}`
+    : MEM_SEEN[e.ev] && e.ev !== 'visible' ? `${id} ${MEM_SEEN[e.ev]}${why}` : `${id} ${String(e.ev).replace(/_/g, ' ')}${why}`;
+  return `${e.at_et}  ${say}${e.undone ? ' (undone: it was back within 20 s)' : ''}`;
+}
+let memTick = 0, memErrShown = null;
+function memPanel(force) {
+  const open = $('memPanel').open;
+  if (!force && !open && (memTick++ % 4)) return;
+  if (!world.mod || !world.mod.memory) { $('memSum').textContent = 'nothing yet'; return; }
+  const m = world.mod.memory(), th = m.things || [], gone = (m.gone || []).filter(g => !(g.gone_s_ago > 600)), pp = m.ppl || [];
+  // a memory error switched a layer off (world.js memFail): its box unticked (not remembered), the error shown
+  if (m.err && m.err.wall !== memErrShown) {
+    memErrShown = m.err.wall; $(m.err.layer === 'people' ? 'wMemPeople' : 'wMem').checked = false;
+    $('memStatus').textContent = `${m.err.layer === 'people' ? 'People' : 'Object'} memory stopped after an error (${m.err.msg}); the world view and the arm's stops go on without it. Tick it to try again.`;
+    status(`World view: ${m.err.layer === 'people' ? 'people' : 'object'} memory stopped after an error: ${m.err.msg}`, true);
+  }
+  if (!m.on && !m.people) $('memSum').textContent = 'off: things are forgotten as soon as they are not seen';
+  else if (!th.length && !gone.length && !pp.length) $('memSum').textContent = m.on ? 'nothing yet' : 'things off; no people yet';
+  else {
+    const c = k => th.filter(t => t.seen === k && !t.place_unknown).length, parts = [['in view', c('visible') + c('held')], ['behind something', c('occluded')], ['out of view', c('out_of_view')], ['not seen where they were', c('missing')],
+      ['place unknown (the webcam moved)', th.filter(t => t.place_unknown).length]].filter(x => x[1]).map(x => `${x[1]} ${x[0]}`);
+    const ph = pp.filter(p => p.live_track == null).length;
+    $('memSum').textContent = [m.on ? `${th.length} ${th.length === 1 ? 'thing' : 'things'}${parts.length ? ': ' + parts.join(', ') : ''}` : 'things off',
+      m.people ? `${pp.length} ${pp.length === 1 ? 'person' : 'people'}${ph ? ` (${ph} hidden)` : ''}` : null, gone.length ? `${gone.length} gone in the last 10 min` : null].filter(Boolean).join(' · ')
+      + (m.full || m.pplFull ? ' · memory full: the longest-hidden things are forgotten first' : '');
+  }
+  if (!open) return;
+  const line = (el, s, cls) => { const d = document.createElement('div'); d.textContent = s; if (cls) d.className = cls; el.appendChild(d); };
+  const L = $('memList'); L.textContent = '';
+  const thingLine = t => {
+    const w = memConfWord(t.conf), hid = t.seen !== 'visible' && t.seen !== 'held';
+    return `${t.id}${t.class && !t.id.startsWith(t.class + ' ') ? ` = ${t.class}` : ''} — ${MEM_SEEN[t.seen] || t.seen}${hid && t.why ? ` (${t.why})` : ''} · ${t.state}`
+      + `${hid ? ` · seen ${memEt(t.seen_s_ago)} (${memAgo(t.seen_s_ago)} ago) · ${t.by || t.seen_by}` : ''}${w ? ` · ${w}` : ''}`;
+  };
+  const personLine = p => `${p.id} — ${p.live_track == null ? `${MEM_SEEN[p.seen] || p.seen}${p.why ? ` (${p.why})` : ''} · seen ${memEt(p.seen_s_ago)} (${memAgo(p.seen_s_ago)} ago)` : 'in view'}`
+    + (p.live_track != null && `person ${p.live_track}` !== p.id ? ` · now track ${p.live_track}` : '');
+  const hidT = th.filter(t => t.seen !== 'visible' && t.seen !== 'held').sort((a, b) => b.seen_s_ago - a.seen_s_ago), visT = th.filter(t => t.seen === 'visible' || t.seen === 'held');
+  const hidP = pp.filter(p => p.live_track == null), visP = pp.filter(p => p.live_track != null);
+  const rows = [...hidT.map(thingLine), ...hidP.map(personLine), ...visT.map(thingLine), ...visP.map(personLine)];
+  rows.slice(0, 30).forEach(s => line(L, s));
+  if (rows.length > 30) line(L, `and ${rows.length - 30} more`);
+  if (gone.length) { line(L, 'Gone', 'memh'); gone.slice().sort((a, b) => a.gone_s_ago - b.gone_s_ago).slice(0, 10).forEach(g => line(L, `${g.id} — gone ${memEt(g.gone_s_ago)}: ${g.why || 'not seen where it was'}`)); }
+  const E = $('memLog'); E.textContent = '';
+  const ev = (m.events || []).slice(-10).reverse();
+  if (ev.length) { line(E, 'Last events', 'memh'); ev.forEach(e => line(E, memEventLine(e))); }
+}
+setInterval(() => memPanel(false), 500);
+$('memPanel').addEventListener('toggle', () => memPanel(true));
+$('memForget').addEventListener('click', () => { if (world.mod && world.mod.memClear) { world.mod.memClear('Forget everything'); $('memStatus').textContent = 'Forgotten.'; } memPanel(true); });
+$('memSave').addEventListener('click', () => { $('memStatus').textContent = world.mod && world.mod.downloadMemory && world.mod.downloadMemory() ? 'Saved.' : 'Nothing remembered yet: start the webcam with the world view on.'; });
 for (const id of ['wPtSize', 'wPtAlpha']) $(id + 'V').textContent = (+$(id).value).toFixed(2);   // as the browser restored them
 for (const id of ['wPtSize', 'wPtAlpha']) $(id).addEventListener('input', () => { $(id + 'V').textContent = (+$(id).value).toFixed(2); if (world.mod) world.mod.setOptions(worldOpts()); });   // live, no stats reset
 $('wGraph').addEventListener('click', () => { if (!world.mod || !world.mod.downloadGraph()) $('wRecStatus').textContent = 'No scene yet: start the webcam with the world view on.'; });
@@ -2935,7 +3074,7 @@ $('wRec').addEventListener('click', () => {
   if (!world.mod || !world.ready || !running) { $('wRecStatus').textContent = 'Start the webcam with the world view on first.'; return; }
   if (!world.mod.record(10, s => { $('wRecStatus').textContent = s; })) $('wRecStatus').textContent = 'Already recording.';
 });
-$('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration(); });
+$('wRecal').addEventListener('click', () => { if (world.mod) world.mod.resetCalibration('Recalibrate'); });
 $('wView').addEventListener('click', () => { if (world.mod) world.mod.resetView(); });
 
 /* Hands with fingers (hands.js, MediaPipe), loaded with the world view when ticked. */
@@ -2967,7 +3106,7 @@ async function setArmOn(on) {
   if (!world.mod) { $('armStatus').textContent = 'The world view is still loading; try again in a moment.'; $('armOn').checked = false; $('armOpts').hidden = $('askCard').hidden = true; return; }
   try {
     if (!arm.mod) {
-      arm.loading = arm.loading || import('./arm.js?v=2026-12-07h').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
+      arm.loading = arm.loading || import('./arm.js?v=2026-12-08m').then(async m => { await m.init(world.mod.armHost(), s => { $('armStatus').textContent = s; }); return m; });
       arm.mod = await arm.loading;
     }
     arm.mod.setBase(armBaseOpt()); arm.mod.setReach(+$('armReach').value || 0.2); arm.mod.setVisible(active !== 'yt'); world.mod.setArm(active === 'yt' ? null : arm.mod); armSrcUi(); remember('arm', true);
@@ -2977,9 +3116,18 @@ async function setArmOn(on) {
 }
 $('armOn').addEventListener('change', e => setArmOn(e.target.checked));
 $('armView').addEventListener('click', () => { if (world.mod) world.mod.viewArm(); });
-$('armBase').addEventListener('change', () => { if (arm.mod) arm.mod.setBase(armBaseOpt()); try { localStorage.setItem('fasteyes.arm.base', $('armBase').value.trim()); } catch (_) { /* storage blocked */ } yawUi(); });
+let baseTyped = armBaseOpt();        // the last typed base: the desk map starts again when it moves over 2 cm or 2° (roommap.md 4.5)
+function baseMoved(a, b) {
+  if (!a || !b) return !a !== !b;     // typed <-> empty (the default spot): a move
+  const dy = Math.abs((((a[2] - b[2]) % 360) + 540) % 360 - 180);
+  return Math.hypot(a[0] - b[0], a[1] - b[1]) > 0.02 || dy > 2;
+}
+$('armBase').addEventListener('change', () => { if (arm.mod) { arm.mod.setBase(armBaseOpt()); if (world.mod && world.mod.baseSet) world.mod.baseSet(); }   // a typed base: memory's wrist-anchored places are no longer known (S-3)
+  const nb = armBaseOpt(); if (baseMoved(baseTyped, nb) && world.mod) world.mod.clearMap('desk', "the arm's base was re-placed"); baseTyped = nb;
+  try { localStorage.setItem('fasteyes.arm.base', $('armBase').value.trim()); } catch (_) { /* storage blocked */ } yawUi(); });
 /* The base's facing, turned 15° a click (the Robot row): written into the arm card's base box (x, y, yaw), remembered. */
 try { const v = localStorage.getItem('fasteyes.arm.base'); if (v && !$('armBase').value.trim()) $('armBase').value = v; } catch (_) { /* storage blocked */ }
+baseTyped = armBaseOpt();           // as restored
 function yawUi() { const b = arm.mod && arm.mod.baseWorld && arm.mod.baseWorld(); $('cbYaw').textContent = b ? `base ${((b[2] % 360) + 360) % 360}°` : 'base'; }
 function turnBase(d) {
   if (!arm.mod || !arm.mod.baseWorld()) { status('Turn on the robot arm in the 3D view first.', true, 'cbMsg'); return; }
@@ -3195,6 +3343,30 @@ const skSay = (s, err) => { const e = $('skStatus'); e.textContent = s; e.title 
    gets the things within SK_NEAR_M of the arm's base and the SK_OTHERS nearest of the rest, nearest first (ids exact);
    objects_left_out says how many more the webcam sees. Without the arm drawn, the SK_OTHERS + 12 first. */
 const SK_NEAR_M = 0.6, SK_OTHERS = 12;
+/* Memory in the card (design 7.1): on each thing only what differs from the default (in view now, sure, seen by the
+   webcam): seen, ago_s, conf as a word, by: 'wrist'. remembered: up to 4 gone things, nearest the base first; changes:
+   up to 4 of what happened since the last Ask (48 characters each). Missing fields mean in view (grip's tests fake the
+   scene without them), so a card with nothing hidden is as before. */
+const CONF_WORD = c => (c == null || c >= 0.8 ? null : c >= 0.5 ? 'likely' : 'unsure');
+const skMemF = o => ({ ...(o.seen && o.seen !== 'visible' ? { seen: o.seen } : {}), ...(o.place_unknown ? { place: 'unknown: the webcam moved' } : {}), ...(o.seen_s_ago > 2 ? { ago_s: Math.round(o.seen_s_ago) } : {}),
+  ...(CONF_WORD(o.conf) ? { conf: CONF_WORD(o.conf) } : {}), ...(o.seen_by === 'wrist' ? { by: 'wrist' } : {}) });
+const SK_CHANGES = new Set(['appeared', 'gone', 'back', 'moved', 'relabelled', 'picked', 'placed', 'verified', 'not_found']);
+const SK_STALE_S = 3, SK_MEASURED_S = 4;
+function skMemCard(g, a) {
+  const out = {}, r2 = v => v && v.map(x => Math.round(x * 100) / 100), mem = g.memory;
+  if (mem && mem.on && mem.gone_recent && mem.gone_recent.length) {
+    const d = e => (a && e.position ? Math.hypot(e.position[0] - a.base.x, e.position[1] - a.base.y) : 0);
+    const rem = mem.gone_recent.filter(e => e.gone_s_ago <= 600).sort((x, y) => d(x) - d(y) || x.gone_s_ago - y.gone_s_ago).slice(0, 4)
+      .map(e => ({ id: e.id, class: e.class, gone_s_ago: Math.round(e.gone_s_ago), position: r2(e.position) }));
+    if (rem.length) out.remembered = rem;
+  }
+  const evs = world.mod.memEvents ? world.mod.memEvents(SK.askT || performance.now() / 1000 - 120) : [];
+  // thing events only, none from before the memory was last cleared (objmem askChanges; review, 7 Dec)
+  const pick = world.mod.askChanges || (a => a.filter(e => e.eid && e.cls !== 'person' && !e.undone && SK_CHANGES.has(e.ev)).reverse().slice(0, 4));
+  const ch = pick(evs, 4).map(e => String(e.text || '').slice(0, 48));
+  if (ch.length) out.changes = ch;
+  return out;
+}
 function skScene() {
   const g = world.mod && world.mod.sceneGraph(); if (!g) return null;
   const a = arm.mod && arm.mod.graph ? arm.mod.graph([]) : null, r2 = v => v && v.map(x => Math.round(x * 100) / 100);
@@ -3203,10 +3375,11 @@ function skScene() {
   const keep = a ? [...near, ...rest.sort((x, y) => x[1] - y[1]).slice(0, SK_OTHERS)].sort((x, y) => x[1] - y[1]) : all.slice(0, SK_OTHERS + 12);
   return { frame: 'metres; z up; positions are object centres', arm: a ? { base: r2([a.base.x, a.base.y]), gripper: r2(a.gripper_position), holding: !!a.holding, reach_m: 0.4 } : null,
     objects: keep.map(([o, dd]) => ({ id: o.id, class: o.class, position: r2(o.position), size: r2(o.size), state: o.state,
-      ...(a ? { from_arm_m: Math.round(dd * 100) / 100 } : {}) })),
+      ...(a && o.position ? { from_arm_m: Math.round(dd * 100) / 100 } : {}), ...skMemF(o) })),
     ...(keep.length < all.length ? { objects_left_out: all.length - keep.length } : {}),
     ...(SK.found ? { found: { id: SK.found.id, class: SK.found.class } } : {}),
-    people: g.people.map(p => ({ id: p.id, position: r2(p.position) })) };
+    ...skMemCard(g, a),
+    people: g.people.map(p => ({ id: p.id, position: r2(p.position), ...(p.seen && p.seen !== 'visible' ? { seen: p.seen } : {}) })) };
 }
 /* The surface a thing stands on: the second-lowest 8x8 return (one stray return aside) within 18 cm of it and lower than
    its middle, with the sensor on the wrist (it sees round the thing it looks at); null when it sees under 3 such returns. */
@@ -3234,7 +3407,7 @@ function skFind(id) {
   let o = g.objects.find(o => o.id === id) || null;
   const last = SK.seen[id];
   if (!o && last) { let b = null; for (const x of g.objects) { const d = x.position ? skDist(x.position, last.o.position) : Infinity; if (d < SK_ALIAS_M && (!b || d < b.d)) b = { x, d }; } if (b) o = { ...b.x, id, seenAs: b.x.id }; }
-  if (o && o.position) SK.seen[id] = { o, t: performance.now() };
+  if (o && o.position && (!o.seen || o.seen === 'visible')) SK.seen[id] = { o, t: performance.now() };   // grip's last-seen copy stays a sighting (memory: hidden things are in the scene too)
   return o;
 }
 function skObject(id) {
@@ -3246,10 +3419,39 @@ function skObject(id) {
 /* While a skill runs: where its target is now; not seen (a label flip, a blink), where it was last seen for SK_KEEP_MS.
    So a running skill holds for its target only when it is seen clearly elsewhere (arm.js: more than 4 cm from where it
    was planned) or has been gone that long. */
+/* With object memory the scene keeps hidden things (design 7.4): in view, the live entry; occluded (something in front,
+   the arm itself over its target too), the remembered entry, followed (memory never decays an occluded thing); missing
+   or out of view, grip's last visible copy for SK_KEEP_MS, then null (a step that reaches for it holds: ask again). */
 function skTrack(id) {
-  const o = skObject(id); if (o) return o;
+  const o = skObject(id);
+  if (o && (!o.seen || o.seen === 'visible')) return o;
+  if (o && o.seen === 'occluded') return { ...o, stale: true };
   const l = SK.seen[SK_FOUND.test(id || '') && SK.found ? SK.found.id : id];
-  return l && performance.now() - l.t < SK_KEEP_MS ? { ...l.o, stale: true } : null;
+  // SK_KEEP_MS after the last sighting: memory says when that was (seen_s_ago); without it, after the last lookup that saw it
+  const keep = o && o.seen_s_ago != null ? o.seen_s_ago * 1000 < SK_KEEP_MS : l && performance.now() - l.t < SK_KEEP_MS;
+  return l && keep ? { ...l.o, stale: true } : null;
+}
+/* The scene's entry for id when the webcam sees it now (in view, seen in the last 0.5 s); else null. */
+function skVisible(id) {
+  const g = world.mod && world.mod.sceneGraph(), o = g && g.objects.find(o => o.id === id);
+  return o && o.position && (!o.seen || o.seen === 'visible') && !(o.seen_s_ago > 0.5) ? o : null;
+}
+const SEEN_SAY = { occluded: 'behind something', out_of_view: 'out of view', missing: 'not seen where it was', held: 'in the gripper' };
+const skAgo = s => (s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+/* A target for planning and for running (skPrepare and Do it's next()): the scene's thing (hidden ones too, with seen);
+   a gone thing only for verify (it looks where it was); else why not. */
+function skResolve(id, skill) {
+  const o = skObject(id);
+  // a place lost at a webcam move (no tag: the frame moved with the webcam): no arm motion is planned to it (review, 8 Dec)
+  if (o && (o.place_unknown || !o.position)) throw new Error(`"${id}" was seen before the webcam moved, so where it is now is not known. Point the webcam at it again, then ask again.`);
+  if (o) return o;
+  const e = id && !SK_FOUND.test(id) && world.mod && world.mod.memEntity ? world.mod.memEntity(id) : null;
+  if (e && e.seen === 'gone' && !e.position) throw new Error(`"${id}" is gone and was last seen before the webcam moved, so where it was is not known now`);
+  if (e && e.seen === 'gone') {
+    if (skill === 'verify') return { ...e, id, gone: true };
+    throw new Error(`"${id}" is gone: last seen ${skAgo(e.last_seen_s_ago || 0)} ago${e.from_arm_m != null ? `, ${Math.round(100 * e.from_arm_m)} cm from the arm's base` : ''}; ${e.why || 'not seen where it was'}. Ask to verify it to look there again.`);
+  }
+  throw new Error(`"${id}" is not in the scene now`);
 }
 /* Kinds for find: the detector's words for the same thing (its labels are free text prompts). A toy is often labelled
    as the animal it shows (Joel's toy cat: "toy", then "cat"), so animal words count as a toy when the thing is small. */
@@ -3288,13 +3490,13 @@ const skDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
    that ray (the zone within about 5°) or else where the ray passes nearest t; the 8x8 returns on t (within that radius
    of it, horizontally, and 1.5 cm or more above the surface under it); that surface (the second-lowest return within
    18 cm). Returns { det, hits, sup, cam, tof } (cam, tof: whether each source was there to look). */
-function skMeasure(t) {
+function skMeasure(t, { dropNear = 0 } = {}) {   // dropNear (m): while the jaws hold something, 8x8 returns this near, and a wrist detection on such a zone, are the held thing
   const s = skSense(), P = s.P; if (!P || !P.pos) return { det: null, hits: [], sup: null, cam: false, tof: false };
   const W = q => [0, 1, 2].map(i => P.pos[i] + q[0] * P.x[i] + q[1] * P.y[i] + q[2] * P.z[i]);
   const toCam = w => { const d = [w[0] - P.pos[0], w[1] - P.pos[1], w[2] - P.pos[2]]; return [skDot(d, P.x), skDot(d, P.y), skDot(d, P.z)]; };
   const c = t.position, R = Math.max(0.03, t.size ? Math.max(t.size[0], t.size[1]) / 2 : 0.04) + 0.03;
   const self = w => { const g = arm.mod && arm.mod.gripperLocal ? arm.mod.gripperLocal(w) : null; return g && Math.abs(g[0]) < 0.045 && Math.abs(g[1]) < 0.04 && g[2] > -0.14 && g[2] < 0.015; };   // the jaws themselves (world.js's box)
-  const pts = (s.rays || []).map(r => ({ r, w: W([SK_TOF_OFF[0] + r.p[0], SK_TOF_OFF[1] + r.p[1], SK_TOF_OFF[2] + r.p[2]]) })).filter(q => !self(q.w));
+  const pts = (s.rays || []).filter(r => !(dropNear > 0 && r.p[2] <= dropNear)).map(r => ({ r, w: W([SK_TOF_OFF[0] + r.p[0], SK_TOF_OFF[1] + r.p[1], SK_TOF_OFF[2] + r.p[2]]) })).filter(q => !self(q.w));
   let det = null;
   if (s.dets && s.W) {
     const f = (s.W / 2) / Math.tan(s.hfov * Math.PI / 360), q = toCam(c);
@@ -3302,6 +3504,7 @@ function skMeasure(t) {
       if (/^(person|hand|man|woman|people|face|arm)$/i.test(d.name)) continue;
       const u = (d.x1 + d.x2) / 2, v = (d.y1 + d.y2) / 2, n = Math.hypot((u - s.W / 2) / f, (v - s.H / 2) / f, 1), dir = [(u - s.W / 2) / f / n, (v - s.H / 2) / f / n, 1 / n];
       const along = skDot(q, dir); if (!(along > 0.03)) continue;
+      if (dropNear > 0) { let z = null; for (const r of s.rays || []) { const cc = skDot(r.dir, dir); if (cc > 0.996 && (!z || cc > z.c)) z = { c: cc, r }; } if (z && z.r.p[2] <= dropNear) continue; }   // the held thing
       const off = Math.hypot(q[0] - dir[0] * along, q[1] - dir[1] * along, q[2] - dir[2] * along);
       if (off < Math.max(R, 0.1) && (!det || off < det.off)) det = { d, dir, along, off };   // the webcam's place may be several cm off: that is why it measures
     }
@@ -3331,6 +3534,12 @@ function skMeasure(t) {
    (skMeasure); target() gives it in the world for where the arm is drawn now.
    Returns { ok, why } or { ok, target: () => planSkill's form, say }. */
 const SK_GROUP_M = 0.03, SK_STAND_M = 0.03, SK_AGREE_M = 0.03, SK_FAR_M = 0.12;
+/* Could a wrist detection named n be the remembered thing t? The memory's own test (objmem _labelOk: a label it has had,
+   or the kind matcher, skKind both ways), else (no such thing in the memory: a fake scene) the kind matcher on t.class. */
+function skMemLabelOk(t, n) {
+  const r = world.mod && world.mod.memLabelOk ? world.mod.memLabelOk(t.id, n) : null;
+  return r != null ? r : skKind(n, t.class, t.size) || skKind(t.class, n, t.size);
+}
 function skGroup(ps, r, ref) {        // the largest group of places within r of one of them; ties: middle nearest ref
   let best = null;
   for (const p of ps) {
@@ -3339,13 +3548,14 @@ function skGroup(ps, r, ref) {        // the largest group of places within r of
   }
   return best;
 }
-function skLock(t, looks) {
+function skLock(t, looks, { kindOk = null } = {}) {   // kindOk(name): only wrist detections of a label compatible with the target confirm it (a thing not in view)
   const med = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : NaN; };
   const hp = h => (Array.isArray(h) ? h : h.p), hz = h => (Array.isArray(h) ? undefined : h.zone);
   const b = arm.mod.baseWorld() || [0, 0, 0, 0], ref = [t.position[0] - b[0], t.position[1] - b[1]], h0 = t.size ? t.size[2] : 0.06;
   const sups = looks.map(l => l.sup).filter(v => v != null), sup = sups.length ? med(sups) : 0;   // above the arm's own surface (0: the desk it stands on)
   const stand = Math.max(0.015, Math.min(SK_STAND_M, h0 / 2));
-  const dets = looks.filter(l => l.det).map(l => l.det), grp = dets.length ? skGroup(dets.map(d => d.pos), SK_GROUP_M, ref) : null;
+  const dets = looks.filter(l => l.det && (!kindOk || kindOk(l.det.name))).map(l => l.det), grp = dets.length ? skGroup(dets.map(d => d.pos), SK_GROUP_M, ref) : null;
+  const other = kindOk ? [...new Set(looks.filter(l => l.det && !kindOk(l.det.name)).map(l => l.det.name))] : [];
   const tofLooks = looks.map(l => (l.hits || []).filter(h => hp(h)[2] >= sup + stand)).filter(hs => new Set(hs.map(hz)).size >= 2);
   const hits = tofLooks.flat().map(hp), anyHits = looks.reduce((s, l) => s + (l.hits || []).length, 0);
   const camOk = !!grp && grp.n >= 2, tofOk = tofLooks.length >= 2, cam = looks.some(l => l.cam), tof8 = looks.some(l => l.tof);
@@ -3364,7 +3574,7 @@ function skLock(t, looks) {
     return { ...t, position: [b[0] + x, b[1] + y, z0 + sup + h / 2], size: [t.size ? t.size[0] : 0.08, t.size ? t.size[1] : 0.08, h], support: +(z0 + sup).toFixed(3), measured: true }; };
   const seenAs = camOk ? [...new Set(grp.g.map(p => dets.find(d => d.pos === p).name))].join('/') : '';
   const say = `measured ${t.id}: ${(Math.hypot(x, y) * 100).toFixed(0)} cm from the base, top ${(h * 100).toFixed(0)} cm above the ${Math.abs(sup) < 0.02 ? 'desk' : 'surface under it'} (${camOk ? `wrist camera: ${seenAs}` : 'not in the wrist camera'}; ${tofOk ? `8x8: ${hits.length} returns on it in ${tofLooks.length} looks` : 'not confirmed by the 8x8'}), ${(off * 100).toFixed(0)} cm from where the webcam put it`;
-  return { ok: true, target, say, gap };
+  return { ok: true, target, say, gap, cam: camOk, tof: tofOk, other };
 }
 /* find: a thing of the kind asked for, nearest the arm first: in the wrist camera now (placed by the 8x8 along its
    ray, then matched to the scene's thing within 10 cm of that, any class), else in the scene within reach (0.45 m of the
@@ -3388,7 +3598,7 @@ function skSpot(word) {
         : { id: `the ${d.name}`, class: d.name, position: w, size: [wd, wd, ht], by: 'wrist camera', wristOnly: true };   // seen by the wrist camera only
     }
   }
-  const hits = objs.filter(o => skKind(o.class, word, o.size)).map(o => [o, fromArm(o.position)]).sort((x, y) => x[1] - y[1]);
+  const hits = objs.filter(o => skKind(o.class, word, o.size) && (!o.seen || o.seen === 'visible')).map(o => [o, fromArm(o.position)]).sort((x, y) => x[1] - y[1]);   // a remembered thing is not found
   if (hits.length && hits[0][1] <= 0.45) { const o = hits[0][0]; return { id: o.id, class: o.class, position: o.position, size: o.size, by: 'webcam' }; }
   return hits.length ? { far: hits[0][0], farM: hits[0][1] } : null;
 }
@@ -3396,7 +3606,7 @@ function skFill() {
   if (!arm.mod || !arm.mod.SKILLS) return;
   if (!$('skSkill').options.length) for (const k of Object.keys(arm.mod.SKILLS)) $('skSkill').add(new Option(k.replace('_', ' '), k));
   const g = world.mod && world.mod.sceneGraph(), keep = $('skTarget').value;
-  $('skTarget').length = 1; if (g) for (const o of g.objects) $('skTarget').add(new Option(`${o.id} (${o.class})`, o.id));
+  $('skTarget').length = 1; if (g) for (const o of g.objects) $('skTarget').add(new Option(`${o.id} (${o.class}${o.place_unknown ? ', place unknown: the webcam moved' : o.seen && SEEN_SAY[o.seen] ? ', ' + SEEN_SAY[o.seen] : ''})`, o.id));
   $('skTarget').value = [...$('skTarget').options].some(o => o.value === keep) ? keep : '';
 }
 function skFrame() {
@@ -3407,8 +3617,9 @@ function skFrame() {
 async function skAskModel(text) {
   const scene = skScene(); if (!scene) throw new Error('no 3D scene yet: start the webcam with the 3D world on');
   const skills = { ...arm.mod.SKILLS, none: 'the request cannot be done with these skills and objects' };
-  const sys = `You control a small robot arm by choosing skills from a fixed list and targets from the scene. You never give angles or coordinates: code plans every motion and safety stops check every step. Skills: ${JSON.stringify(skills)}. Answer with 1 to 3 steps in order (for example pick_up, then put_down). target is an object id exactly as in the scene; for find it is the kind of thing to look for in one or two words ("toy", "cup"), never an id; a step after find that acts on what it found has target "found"; null for look_around, explore, go_home, stop, open_gripper, none, or put_down onto the table. To look for, search for or wait until seeing something ("look around until you see a toy", "find my phone"), answer find with that kind, even when the scene has none of it now. To pick up, look at or follow a thing that is in the scene, use its id: pick_up aims the wrist camera at it and measures it first, so never add look_at or find before it. "Look around" or "keep looking around" is look_around; "explore" is explore, which swings the base about 180° at the top speed until stopped, so it is always the last step: answer explore only when explore is asked for. To follow, steer or copy a hand or a person ("follow my hand"), answer one step with skill none and say "Press Follow hand (wrist camera) or Hand control (webcam)": follow is for things only, and hands and people are never targets. If nothing fits, or the thing is farther from the arm than reach_m, answer one step with skill none and say why. "say" is one short sentence to the user. Object classes come from a detector whose labels can change from frame to frame (a toy cat may show as toy or as cat, a mug as cup): match the request by meaning.`;
+  const sys = `You control a small robot arm by choosing skills from a fixed list and targets from the scene. You never give angles or coordinates: code plans every motion and safety stops check every step. Skills: ${JSON.stringify(skills)}. Answer with 1 to 3 steps in order (for example pick_up, then put_down). target is an object id exactly as in the scene; for find it is the kind of thing to look for in one or two words ("toy", "cup"), never an id; a step after find that acts on what it found has target "found"; null for look_around, explore, go_home, stop, open_gripper, none, or put_down onto the table. To look for, search for or wait until seeing something ("look around until you see a toy", "find my phone"), answer find with that kind, even when the scene has none of it now. To pick up, look at or follow a thing that is in the scene, use its id: pick_up aims the wrist camera at it and measures it first, so never add look_at or find before it. "Look around" or "keep looking around" is look_around; "explore" is explore, which swings the base about 180° at the top speed until stopped, so it is always the last step: answer explore only when explore is asked for. To follow, steer or copy a hand or a person ("follow my hand"), answer one step with skill none and say "Press Follow hand (wrist camera) or Hand control (webcam)": follow is for things only, and hands and people are never targets. If nothing fits, or the thing is farther from the arm than reach_m, answer one step with skill none and say why. "say" is one short sentence to the user. Object classes come from a detector whose labels can change from frame to frame (a toy cat may show as toy or as cat, a mug as cup): match the request by meaning. Objects may have seen: occluded (something is in front of it), out_of_view (outside the webcam's view), missing (should be in view but has not been seen for a moment) or held (in the gripper); no seen means it is in view now. ago_s is the seconds since it was last seen; conf likely or unsure is a rough guess that it is still there. remembered lists things that are gone: you may verify one to look where it was, but do not pick it up or put anything on it. changes says what happened since the last request. An id keeps the word it was first seen with; class is the current best label. verify looks at a thing with the wrist camera and measures it without touching it: use it when asked whether something is still there. pick_up already looks and measures first, so never add verify or look_at before it. To answer a question without moving, use none and put the answer in say.`;
   const schema = { type: 'object', properties: { steps: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'object', properties: { skill: { type: 'string', enum: Object.keys(skills) }, target: { type: ['string', 'null'] } }, required: ['skill', 'target'] } }, say: { type: 'string' } }, required: ['steps', 'say'] };
+  SK.askT = performance.now() / 1000;   // changes in the next card: since this request
   const user = [{ type: 'text', text: `Scene: ${JSON.stringify(scene)}\nRequest: ${text}` }];
   if ($('skImg').checked) { const url = skFrame(); if (url) user.push({ type: 'image_url', image_url: { url } }); }
   const body = { messages: [{ role: 'system', content: sys }, { role: 'user', content: user }], temperature: 0, max_tokens: 1500,
@@ -3435,18 +3646,34 @@ function skPrepare(ans, how) {
     if (SK_NO_TARGET.includes(s.skill)) { s.target = null; return; }
     if (!s.target) return;
     if (SK_FOUND.test(s.target)) { if (!SK.found && !steps.slice(0, i).some(p => p.skill === 'find')) throw new Error(`${how}: step ${i + 1} acts on what find found, but nothing has been found yet`); return; }
-    if (!skObject(s.target)) {
+    // a thing in the scene (hidden ones too); a gone thing only for verify (memory: "is gone ... ask to verify it")
+    try { skResolve(s.target, s.skill); }
+    catch (e) {
       const person = !!(g && (g.people || []).some(p => p.id === s.target));
-      throw new Error(person ? `${how}: "${s.target}" is a person, and people cannot be targets (for a hand: press Follow hand for the wrist camera, or Hand control for the webcam)` : `${how}: "${s.target}" is not in the scene now`);
+      throw new Error(person ? `${how}: "${s.target}" is a person, and people cannot be targets (for a hand: press Follow hand for the wrist camera, or Hand control for the webcam)` : `${how}: ${e.message}`);
     }
   });
   const ex = steps.findIndex(s => s.skill === 'explore'); if (ex >= 0) steps.length = ex + 1;   // explore runs until stopped
-  const s0 = steps[0], name = s => `${s.skill.replace('_', ' ')}${s.target ? ' ' + s.target : ''}`;
+  // look again (design 7.7, rule 2): a put down onto a thing the webcam does not see now (hidden, or not seen for
+  // SK_STALE_S) first looks at it with the wrist (verify, added here: it does not count toward the model's 3 steps), and
+  // is then planned from that look at once; the model's own verify right before it is taken as that look
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i]; if (s.skill !== 'put_down' || !s.target || SK_FOUND.test(s.target)) continue;
+    const prev = steps[i - 1]; if (prev && prev.skill === 'verify' && prev.target === s.target) { prev.auto = true; continue; }
+    const o = skObject(s.target);
+    if (o && ((o.seen && o.seen !== 'visible') || o.seen_s_ago > SK_STALE_S)) { steps.splice(i, 0, { skill: 'verify', target: s.target, auto: true }); i++; }
+  }
+  const s0 = steps[0], name = s => (s.auto ? `verify ${s.target} (added: it looks first)` : `${s.skill.replace('_', ' ')}${s.target ? ' ' + s.target : ''}`);
+  const hiddenSay = o => (o && ((o.seen && o.seen !== 'visible') || o.seen_s_ago > SK_STALE_S) ? `last seen ${skAgo(o.seen_s_ago || 0)} ago${SEEN_SAY[o.seen] ? ', ' + SEEN_SAY[o.seen] : ''}` : '');
   let first, fixed = '';
   if (s0.skill === 'find') first = `look around until the wrist camera or the webcam sees a ${s0.target}, then hold`;
   else if (s0.skill === 'look_around') first = 'turn the wrist camera left and right once, then hold';
   else if (s0.skill === 'explore') first = `turn the base back and forth, about 90° each side of the middle, at the top speed (${Math.round(arm.mod.motionState().speed || 0)}°/s), until you press Stop. Clear the space round the arm first: the base turns about 180°`;
   else if (s0.target && SK_FOUND.test(s0.target) && !skObject(s0.target)) first = `${name(s0)} (${SK.found ? SK.found.id : 'what find finds'})`;
+  else if (s0.skill === 'verify') {               // the aim is planned now (out of reach shows at once); the look is the run's
+    const t0 = skResolve(s0.target, 'verify'), p = skAimPlan(t0, { verify: true }), hs = t0.gone ? `gone ${skAgo(t0.gone_s_ago || 0)} ago` : hiddenSay(t0);
+    first = `aim the wrist camera at ${s0.target}${t0.gone ? ' where it was last seen' : ''}${hs ? ` (${hs})` : ''} and measure it with the wrist camera and the 8x8 sensor, touching nothing (${p.steps.map(s => s.label).join(' → ')}), then ${s0.auto ? 'put down there, planned from that look' : 'hold'}`;
+  }
   else {
     // held back only by the fixed gripper: the plan stays (Do it plans it again), and is planned here without that check
     // only to show its first step and whether it is in reach
@@ -3454,7 +3681,7 @@ function skPrepare(ans, how) {
     try { p = arm.mod.planSkill(s0.skill, tgt0); }
     catch (e) { if (e.code !== 'gripper-fixed') throw e; fixed = e.message.replace(', then Do it again', ', then Do it'); p = arm.mod.planSkill(s0.skill, tgt0, { preview: true }); }
     first = `${p.steps.map(s => s.label).join(' → ') || 'hold'}${p.tilt != null ? ` (jaws ${p.tilt.toFixed(0)}° from straight down)` : ''}`;
-    if (s0.skill === 'pick_up') first = `aim the wrist camera at ${s0.target} and measure it, then ${first}, from where it measures it`;
+    if (s0.skill === 'pick_up') { const hs = hiddenSay(tgt0); first = `aim the wrist camera at ${s0.target}${hs ? ` (${hs}: it looks there first)` : ''} and measure it, then ${first}, from where it measures it`; }
   }
   // a later step that moves the gripper (pick up what find found): Not yet too (Do it refuses at once, before anything moves)
   if (!fixed && arm.mod.gripFixedWhy) { const gs = steps.find(s => arm.mod.GRIP_SKILLS.includes(s.skill)), why = gs ? arm.mod.gripFixedWhy(gs.skill) : ''; if (why) fixed = why.replace(', then Do it again', ', then Do it'); }
@@ -3487,19 +3714,50 @@ $('skStop').addEventListener('click', () => { const armed = arm.mod && arm.mod.m
    from the measured place and runs with that place locked: the descent no longer needs a detection (labels flip, boxes
    go when the jaws come near), and the 8x8 stop still expects the target's top where it was measured. */
 const SK_MEASURE_MS = 1500, SK_WIGGLE = [4, -4], SK_ABOVE_M = 0.35, SK_START_WAIT_MS = 1500, SK_SETTLE_RAD = 5 * Math.PI / 180;
-function skAimPlan(t) {
-  // the gripper fixed: refuse before the aim moves the arm (look_at, used 35 cm or more out, does not check the gripper)
-  const gwhy = arm.mod.gripFixedWhy ? arm.mod.gripFixedWhy('pick_up') : ''; if (gwhy) { const e = new Error(gwhy); e.code = 'gripper-fixed'; throw e; }
+// not in the webcam's view now (hidden, gone, or not seen for SK_STALE_S): its place and size are remembered, not live
+const skNotInView = t => !!t && (!!t.gone || t.seen === 'gone' || (!!t.seen && t.seen !== 'visible') || t.seen_s_ago > SK_STALE_S);
+function skAimPlan(t, { verify = false } = {}) {
+  // the gripper fixed: refuse before the aim moves the arm (look_at, used 35 cm or more out, does not check the gripper).
+  // verify never moves the gripper: its aim keeps the jaws as they are
+  const gwhy = !verify && arm.mod.gripFixedWhy ? arm.mod.gripFixedWhy('pick_up') : ''; if (gwhy) { const e = new Error(gwhy); e.code = 'gripper-fixed'; throw e; }
+  const sk = verify ? 'verify' : 'pick_up', lbl = `aiming the wrist camera at ${t.id}${verify ? ' to verify it' : ''}`;
   // nearer the base than SK_ABOVE_M, look_at always refuses (it keeps the camera 15 cm and the jaws 10 cm from the thing):
   // straight to the aim from above, without the time its tries take
   const b = arm.mod.baseWorld(), d = b ? Math.hypot(t.position[0] - b[0], t.position[1] - b[1]) : Infinity;
   if (d >= SK_ABOVE_M) {
-    try { const p = arm.mod.planSkill('look_at', t); return { skill: 'pick_up', steps: p.steps.map(s => ({ ...s, label: `aiming the wrist camera at ${t.id}` })) }; }
+    try { const p = arm.mod.planSkill('look_at', t); return { skill: sk, steps: p.steps.map(s => ({ ...s, label: lbl })) }; }
     catch (e) { if (/not drawn|no wrist camera/.test(e.message)) throw e; }
   }
-  const g = arm.mod.planSkill('pick_up', t), hv = g.steps[1], ms = arm.mod.motionState(), grip = ms.armed && ms.pose ? ms.pose.gripper : hv.pose.gripper;
-  return { skill: 'pick_up', steps: [{ label: `aiming the wrist camera at ${t.id} from above`, pose: { ...hv.pose, gripper: grip }, grip: 'keep' }], hover: hv.label };   // hover: tried first when it plans the grasp
+  const ms = arm.mod.motionState();
+  if (verify && ms.holding) {                      // holding something (a put down comes next): from above, as put_down's first pose
+    const g = arm.mod.planSkill('put_down', t, { preview: true }), a = g.steps[0], grip = ms.armed && ms.pose ? ms.pose.gripper : a.pose.gripper;
+    return { skill: sk, steps: [{ label: `${lbl} from above`, pose: { ...a.pose, gripper: grip }, grip: 'keep' }] };
+  }
+  const g = arm.mod.planSkill('pick_up', t, verify ? { preview: true } : undefined), hv = g.steps[1], grip = ms.armed && ms.pose ? ms.pose.gripper : hv.pose.gripper;
+  // verify, and pick_up's aim at a thing not in view now, aim from a remembered place and size that may be minutes old:
+  // only the full 10 cm hover straight above it, never pick_up's lower or side hovers (3.5-7 cm over its old top), so a
+  // taller thing standing there now is not met by the jaws (review, 7 Dec: safety-5)
+  const hm = /^(\d+(?:\.\d+)?) cm above /.exec(hv.label || '');
+  if ((verify || skNotInView(t)) && !(hm && +hm[1] >= 10 && !/further out/.test(hv.label))) {
+    throw new Error(`${t.id} is too close to the arm's base to look at without coming near it: the wrist would be ${hv.label || 'low'} (verify, and a look at a thing not in view now, use only the 10 cm hover)`);
+  }
+  return { skill: sk, steps: [{ label: `${lbl} from above`, pose: { ...hv.pose, gripper: grip }, grip: 'keep' }], hover: hv.label };   // hover: tried first when it plans the grasp
 }
+/* After a verify added before a put down (design 7.5): the put down is planned from that look at once (within
+   SK_MEASURED_S); while it runs its target is where the wrist measured it, moved by as much as the webcam has seen it move
+   since the look (a target moved after the look holds, without holding for the webcam's usual few cm off the wrist).
+   The webcam's places are taken relative to the arm's base (w0 too): without a tag the frame is fitted again and again,
+   and the arm, its desk and everything the webcam places move with it, so only a move relative to the base is a move. */
+const skAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], skSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const skRel = p => { const b = arm.mod.baseWorld() || [0, 0, 0, 0]; return [p[0] - b[0], p[1] - b[1], p[2] - (b[3] || 0)]; };
+const lockTrack = k => () => {
+  const m = k.L.target(), live = skVisible(k.id);
+  if (live && k.w0) return { ...m, position: skAdd(m.position, skSub(skRel(live.position), k.w0)), measured: true };
+  if (performance.now() - k.t <= SK_MEASURED_S * 1000) return { ...m, measured: true };
+  const o = skTrack(k.id);                        // occluded: followed; missing or out of view: SK_KEEP_MS, then null
+  return o ? { ...m, position: k.w0 && o.position ? skAdd(m.position, skSub(skRel(o.position), k.w0)) : m.position, stale: true } : null;
+};
+const skMemNote = (id, ev, data) => { try { return !!(id && world.mod && world.mod.memNote && world.mod.memNote(id, ev, data)); } catch (_) { return false; } };
 $('skGo').addEventListener('click', () => {
   if (!SK.plan) return; skStopAll();
   const steps = SK.plan.steps.slice(), armed = arm.mod.motionState().armed;
@@ -3518,6 +3776,7 @@ $('skGo').addEventListener('click', () => {
     const found = (r, m, f) => {                       // find: seen. Hold there, name it, go on
       if (m.mode) arm.mod.hold(`found ${f.id}`);
       SK.found = { id: f.id, class: f.class, position: f.position, size: f.size, ...(f.wristOnly ? { wristOnly: true } : {}) };
+      if (!f.wristOnly) skMemNote(f.id, 'found', { by: f.by === 'webcam' ? 'webcam' : 'wrist' });   // memory: seen now, by that camera
       const b = arm.mod.baseWorld(), d = b && f.position ? ` ${(Math.hypot(f.position[0] - b[0], f.position[1] - b[1]) * 100).toFixed(0)} cm from the arm's base` : '';
       r.said = `Found ${f.id} (${f.by === 'webcam' ? 'the webcam sees it' : 'in the wrist camera'},${d})${m.mode ? ': holding there' : ''}.`;
       skSay(r.said); next();
@@ -3534,9 +3793,19 @@ $('skGo').addEventListener('click', () => {
           const f = skSpot(s.target); if (f && f.id) { found(r, arm.mod.motionState(), f); return; }   // already in sight: no motion
           arm.mod.startMode('look'); motionUi(); return;
         }
-        const t = s.target ? skObject(s.target) : null;
-        if (s.target && !t) throw new Error(`"${s.target}" is not in the scene now`);
-        if (s.skill === 'pick_up') { const aim = skAimPlan(t); start(aim, null, { kind: 'aim', t, looks: [], wig: SK_WIGGLE.slice(), hover: aim.hover }); return; }
+        const t = s.target ? skResolve(s.target, s.skill) : null;   // gone: the same words as the plan's (verify: where it was)
+        if (s.skill === 'verify') { const aim = skAimPlan(t, { verify: true }); start(aim, null, { kind: 'aim', t, looks: [], wig: SK_WIGGLE.slice(), hover: aim.hover, verify: true, auto: !!s.auto }); return; }
+        // a put down after its look: planned from that look at once, never from memory (design 7.5, 7.7 rule 5)
+        if (s.skill === 'put_down' && s.target && r.lock && r.lock.id === s.target) {
+          if (performance.now() - r.lock.t > SK_MEASURED_S * 1000) throw new Error(`the look at ${s.target} is too old: ask again`);
+          start(arm.mod.planSkill('put_down', r.lock.L.target()), lockTrack(r.lock), { kind: 'skill' }); r.lock = null; return;
+        }
+        // the target was in view when planned but is not now (behind something, the arm over it, not seen for SK_STALE_S):
+        // look again first here too, so the put down is still planned from a look, not from memory
+        if (s.skill === 'put_down' && s.target && !SK_FOUND.test(s.target) && !(r.steps[r.i - 1] && r.steps[r.i - 1].auto) && t && ((t.seen && t.seen !== 'visible') || t.seen_s_ago > SK_STALE_S)) {
+          r.steps.splice(r.i, 0, { skill: 'verify', target: s.target, auto: true }); r.names.splice(r.i, 0, 'verify'); r.i--; next(); return;
+        }
+        if (s.skill === 'pick_up') { const aim = skAimPlan(t); start(aim, null, { kind: 'aim', t, looks: [], wig: SK_WIGGLE.slice(), hover: aim.hover, notInView: skNotInView(t) }); return; }
         const getT = s.target ? () => skTrack(s.target) : null;
         start(arm.mod.planSkill(s.skill, t), getT, { kind: 'skill' });
       } catch (e) { fail(`Step ${r.i + 1} (${s.skill}): ${e.message}`); }
@@ -3573,17 +3842,44 @@ $('skGo').addEventListener('click', () => {
       if (ph.kind === 'measure') {                     // the arm still at the aim: look for SK_MEASURE_MS
         if (m.mode || m.reason || m.holds !== ph.holds) { held(m); return; }
         const tNow = { ...ph.t, ...(skTrack(ph.t.id) || {}), id: ph.t.id };   // where the webcam puts it now (the frame may drift), by place if its label flipped
-        ph.looks.push(skMeasure(tNow));
-        if (performance.now() - ph.t0 < SK_MEASURE_MS) { say(`pick up · measuring ${ph.t.id} with the wrist camera and the 8x8 sensor…`); return; }
-        const L = skLock(tNow, ph.looks);
+        const what = ph.verify ? 'verify' : 'pick up';
+        // holding something (a verify before a put down): its 8x8 returns and its wrist detection are the held thing, not the target
+        ph.looks.push(skMeasure(tNow, { dropNear: m.holding && m.heldNear != null ? m.heldNear + 0.02 : 0 }));
+        if (performance.now() - ph.t0 < SK_MEASURE_MS) { say(`${what} · measuring ${ph.t.id} with the wrist camera and the 8x8 sensor…`); return; }
+        // a pick_up of a thing not in view: only a wrist detection that could be this thing counts (the memory's own label
+        // test: a cup seen where a cat was remembered is not the cat; review, 8 Dec: safety-4)
+        const L = skLock(tNow, ph.looks, !ph.verify && ph.notInView ? { kindOk: n => skMemLabelOk(ph.t, n) } : {});
         if (!L.ok) {
           if (ph.wig.length) {                         // a small extra look: the pan a few degrees round from the aim
             const dp = ph.wig.shift(), pose = { ...m.pose, shoulder_pan: ph.aim.shoulder_pan + dp * Math.PI / 180 };
-            start({ skill: 'pick_up', steps: [{ label: `looking again at ${ph.t.id} (pan ${dp > 0 ? '+' : ''}${dp}°)`, pose, grip: 'keep' }] }, null, { ...ph, kind: 'wiggle' });
+            start({ skill: ph.verify ? 'verify' : 'pick_up', steps: [{ label: `looking again at ${ph.t.id} (pan ${dp > 0 ? '+' : ''}${dp}°)`, pose, grip: 'keep' }] }, null, { ...ph, kind: 'wiggle' });
             return;
           }
-          fail(`Step ${r.i + 1} (pick up): could not confirm ${ph.t.id} from the wrist: ${L.why}. Not grasping blind: holding here. Check it is in the wrist camera's view, then ask again.`); return;
+          // what memory learns from a look that failed (design 7.5): the wrist camera ran and saw nothing near it: gone; it
+          // saw something there that did not confirm, or only the 8x8 ran: less sure, not gone; while holding: nothing (the
+          // look may have seen the held thing); neither sensor: nothing
+          const cam = ph.looks.some(l => l.cam), tof8 = ph.looks.some(l => l.tof), saw = ph.looks.some(l => l.det);
+          let note = '';
+          if (m.holding) note = '';
+          else if (cam && !saw) { skMemNote(ph.t.id, 'not_found', { strong: true }); note = ' Marked gone.'; }
+          else if (cam || tof8) { skMemNote(ph.t.id, 'not_found', { strong: false }); note = cam ? ' Not marked gone: the wrist camera saw something there.' : ' Not marked gone: the wrist camera is off.'; }
+          if (m.holding) { fail(`Step ${r.i + 1} (${what}): could not see ${ph.t.id} from the wrist while holding ${SK.heldId || 'something'} (${L.why})${ph.auto ? ': not putting it down there' : ''}. Holding here.`); return; }
+          if (ph.verify) { fail(`Step ${r.i + 1} (verify): looked where ${ph.t.id} was (${cam ? 'wrist camera' : 'no wrist camera'} and ${tof8 ? '8x8' : 'no 8x8'}): ${cam && !saw ? 'not there' : L.why}.${note || ' Nothing measured: not marked gone.'} Holding here.`); return; }
+          fail(`Step ${r.i + 1} (pick up): could not confirm ${ph.t.id} from the wrist: ${L.why}. Not grasping blind: holding here.${note} Check it is in the wrist camera's view, then ask again.`); return;
         }
+        if (ph.verify) {                               // confirmed: memory learns it is there (information only, never used to plan)
+          const T = L.target();
+          skMemNote(ph.t.id, 'verified', { position: T.position, size: T.size, support: T.support, top: T.position[2] + T.size[2] / 2, by: 'wrist lock' });
+          if (ph.auto) {                               // the put down that follows plans from this look, at once
+            const v = skVisible(ph.t.id); r.lock = { L, id: ph.t.id, t: performance.now(), w0: v ? skRel(v.position) : null };
+            SK.lastLock = { id: ph.t.id, t: r.lock.t, w0: r.lock.w0, target: T, top: skRel(T.position)[2] + T.size[2] / 2, say: L.say };   // top: above the arm's own surface   // the last look a put down was planned from (status, tests)
+            say(`verify · ${L.say.replace(/^measured /, 'looked at ')}; putting down there`); next(); return;
+          }
+          r.said = `Verified ${L.say.replace(/^measured /, '')}. Holding there.`; skSay(r.said); next(); return;
+        }
+        // a target the webcam did not see when the step started: the 8x8 alone shows only that something stands there, not
+        // that it is this thing; the wrist camera must see it too before a grasp (review, 7 Dec: safety-4)
+        if (ph.notInView && !L.cam) { fail(`Step ${r.i + 1} (pick up): only the 8x8 saw something where ${ph.t.id} was remembered; ${L.other && L.other.length ? `the wrist camera saw ${L.other.map(n => `a ${n}`).join(' and ')} there, not ${ph.t.id}` : `the wrist camera did not see it, so it cannot tell that it is ${ph.t.id}`}. Not grasping: holding here.`); return; }
         let plan; try { plan = arm.mod.planSkill('pick_up', { ...L.target(), hoverFirst: ph.hover }); } catch (e) { fail(`Step ${r.i + 1} (pick up): ${L.say}; but ${e.message}`); return; }
         start(plan, L.target, { kind: 'grasp', t: ph.t, lock: L });
         say(`pick up · ${L.say}; grasping`); return;
@@ -3592,11 +3888,14 @@ $('skGo').addEventListener('click', () => {
       if (m.mode === 'skill' && m.skillId === r.id) {
         const lab = m.skill ? m.skill.label : '';
         if (lab === 'done' && (ph.kind === 'aim' || ph.kind === 'wiggle')) return;   // measuring comes next
-        say(ph.kind === 'grasp' ? `pick up · grasping ${ph.t.id}: ${lab}. ${ph.lock.say.replace(/^measured [^:]*: /, 'Measured: ')}` : ph.kind === 'aim' || ph.kind === 'wiggle' ? `pick up · ${lab}` : `${m.skill ? `${m.skill.name.replace('_', ' ')} · ${lab}` : ''}`);
+        say(ph.kind === 'grasp' ? `pick up · grasping ${ph.t.id}: ${lab}. ${ph.lock.say.replace(/^measured [^:]*: /, 'Measured: ')}` : ph.kind === 'aim' || ph.kind === 'wiggle' ? `${ph.verify ? 'verify' : 'pick up'} · ${lab}` : `${m.skill ? `${m.skill.name.replace('_', ' ')} · ${lab}` : ''}`);
         return;
       }
       if (m.skillDone === r.id && !m.mode && !m.reason) {   // that step finished (and nothing held the arm since: no reason)
         if (ph.kind === 'aim' || ph.kind === 'wiggle') { if (ph.kind === 'aim') ph.aim = { ...m.pose }; ph.kind = 'measure'; ph.t0 = performance.now(); ph.holds = m.holds; return; }
+        // memory: what the jaws took, and where it was let go
+        if (ph.kind === 'grasp' && m.holding) { SK.heldId = ph.t.id; skMemNote(ph.t.id, 'picked'); }
+        else if (!m.holding && SK.heldId) { skMemNote(SK.heldId, 'placed'); SK.heldId = null; }   // a put down (or open gripper) let it go
         next(); return;
       }
       held(m);
@@ -3623,8 +3922,12 @@ $('skGo').addEventListener('click', () => {
         if (!(f && f.id)) { skSay(`${pre}: no ${s.target} within reach in the scene now (looking around needs the armed arm).`, true); SK.sim = null; return; }
         SK.found = { id: f.id, class: f.class, position: f.position, size: f.size, ...(f.wristOnly ? { wristOnly: true } : {}) }; said.push(`found ${f.id}`); continue;
       }
-      let plan, aim = null; const t = s.target ? skObject(s.target) : null;
-      try { if (s.skill === 'pick_up' && t) aim = skAimPlan(t); plan = arm.mod.planSkill(s.skill, t); } catch (e) { skSay(`Step ${i + 1} (${s.skill}): ${e.message}`, true); SK.sim = null; return; }
+      let plan, aim = null, t = null;
+      try {
+        t = s.target ? skResolve(s.target, s.skill) : null;
+        if (s.skill === 'verify') { aim = skAimPlan(t, { verify: true }); plan = { steps: [] }; said.push(`verify ${s.target}: nothing is measured on the drawn arm`); }
+        else { if (s.skill === 'pick_up' && t) aim = skAimPlan(t); plan = arm.mod.planSkill(s.skill, t); }
+      } catch (e) { skSay(`Step ${i + 1} (${s.skill}): ${e.message}`, true); SK.sim = null; return; }
       if (aim) for (const st of aim.steps) { skSay(`${pre} · ${st.label} (nothing is measured on the drawn arm)`); if (!await playTo(st.pose)) return; }
       for (const st of plan.steps) { skSay(`${pre} · ${st.label}`); if (!await playTo(st.pose)) return; }
     }
@@ -3646,6 +3949,7 @@ function barUi() {
 setInterval(motionUi, 250);
 $('ctlBar').hidden = MOBILE;                          // a computer with USB: the bar; phones have no Web Serial
 $('scanOn').checked = false; for (const [, id] of STOP_KEYS) $(id).checked = true;   // the room scan off and every stop on, whatever the browser restored
+$('wRoomMap').checked = false; roomMapUi();   // the room map is off at load (roommap.md 0), and needs a webcam running
 $('wMap').checked = false;   // the room map from the wrist sensor is off at load (not reliable yet); worldOpts() passes it to world.js, whose default is on (the sensor's live points show either way)
 /* The views are sized to fit under the control bar in one screen (CSS --dashH): the bar's height goes to --cbH, in the
    next frame and only when it changed (set inside the observer, the relayout raised "ResizeObserver loop" errors). */

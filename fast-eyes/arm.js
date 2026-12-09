@@ -527,6 +527,7 @@ const GRIP_OPEN = 0.75, HOVER_M = 0.10, LOOK_M = 0.15, LOOK_JAW_M = HOVER_M, LIF
 export const SKILLS = {
   pick_up: 'aim the wrist camera at the target and measure where it is (wrist camera and 8x8 sensor), then grasp it and lift it 10 cm',
   look_at: 'turn the wrist camera onto the target from about where the arm is (the camera no nearer than 15 cm, the jaws 10 cm)',
+  verify: 'aim the wrist camera at the target and measure it (wrist camera and 8x8 sensor) to check it is there, touching nothing; then hold',
   follow: 'keep the wrist camera turned onto the target (a thing in the scene, not a hand or a person) as it moves',
   put_down: 'lower what the gripper holds onto the target (or onto the table below the gripper) and open',
   find: 'look around until a thing of the kind in target (a word such as "toy", not an id) is seen by the wrist camera or the webcam, then hold and name it; a later step can use it as target "found"',
@@ -756,7 +757,7 @@ export function planSkill(skill, target, opt) {
   if (!SKILLS[skill]) throw new Error(`no skill "${skill}"`);
   if (SKILL_MODES[skill]) return { skill, steps: [], mode: SKILL_MODES[skill] };   // no poses: the page starts the mode (startMode)
   const from = m.armed && m.cmd ? { ...m.cmd } : { ...A.rad }, [glo, ghi] = ikLimits('gripper'), open = glo + GRIP_OPEN * (ghi - glo);
-  const needT = ['pick_up', 'look_at', 'follow'].includes(skill);
+  const needT = ['pick_up', 'look_at', 'follow', 'verify'].includes(skill);
   if (needT && !(target && target.position)) throw new Error(`${skill} needs a target with a position`);
   if (GRIP_SKILLS.includes(skill) && !(opt && opt.preview)) { const why = gripFixedWhy(skill); if (why) { const e = new Error(why); e.code = 'gripper-fixed'; throw e; } }
   const deskZ = baseNow().b[3] || 0, name = target ? target.id || 'the target' : 'the table';
@@ -770,7 +771,7 @@ export function planSkill(skill, target, opt) {
   if (skill === 'stop') return { skill, steps };
   if (skill === 'go_home') { if (!m.home) throw new Error('arm first'); return { skill, steps: [{ label: 'home', pose: { ...m.home, gripper: from.gripper }, grip: 'keep' }] }; }   // the gripper stays as it is (a held object stays held)
   if (skill === 'open_gripper') return { skill, steps: [{ label: 'open', pose: { ...from, gripper: open }, grip: 'open' }] };
-  if (skill === 'look_at' || skill === 'follow') {
+  if (skill === 'look_at' || skill === 'follow' || skill === 'verify') {   // verify: look_at's aim; the page measures there (index.html)
     // the camera on the target's middle (inside its measured extent when the surface under it is known), at least
     // LOOK_M from its side (the jaws LOOK_JAW_M); when the arm cannot (too close to step back, the middle below the arm's own base), on the
     // middle of its upper half, then on its top: still looking at it
@@ -1237,7 +1238,7 @@ export function motionState() {
   const m = A.motion, bp = backOffPlan();
   return { canBackOff: !bp.why, backOffWhy: bp.why || `back to where ${bp.label} started, ${bp.deg.toFixed(0)}° back`, resume: m.resume ? (m.resume.clear != null ? `explore resumes in ${Math.max(0, (RESUME_CLEAR_MS - (now() - m.resume.clear)) / 1000).toFixed(0)} s unless a person or hand shows up (STOP or Esc cancels)` : 'explore resumes 3 s after no person or hand is in view (STOP or Esc cancels)') : '', allowed: m.allowed, armed: m.armed, arming: m.arming, pending: !!m.pending, torqueOn: !!m.torqueOn, mode: m.mode, modeSay: m.mode ? modeSay() : '', reason: m.reason, holds: m.holds || 0, speed: m.maxDegPerS, log: m.log.slice(-6), left: m.armed ? Math.max(0, ARM_MINUTES * 60 - (now() - m.armedAt) / 1000) : 0, need: m.need,
     stops: { ...stopOn }, gripperFree: gripperFree(), gripper: gripperState(), pose: m.cmd ? { ...m.cmd } : null,
-    skill: m.mode === 'skill' && m.script ? { name: m.script.name, step: m.script.i, of: m.script.steps.length, label: (m.script.steps[m.script.i] || {}).label || 'done', expect: m.script.expect } : null, skillId: m.skillId || 0, skillDone: m.skillDone || 0, holding: !!A.holding };
+    skill: m.mode === 'skill' && m.script ? { name: m.script.name, step: m.script.i, of: m.script.steps.length, label: (m.script.steps[m.script.i] || {}).label || 'done', expect: m.script.expect } : null, skillId: m.skillId || 0, skillDone: m.skillDone || 0, holding: !!A.holding, heldNear: A.holding ? A.heldNear : null };
 }
 // the gripper may move in a mode when the 8x8 stop is off, or once a sweep has taught it the jaws' path (this arming,
 // or reused at this arming: reuseSweep)

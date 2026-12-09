@@ -9,10 +9,14 @@
    says so and assumes a camera height above a plane it finds in the depth (or a level camera).
    Each joint is lifted along its pixel's ray to that depth, smoothed with a one-euro filter and drawn with three.js.
 
-   A visualisation only: the safety guard is the tested deterministic code and does not read anything from here. */
+   A visualisation only: the safety guard is the tested deterministic code and does not read anything from here.
+   The room map (roommap.md; mapworker.js, tsdf.js, mapscale.js, mapmask.js) is built here and can be queried, but the
+   arm's stops never read it: nothing from it flows back into S.fit, the people, the things or the graph's positions. */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { VoxelMap } from './map.js?v=2026-12-04a';
+import { fillBoxDepth, paintCapsules, capsuleDepth, cellClass, deskMotion, deskRays, toBase } from './mapmask.js?v=2026-12-08r';
+import { ThingMemory, PeopleMemory, EventLog, liveSnapshot, TH as OM, PH, occlusionVerdict, quantile, eventText, etTime, poseShift, obsToMemPose, askChanges } from './objmem.js?v=2026-12-08r';
+export { askChanges };   // the Ask card's changes filter (index.html skMemCard)
 
 export const WORLD_MODELS = {
   pose: { name: 'YOLO26n-pose, 640×384', files: ['models/yolo26n-pose-640x384.onnx'], bytes: 12018579, w: 640, h: 384 },
@@ -67,11 +71,36 @@ let api = null, el = null;
 const S = {
   loaded: false, pose: null, depth: null, ep: '-', frameN: 0,
   opt: { depthEvery: 2, depthSize: 'm', depthModel: 'dp2', tagSide: 0.16, camH: 1.2, staticS: 1.5, zone: [0.35, 0.35, 0.65, 0.95], band: [0, 0.35], zoneShow: false, cloud: true, depthOn: false, view: 'camera', labels: 'hover', mapOn: true, wristHfov: 90,
-    pointScale: 1, pointAlpha: 0.9, cloudStep: 2, maskPeople: false, poseTiles: 0, people: 'stick', meshW: 'medium', meshN: 3, meshSkel: true, meshShare: 0.5 },
-  objs: [], nextObj: 1, zone: { alert: false, hits: [] }, graph: null, rec: null,
+    pointScale: 1, pointAlpha: 0.9, cloudStep: 2, maskPeople: false, poseTiles: 0, people: 'stick', meshW: 'medium', meshN: 3, meshSkel: true, meshShare: 0.5,
+    headDir: true,      // the head's facing on live people (stick figures and the depth skeleton): face dots and a blue ray
+    // object memory (memory.md): things kept while hidden; memShow: hidden things in 3D ('faint' or 'off'); memForgetS:
+    // how long a hidden thing is kept (the page sets 60 s for videos); memPeople: people memory (grey figures for
+    // hidden people; the arm's people stop never reads it): on, as the identical-tracks proof (U18, P5) passed (S9)
+    memOn: true, memShow: 'faint', memForgetS: 1800, memPeople: true,
+    // the room map (roommap.md 6.1): off at load. roomDraw: what the room is drawn as ('points' the live depth, 'map' the
+    // fused map, 'both'); roomMaxM: fused out to 2 m (4 m: coarse); mapAnchor: the map's scale ('auto' and 'none': the
+    // live depth's own, every frame; 'map': held to the first view, an experiment); mapAllowed: the page's "a fixed
+    // webcam" (a video's camera moves and cuts)
+    roomMap: false, roomDraw: 'points', roomMaxM: 2, mapAnchor: 'auto', maskArmMap: true, maskPeopleMap: true, appearGate: true, mapAllowed: true,
+    // the "Level webcam" box: the fixed webcam's floor frame by levelPlane's rules (and zSteady); off: fix14's, as 14.2
+    levelCam: true },
+  objs: [], nextObj: 1, mem: null, memMs: 0, memBorrowN: 0, zone: { alert: false, hits: [] }, graph: null, rec: null,
+  // people memory (memory.md 5): S.pmem's entries (S.ptracks) are its own objects, in the camera frame; S.pplLow: low-score
+  // poses (0.20-0.40, the whole-frame run); S.pplExtra: low poses and coasting people for the room map's person mask (S-5)
+  pmem: null, ptracks: [], pplLow: [], pplExtra: [], memLog: null,
   disp: null, dW: 0, dH: 0, dispFrame: -1, depthRuns: [],
   K: null, calib: null, tag: { obs: [], since: 0, tries: 0, last: null, lastAt: 0 }, plane: { normals: [], n: null, found: 0 },
   fit: null, people: [], tracks: [], nextId: 1, hist: {}, lastHud: 0, err: '',
+  // shared with the room map (memory.md / roommap.md section 3): view epochs, calibration and base changes, test hooks
+  viewEpoch: { n: 0, cam: 0, why: '', t: 0 }, calibVersion: 0, calibWhy: '', baseEpoch: { n: 0, t: 0 }, vidWH: null,
+  // how far the picture has shifted (video px, summed over pans: camMotion); seg changes where that is not known (a cut,
+  // a new source or video size); object memory moves a thing's last webcam box by the shift since it was seen (camPic)
+  camShift: { seg: 0, x: 0, y: 0, cut: false },
+  fitDrawn: [],          // the drawn, placed detections of the last second, newest per thing: the floor fit's thing boxes (fitThingBoxes)
+  memDead: { people: false },   // memFail('people') fired: the low poses are not lifted until the box is ticked again
+  test: { depthGain: null, depthGainScope: 'map', depthPaint: null, tapLive: 0, mapPaint: null, mapGain: null, dispPaint: null },
+  // the room map's own restarts (cleared, settings, scale source, scale drift/jump), apart from S.viewEpoch (memory.md S-1)
+  mapEpoch: { n: 0, why: '', t: 0 }, mapErr: '',
 };
 
 /* ---------- small linear algebra ---------- */
@@ -83,6 +112,36 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const norm = a => Math.hypot(a[0], a[1], a[2]);
 const unit = a => mul(a, 1 / (norm(a) || 1));
 function median(a) { if (!a.length) return NaN; const s = Float64Array.from(a).sort(); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+
+/* ---------- shared with the room map (memory.md and roommap.md, section 3) ----------
+   S-1 view epochs: n counts every change of what the webcam's pixels mean; cam only those where the picture itself
+   changed (the webcam moved, a new source, a new video size): webcam boxes and depth references from before are void.
+   S-2 calibration: every write to S.calib, its Rw / o / hEst, or S.K is followed by calibChanged (tests/memory/
+   calib_sites.mjs checks it), so a reader keyed on calibVersion never misses one. S-3 base: a base typed by the user.
+   S-6 test hooks (tests only; the page never calls setTest): inert while null or 0. */
+function bumpViewEpoch(why, camChanged) {
+  const e = S.viewEpoch; e.n++; if (camChanged) e.cam++; e.why = why; e.t = now();
+  // the picture's shift: a pan adds to it (camMotion); any other change of the picture is a cut (a new segment)
+  if (camChanged && (why !== 'the webcam moved' || S.camShift.cut)) { S.camShift.seg++; S.camShift.cut = false; }
+}
+/* The picture's shift now, for object memory's ctx.pic (objmem _wboxNow: a box seen at shift a is at b - a now, within one
+   segment; review, 8 Dec). Null while a cut is being handled. w: the picture's width (the re-id test's motion step). */
+function camPic() { const c = S.camShift; return c.cut ? null : { seg: c.seg, x: c.x, y: c.y, w: S.vidWH ? S.vidWH[0] : 0 }; }
+function calibChanged(why) { S.calibVersion++; S.calibWhy = why; }
+function scaleClass() { return !S.fit ? 'none' : S.calib && S.calib.mode === 'tag' ? 'tag' : S.fit.how === 'tof' ? 'tof' : S.fit.how === 'model' ? 'model' : 'assumed'; }
+function calibSnap() { const c = S.calib; return c && c.Rw ? { v: S.calibVersion, Rw: c.Rw.map(r => r.slice()), o: c.o.slice(), f: S.K ? S.K.f : c.f, mode: c.mode, scale: scaleClass() } : null; }
+export function baseSet() { S.baseEpoch.n++; S.baseEpoch.t = now(); }
+export function setTest(o) { Object.assign(S.test, o); if (o && o.tapLive > 0) S.test.tap = null; }   // tests only; index.html never calls it
+export function testTap() { return S.test.tap || null; }   // the live people block's recorded input and output (tapLive)
+const testHooks = () => Object.keys(S.test).filter(k => k !== 'depthGainScope' && k !== 'tap' && S.test[k]);
+/* depthGain (scope 'disp') and depthPaint: applied to this frame's depth map right after the depth run, so everything
+   downstream (fit, cloud, lift, things) sees it. depthGain multiplies depth (divides the disparity). */
+function testDepth() {
+  const T = S.test; if (!S.disp) return;
+  if (T.depthGain && T.depthGainScope === 'disp') { const g = +T.depthGain(S.frameN, now()); if (g > 0 && g !== 1) { const D = S.disp; for (let i = 0; i < D.length; i++) D[i] /= g; } }
+  if (T.depthPaint) T.depthPaint(S.disp, S.dW, S.dH, S.frameN);
+  if (T.dispPaint) T.dispPaint(S.disp, S.dW, S.dH, { frameN: S.frameN, tS: now() / 1000 });   // roommap.md 14.6's name: the same scope
+}
 function solve(A, b) {                       // Gaussian elimination with partial pivoting, small dense systems
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
   for (let c = 0; c < n; c++) {
@@ -172,14 +231,32 @@ export function setUiMask(m) { S.uiMask = m && m.length === 3 ? m : null; }   //
 export function setOptions(o) {
   const before = { ...S.opt };
   Object.assign(S.opt, o);
-  if (o.tagSide && o.tagSide !== before.tagSide && S.calib && S.calib.mode === 'tag') resetCalibration();
-  if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration();
+  if (o.tagSide && o.tagSide !== before.tagSide && S.calib && S.calib.mode === 'tag') resetCalibration('the tag size changed');
+  if (o.camH && o.camH !== before.camH && S.calib && S.calib.mode !== 'tag') resetCalibration('the camera height changed');
+  // object memory switched on or off: a new memory (built at the next sighting) and no things; the people tracks
+  // (S.tracks, S.people: the arm's people stop reads them) are never touched here
+  if ('memOn' in o && !!o.memOn !== !!before.memOn) { S.opt.memOn = !!o.memOn; S.mem = null; S.objs = []; }
+  // people memory switched on or off: only its own entries go (S.tracks and S.people stay, so the stop's input is never
+  // emptied by a toggle)
+  if ('memPeople' in o && o.memPeople) S.memDead.people = false;   // ticked again after an error: low poses are lifted again
+  if ('memPeople' in o && !!o.memPeople !== !!before.memPeople) { S.opt.memPeople = !!o.memPeople; S.pmem = null; S.ptracks = []; S.pplExtra = S.pplExtra.filter(x => x.why === 'low'); }
+  if (o.memForgetS && S.mem) S.mem.setForget(o.memForgetS);
+  // the room map (roommap.md 6.1): its worker only while it is ticked and the source is a fixed webcam; a new map on
+  // a change of its settings; ticked again after an error, it tries again
+  if ('roomMap' in o && o.roomMap && !before.roomMap) S.mapErr = '';
+  if ('roomMap' in o || 'mapAllowed' in o) { if (S.opt.roomMap && S.opt.mapAllowed !== false) mapStart(); else roomOff(); }
+  if ('mapOn' in o && o.mapOn === false) deskOff();     // the desk map unticked (the worker starts at its first reading)
+  if ('mapOn' in o && o.mapOn && !before.mapOn) S.mapErr = '';   // ticked again after an error: it tries again
+  if (['mapAnchor', 'roomMaxM', 'maskPeopleMap', 'maskArmMap', 'appearGate'].some(k => k in o && o[k] !== before[k])) mapRestart('map settings changed');
   if (o.depthSize && o.depthSize !== before.depthSize && S.depthKind === 'dav2') { S.disp = null; }
   if (o.depthModel && o.depthModel !== before.depthModel && S.depth && depthWanted() !== S.depthKind) dropDepth();   // switched model: the new one loads below
   zoneDirty = true;
   if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; manAlpha(1); }   // no scene points: solid mannequins
   if (S.opt.maskPeople) manAlpha(1);
   if (o.view && o.view !== before.view && renderer) { userMovedView = false; placeView(); }
+  // the "Level webcam" box changed: its own state starts again (the frame stays where it is until a map moves it)
+  if ('levelCam' in o && o.levelCam !== before.levelCam) { S.level = null; S.plane.lhist = []; S.plane.hist = []; S.plane.lost = 0; S.plane.jump = 0; }
+  if ('headDir' in o && o.headDir && !before.headDir) { S.hdDead = false; S.hdErr = ''; }   // ticked again after an error: it tries again
   if (o.people && o.people !== before.people) { dsTracks.clear(); S.dsHands = []; S.hands3d = []; meshTracks.clear(); if (scene) drawHands3d(); dirty = true; S.peopleErr = ''; if (o.people === 'mesh') { S.meshFailed = false; S.meshErr = ''; } }
   if (S.opt.people === 'mesh' && !S.meshFailed && S.loaded) meshEnsure();     // loads (or swaps the weights) only when picked
   if (S.opt.depthOn && !S.depth && !S.depthLoading && S.loaded) loadDepth();
@@ -190,6 +267,7 @@ function depthWanted() { return S.opt.depthModel === 'dav2' || S.dp2Failed || !n
 function dropDepth() {
   const s = S.depth; S.depth = null; S.depthKind = ''; dp2Reset(); S.disp = null;
   if (S.fit && !(S.calib && S.calib.mode === 'tag')) S.fit = null;
+  bumpViewEpoch('depth model changed', false);
   if (s) api.lock.run(() => s.release()).catch(() => {});
 }
 /* The depth model (50 MB) loads only when it is switched on. */
@@ -251,16 +329,18 @@ async function dp2Run(frame16) {
   S.dpLast = now();
   return res;
 }
-export function resetCalibration() {
+export function resetCalibration(why = 'Recalibrate') {
   dp2Reset(); S.fEst = null;
-  S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 };
+  S.calib = null; S.K = null; S.tag = { obs: [], since: now(), tries: 0, last: null, lastAt: 0 }; S.plane = { normals: [], n: null, found: 0 }; S.level = null;
+  calibChanged('recalibrated'); bumpViewEpoch('recalibrated', false);
   S.fit = null; S.tracks = []; S.objs = []; S.bg = null; userMovedView = false; zoneDirty = true; for (const m of mannequins.values()) m.group.visible = false;
   dsTracks.clear(); S.dsHands = []; meshTracks.clear();
   S.tilt = null; S.tiltBuf = null; S.tiltInfo = null;
+  omClear(why);
 }
 // (the source changing also comes through here: the scene points' memory and the camera-motion reference go with it)
-export function stop() { dp2Reset(); dsTracks.clear(); meshTracks.clear(); S.dsHands = []; S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; }
-export function release() { dp2Reset(); focalDrop(); if (meshRun) { meshRun.release(); meshRun = null; } meshTracks.clear(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.loaded = false; }
+export function stop(why = 'the source stopped') { dp2Reset(); dsTracks.clear(); hdClear(); meshTracks.clear(); S.dsHands = []; S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; bumpViewEpoch('the source changed', true); omClear(why); }
+export function release() { mapStop(); dp2Reset(); focalDrop(); if (meshRun) { meshRun.release(); meshRun = null; } meshTracks.clear(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.loaded = false; }
 
 /* ---------- per frame ---------- */
 const poseCanvas = document.createElement('canvas'), pctx = poseCanvas.getContext('2d', { willReadFrequently: true });
@@ -272,7 +352,12 @@ function rec(k, v) { const h = S.hist[k] || (S.hist[k] = []); h.push(v); if (h.l
 export async function frame(src, W, H, T, det) {
   if (!S.loaded) return;
   S.frameN++;
-  if (!S.K || S.K.W !== W || S.K.H !== H) { S.K = intrinsics(W, H, S.calib && S.calib.mode === 'tag' ? S.calib.f : null); }
+  if (S.room.on) mapWatch();         // the room map's epochs (roommap.md 9): note the first reason of a change
+  // the room map's stage rows (roommap.md 12): main thread on depth frames (0 on the others, as wDepth); the worker's
+  // latest fusion and the latest upload to the 3D view, held from frame to frame (they run off the frame loop)
+  if (mapWants()) { T.wRoom = 0; T.wRoomW = S.room.ms.length ? S.room.ms[S.room.ms.length - 1] : 0; T.wRoomUp = S.room.upMs || 0; }
+  if (!S.K || S.K.W !== W || S.K.H !== H) { S.K = intrinsics(W, H, S.calib && S.calib.mode === 'tag' ? S.calib.f : null); calibChanged('the intrinsics were rebuilt'); }
+  if (!S.vidWH || S.vidWH[0] !== W || S.vidWH[1] !== H) { if (S.vidWH) bumpViewEpoch('video size changed', true); S.vidWH = [W, H]; }
   let t = now();
   // 1. calibration: look for the tag until it is locked (and now and then afterwards when no tag was found)
   T.wTag = 0;
@@ -293,31 +378,56 @@ export async function frame(src, W, H, T, det) {
   T.wDepth = 0;
   if (S.depth && !S.depthLoading && !(S.depthKind === 'dp2' && S.dpUsing) && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
     t = now(); await (S.depthKind === 'dp2' ? runDepthDP2 : runDepth)(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
+    if (S.test.depthGain || S.test.depthPaint || S.test.dispPaint) testDepth();   // tests only (S-6); inert otherwise
     if (!S.opt.depthOn) S.disp = null;   // switched off while the model ran: setOptions has already hidden the points and dropped the fit
     else {
       S.depthRuns.push(now()); while (S.depthRuns.length && now() - S.depthRuns[0] > 3000) S.depthRuns.shift();
-      t = now(); fitDepth(W, H, ppl); updateCloud(src, W, H, ppl); T.wFit = now() - t;
+      t = now(); fitDepth(W, H, ppl); const tc = now(); updateCloud(src, W, H, ppl); rec('cloud', now() - tc); T.wFit = now() - t;
+      T.wRoom = S.room.mainFrame === S.frameN ? S.room.mainMs : 0;   // the room map's share (masks, fields, post), inside wLift
     }
   }
-  // 4. lift, filter, track
+  // 4. lift, filter, track (the people memory step, with memPeople, runs at its end: T.wMem counts it and the things step)
+  S.memMs = 0;
   t = now(); lift(ppl, W, H); T.wLift = now() - t + (T.wFit || 0); T.wFit = 0; rec('lift', T.wLift);
   try {                              // display only (People in 3D): an error here never stops the frame loop (nor S.poseT)
     if (S.testFault === 'frame' && dsOn()) throw new Error('test: the depth skeleton failed');
     if (dsOn()) { t = now(); liftDepthSkel(ppl, W, H); T.wDs = now() - t; rec('ds', T.wDs); }
     if (peopleMode() === 'mesh') { t = now(); meshSchedule(src, W, H, ppl); T.wMesh = now() - t; rec('meshCrop', T.wMesh); }   // crops now, the runs queue behind
   } catch (e) { peopleFail(e, 'placing'); }
+  try { if (hdOn()) { t = now(); hdFrame(ppl); rec('hd', now() - t); } } catch (e) { hdFail(e); }   // display only (the head's facing)
   if (S.dsLogBuf) dsLogFrame(ppl);
   if (T.detInf > 0) rec('masks', T.detInf + (T.boxPost || 0));   // only frames where the detector ran (it skips depth frames)
   S.people = ppl; S.poseT = now();
   // 5. things: each mask a box at its depth, tracked; still ones frozen into the map; stop zone; scene graph
+  // (object memory on: tracked by objmem.js, kept while hidden, and gone only when they should have been seen)
   t = now();
   if (det && det.fresh) liftObjects(det, W, H);
-  ageObjects(); zoneCheck(); S.graph = buildGraph();
+  if (!S.opt.memOn) ageObjects();
+  zoneCheck(); S.graph = buildGraph();
   if (S.rec) recordFrame();
   T.wObj = now() - t; rec('objects', T.wObj);
+  T.wMem = S.memMs; if (S.opt.memOn || S.opt.memPeople) rec('mem', T.wMem);   // part of the lift and things rows (not added to the total again)
   dirty = true;
 }
 
+/* The things' boxes the floor fit leaves out (round 14: every thing with a drawn detection in the last 1 s, its last
+   box). The floor fit feeds people's depth, so the people stop's input. With object memory on, S.objs is the memory's
+   things (kept alive by low-score sightings and borrowed places too), so the boxes come from S.fitDrawn instead: the
+   drawn detections that were placed (liftObjects), the last second's, the newest of each thing (a newer box of the same
+   class over it at IoU > 0.2, round 14's own box gate, replaces it). No memory state is read here (review, 7 Dec:
+   safety-1; 8 Dec: by construction; safety_grep checks it). S.test.fitBoxes (tests only) counts the calls and boxes. */
+function fitThingBoxes() {
+  const tS = now() / 1000;
+  if (!S.opt.memOn) return S.objs.filter(o => o.box && tS - o.lastSeen < 1).map(o => o.box);
+  const out = S.fitDrawn.filter(d => tS - d.t < 1).map(d => d.box);
+  if (S.test.fitBoxes) { const c = S.test.fitBoxes; c.calls++; c.boxes += out.length; }
+  return out;
+}
+/* liftObjects (memory on): this frame's drawn, placed detections into S.fitDrawn (fitThingBoxes). */
+function fitDrawnAdd(obs, tS) {
+  const keep = S.fitDrawn.filter(d => tS - d.t < 1 && !obs.some(o => o.name === d.name && iou(o.box, d.box) > 0.2));
+  S.fitDrawn = keep.concat(obs.map(o => ({ box: o.box.slice(), name: o.name, t: tS })));
+}
 /* True when the next frame runs depth: the page then skips its detector on that frame and keeps the last boxes. */
 export function depthDue() { return !!(S.loaded && S.depth && S.opt.depthOn && S.disp && S.opt.depthEvery > 1 && (S.frameN + 1) % S.opt.depthEvery === 0); }
 
@@ -353,7 +463,7 @@ async function runPose(src, W, H, T) {
       runs.push([x0, y0, Math.min(W, Math.round(x0 + tw)) - x0, Math.min(H, Math.round(y0 + th)) - y0]);
     }
   }
-  let all = [], inf = 0;
+  let all = [], inf = 0, low = [];
   for (let r = 0; r < runs.length; r++) {
     const [sx, sy, sw, sh] = runs[r], o = await poseOnce(src, sx, sy, sw, sh);
     inf += o.inf;
@@ -363,14 +473,28 @@ async function runPose(src, W, H, T) {
         if (cut) d.score *= 0.7;
       }
       if (d.score >= POSE_MIN) { d.src = r; all.push(d); }
+      else if (r === 0) low.push(d);  // people memory's low-score poses: the whole-frame run only (never in the list returned)
     }
   }
   T.wPoseInf = inf; S.poseRuns = runs.length;
-  if (runs.length === 1) return all;
+  if (runs.length === 1) { S.pplLow = lowPoses(low, all); return all; }
   all.sort((a, b) => b.score - a.score);
   const keep = [];
   for (const d of all) if (keep.every(k => k.src === d.src ? iou(k.box, d.box) < 0.7 : iou(k.box, d.box) < 0.45 && ios(k.box, d.box) < 0.7)) keep.push(d);
+  S.pplLow = lowPoses(low, keep);
   return keep;
+}
+/* Low-score poses (memory.md 5.1): 0.20 to 0.40 from the whole-frame run, overlapping no person in the list (IoU < 0.5)
+   nor each other, at most 8. They keep a remembered person alive and mark where someone may be standing; they never
+   enter the people list, so the feet, the fit, the cloud, the tilt, the camera-motion test and the arm see today's. */
+function lowPoses(low, high) {
+  low.sort((a, b) => b.score - a.score);
+  const out = [];
+  for (const d of low) {
+    if (high.every(h => iou(h.box, d.box) < PH.LOW_NMS) && out.every(k => iou(k.box, d.box) < PH.LOW_NMS)) out.push(d);
+    if (out.length >= PH.LOW_MAX) break;
+  }
+  return out;
 }
 async function poseOnce(src, sx, sy, sw, sh) {
   const { w: pw, h: ph } = WORLD_MODELS.pose;
@@ -386,7 +510,7 @@ async function poseOnce(src, sx, sy, sw, sh) {
   const o = res.value.output0.data, out = [];
   for (let i = 0; i < 300; i++) {
     const b = i * 57, sc = o[b + 4];
-    if (sc < POSE_MIN * 0.7) continue;
+    if (sc < PH.POSE_LO) continue;   // 0.20: people memory's low band too (runPose returns only scores >= POSE_MIN, as before)
     const kp = new Float32Array(51);
     for (let k = 0; k < 17; k++) { kp[3 * k] = (o[b + 6 + 3 * k] - dx) / r + sx; kp[3 * k + 1] = (o[b + 7 + 3 * k] - dy) / r + sy; kp[3 * k + 2] = o[b + 8 + 3 * k]; }
     out.push({ box: [(o[b] - dx) / r + sx, (o[b + 1] - dy) / r + sy, (o[b + 2] - dx) / r + sx, (o[b + 3] - dy) / r + sy], score: sc, kp });
@@ -449,7 +573,7 @@ async function focalStep(px, dw, dh, W, H) {
       const hfov = 2 * Math.atan(dw / 2 / median(fe.f)) * 180 / Math.PI;
       fe.hfov = +hfov.toFixed(1); fe.done = true; focalDrop();
       memSet(camKey(W, H) && camKey(W, H) + '|est', { hfov: fe.hfov, at: new Date().toISOString().slice(0, 10) });
-      if (S.calib && S.calib.mode !== 'tag' && S.K && S.K.src === 'assumed') { S.K = intrinsics(W, H, null); S.calib.f = S.K.f; S.calib.hfov = S.K.hfov; S.calib.fSrc = S.K.src; zoneDirty = true; resetView(); }
+      if (S.calib && S.calib.mode !== 'tag' && S.K && S.K.src === 'assumed') { S.K = intrinsics(W, H, null); S.calib.f = S.K.f; S.calib.hfov = S.K.hfov; S.calib.fSrc = S.K.src; calibChanged('focal length estimated'); bumpViewEpoch('focal length estimated', false); zoneDirty = true; resetView(); }
     }
   } catch (e) { fe.failed = true; S.err = `Focal-length network failed (${e.message || e}); the depth uses the assumed field of view.`; focalDrop(); }
   fe.busy = false;
@@ -505,10 +629,11 @@ function lockTag(W, H) {
   const bad = !(rpe < 4) ? `corners do not fit a square (${rpe.toFixed(0)} px)` : !(camH > 0.05) ? 'camera not above the tag plane'
     : !(dist > 0.1 && dist < 20) ? `tag ${dist.toFixed(2)} m away` : !(grazing < 82) ? `tag seen edge-on (${grazing.toFixed(0)}° from the line of sight)` : '';
   if (bad) { S.tag.obs = []; S.tag.rejected = (S.tag.rejected || 0) + 1; S.tag.why = bad; return; }
-  S.K = K;
   const Rw = [p.r1, p.r2, p.r3], o = p.t;
+  S.K = K;
   S.calib = { mode: 'tag', f: K.f, fMeasured: fOk, hfov: 2 * Math.atan(W / 2 / K.f) * 180 / Math.PI, Rw, o, side: s, n: obs.length,
               id: S.tag.id, tilt, rpe, corners: U, camHeight: -dot(p.r3, p.t), dist: norm(p.t) };   // height: camera above the tag plane (m)
+  calibChanged('the tag locked'); bumpViewEpoch('tag locked', false);
   // table pixels with a known metric depth: a grid on the plane around the tag (up to 2.5 tag sides away)
   const samples = [];
   for (let gy = -5; gy <= 5; gy++) for (let gx = -5; gx <= 5; gx++) {
@@ -525,6 +650,7 @@ function lockTag(W, H) {
 function assumeCalibration(W, H) {
   S.K = intrinsics(W, H, null);
   S.calib = { mode: 'assumed', f: S.K.f, fMeasured: false, hfov: S.K.hfov, fSrc: S.K.src, camHeight: S.opt.camH, plane: 'pending', Rw: null, o: null };
+  calibChanged('calibration assumed'); bumpViewEpoch('calibration assumed', false);
   S.sizeK = null; S.objK = null; S.objCue = null; S.hHist = []; S.bg = null; S.tilt = null; S.tiltBuf = null; S.tiltInfo = null;
   setPlaneFrame([0, -1, 0]);           // level camera until the depth shows a plane
   S.calib.plane = 'level (assumed)';
@@ -533,7 +659,7 @@ function assumeCalibration(W, H) {
 function setPlaneFrame(n) {          // world frame from a plane normal n (camera frame, pointing at the camera)
   n = unit(n);
   const X = unit(sub([1, 0, 0], mul(n, n[0]))), Y = cross(n, X);
-  S.calib.Rw = [X, Y, n]; S.calib.o = mul(n, -S.opt.camH); S.calib.nrm = n;
+  S.calib.Rw = [X, Y, n]; S.calib.o = mul(n, -S.opt.camH); S.calib.nrm = n; calibChanged('the plane changed');
 }
 
 /* ---------- the camera's tilt, from people standing upright (no tag) ----------
@@ -604,6 +730,130 @@ const tiltSay = () => (tiltOn() ? `tilted ${S.tilt.pitch.toFixed(0)}° down${Mat
 const rayUV = (u, v) => [(u - S.K.cx) / S.K.f, (v - S.K.cy) / S.K.f, 1];
 const downness = (n, r) => -(n[0] * r[0] + n[1] * r[1] + n[2] * r[2]);
 
+/* ---------- the level webcam (Depth Pro 2, no tag) ----------
+   Joel's live test (8 Dec): the scene and the people tipped, the horizon off level, when the laptop moved a little or
+   he leaned in; it often snapped back after a few seconds, not always. Measured on a painted room (pw/level_probe.mjs):
+   the plane test (any plane facing up within 45°, fitted within 4% of the band's depth) took a near slanted surface
+   (rolled 25°) and the corner of a wall and the floor (pitched 40°, rolled 12°) as the floor, a lost floor put the frame
+   back to level and the next lock took whatever came next, each with a jump and a re-placed 3D view.
+   A webcam (the page's fixed webcam: not a video, not the wrist camera; a tag never comes here) sits on a laptop or a
+   desk and points about level, so its floor frame follows one small set of rules (the "Level webcam" box, on by
+   default; unticked, the floor search is fix14's, as 14.2):
+   - level until the depth shows a floor clearly: a plane in the lower band fitted within 2% of the band's median depth
+     and holding 45% of its points, rolled under 5°, pitched between 5° up and 45° down, 0.1-3 m below the camera; and
+     8 of the last 12 such passing maps (within 4 s; a rejected map does not count against it) agree within 3°;
+   - nothing new is taken while the webcam moves (and 1 s after) or while people cover half the lower band; after a move
+     the maps from before it no longer count and the frame is free to find the new floor;
+   - the frame turns towards what the maps agree on at most 2° a second (8° a second until it first gets there), so it
+     never jumps, and it is never put back to level because the floor went out of view: the last frame is held;
+   - once it has got there (settled) and the webcam has not moved, the floor cannot have changed (review rev15, a lean-in
+     with a lap or an arm in view took the frame 16° and the height 1 m and did not always come back): a new aim within
+     4° of the frame and of where it settled (and a height within 20%) only after it has held 2 s with 80% of the maps
+     agreeing; a bigger one only after 10 s at 80%, and never to a plane nearer the camera than 0.8 of the floor's
+     height (a lap, a desk edge); the height's "10 maps in a row" jump only before it settles;
+   - the camera's height follows only maps whose plane passes and lies within 4° of the frame.
+   The 3D view is never re-placed by it (the view places itself every 30 frames unless the user moved it). People are
+   rebuilt upright on the frame's up (lift), so with the frame steady they stand steady. */
+const LV = { roll: 5, pitchUp: 5, pitchDown: 45, tol: 0.02, inliers: 0.45, agree: 3, need: 8, of: 12, win: 4, slew: 2, slewFirst: 8, cover: 0.5, hNear: 4,
+             dead: 1, deadLock: 2, near: 4, holdNear: 2, holdFar: 10, holdFrac: 0.8, hFar: 0.8, settleS: 3 };
+const levelCam = () => S.opt.mapAllowed !== false && S.opt.levelCam !== false;   // the page's "a fixed webcam" (index.html mapAllowed) and the box
+const pitchRoll = n => [Math.asin(Math.max(-1, Math.min(1, -n[2]))) * 180 / Math.PI, Math.atan2(n[0], -n[1]) * 180 / Math.PI];   // degrees down, degrees of roll
+function levelPlane(mp, cover) {
+  const P = S.plane, c = S.calib, tS = now() / 1000;
+  const L = S.level || (S.level = { maps: 0, used: 0, changes: 0, why: '', reject: '', hold: '', settled: false, fresh: false, atAim: 0, t: tS, moves: 0, cand: null, reaims: 0, refused: 0 });
+  const dt = Math.min(0.5, Math.max(0, tS - L.t)); L.t = tS; L.maps++;
+  const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) * 180 / Math.PI;
+  const med = ns => unit([median(ns.map(q => q[0])), median(ns.map(q => q[1])), median(ns.map(q => q[2]))]);
+  const moves = (S.mot ? S.mot.moves : 0) + (S.test.levelMoves | 0);   // (levelMoves: tests only, a webcam move the painted depth cannot show)
+  if (moves !== L.moves) { L.moves = moves; P.lhist = []; L.cand = null; L.settled = false; L.fresh = false; L.atAim = 0; P.jump = 0; L.hold = ''; }   // the webcam moved: free to find the new floor
+  L.why = !camSteady() ? 'the webcam is moving' : cover > LV.cover ? 'people cover the lower part of the view' : mp.length <= 30 ? 'too little depth in the lower part of the view' : '';
+  if (L.why) return;                                                 // held: nothing changes
+  const tol = 0.04 * median(mp.map(p => p[2]));
+  const hOf = n => { const hs = mp.map(p => -dot(n, p)).filter(x => x > 0), h0 = median(hs); return median(hs.filter(x => Math.abs(x - h0) < tol)); };
+  const pl = ransacPlane(mp, 0.7, LV.tol);
+  let n = null, hn = NaN;
+  if (!pl) L.reject = 'no plane facing up';
+  else {
+    const [p, r] = pitchRoll(pl.n), h = hOf(pl.n);
+    L.reject = pl.inliers < LV.inliers ? `a loose plane (${Math.round(100 * pl.inliers)}% of the points)` : Math.abs(r) > LV.roll ? `a plane rolled ${r.toFixed(0)}°`
+      : p < -LV.pitchUp || p > LV.pitchDown ? `a plane pitched ${p.toFixed(0)}°` : !(h > 0.1 && h < 3) ? `a plane ${isFinite(h) ? h.toFixed(2) + ' m' : 'not'} below the camera` : '';
+    if (!L.reject) { n = pl.n; hn = h; L.used++; }
+  }
+  // the passing maps of the last 4 s (at most 12): a rejected map neither counts for nor against the floor
+  const H = P.lhist || (P.lhist = []);
+  if (n) H.push({ t: tS, n, h: hn });
+  while (H.length > LV.of || (H.length && tS - H[0].t > LV.win)) H.shift();
+  let t = null, tH = NaN, nAg = 0;
+  if (H.length >= LV.need) {
+    const m = med(H.map(q => q.n)), ag = H.filter(q => ang(q.n, m) < LV.agree);
+    if (ag.length >= LV.need) { t = med(ag.map(q => q.n)); tH = median(ag.map(q => q.h)); nAg = ag.length; }
+  }
+  const h0 = c.hFrom === 'plane' && c.hEst > 0 ? c.hEst : null;
+  if (L.cand) { L.cand.all++; if (t && ang(t, L.cand.n) < LV.agree) L.cand.ok++; }   // a candidate: is it agreed on, map after map?
+  if (t) {
+    if (!(L.settled && P.n)) {                                       // finding the floor (first, after a move or a re-aim)
+      if (!P.n || ang(t, P.n) > LV.dead) P.n = t;
+      L.fresh = true; P.found++; c.plane = `found in the depth (${nAg} of the last ${H.length} passing maps agree)`; L.cand = null; L.hold = '';
+    } else {                                                         // settled, the webcam not moved: the floor stays unless...
+      const d = ang(t, P.n);
+      if (d <= LV.deadLock) { L.cand = null; L.hold = ''; }
+      else {
+        if (!L.cand || ang(t, L.cand.n) > LV.agree) L.cand = { n: t, since: tS, ok: 0, all: 0 };
+        L.cand.h = tH;
+        const near = d < LV.near && ang(t, L.anchor || P.n) < LV.near, held = tS - L.cand.since;   // near: of this frame and of where it first settled (no walking off by steps)
+        const agreeOk = L.cand.all > 0 && L.cand.ok >= LV.holdFrac * L.cand.all;
+        const hOk = h0 == null || (near ? Math.abs(tH - h0) / h0 < 0.2 : tH >= LV.hFar * h0);
+        L.hold = !hOk ? `a plane ${d.toFixed(0)}° off ${tH < h0 ? 'nearer than the floor' : 'at another height'} (${tH.toFixed(2)} m): not taken without a webcam move`
+          : `a plane ${d.toFixed(0)}° off: taken if it holds ${near ? LV.holdNear : LV.holdFar} s (${held.toFixed(1)} s)`;
+        if (hOk && agreeOk && held >= (near ? LV.holdNear : LV.holdFar)) {
+          P.n = t; L.cand = null; L.hold = '';
+          c.plane = `found in the depth (${nAg} of the last ${H.length} passing maps agree${near ? '' : `, held ${held.toFixed(0)} s`})`;
+          if (!near) { L.settled = false; L.fresh = true; L.atAim = 0; P.jump = 0; L.reaims++; }      // a re-aim: the height may follow it
+        } else if (!hOk) L.refused++;
+      }
+    }
+  }
+  if (P.n) {                                                         // turn towards it, slowly
+    const a = ang(c.nrm, P.n);
+    if (a > 0.05) {
+      const step = Math.min(a, (L.settled ? LV.slew : LV.slewFirst) * dt), k = step / a;
+      const nn = a - step < 0.05 ? P.n : unit(add(mul(c.nrm, Math.sin((1 - k) * a * Math.PI / 180)), mul(P.n, Math.sin(k * a * Math.PI / 180))));
+      const h = h0 != null ? h0 : S.opt.camH;
+      setPlaneFrame(nn); c.o = mul(c.nrm, -h); c.camHeight = h; calibChanged('the plane changed'); zoneDirty = true; L.changes++;
+    } else if (!L.settled && L.fresh) {                              // there (an aim from maps since the last move): settled once
+      L.atAim = L.atAim || tS;                                       // the height has been taken too (or 3 s on)
+      if ((h0 != null && !P.jump) || tS - L.atAim > LV.settleS) { L.settled = true; L.anchor = P.n; }
+    }
+  }
+  // the height: only from a map whose plane passed and lies along the frame (as fix14: slowly, single maps 20% off
+  // ignored); 10 such maps in a row move it only before the frame settles (a fixed webcam's floor does not move)
+  if (n && P.n && ang(n, c.nrm) < LV.hNear) {
+    const h = hOf(c.nrm);
+    if (h > 0.1 && h < 3) {
+      let hN = h0;
+      if (h0 == null) { hN = h; P.jump = 0; }
+      else if (Math.abs(h - h0) / h0 < 0.2) { hN = 0.9 * h0 + 0.1 * h; P.jump = 0; }
+      else if (!L.settled && (P.jump = (P.jump || 0) + 1) >= 10) { hN = h; P.jump = 0; }
+      if (h0 == null || Math.abs(hN - h0) >= 0.005) { c.hEst = hN; c.o = mul(c.nrm, -hN); c.camHeight = hN; c.hFrom = 'plane'; calibChanged('the camera height moved'); zoneDirty = true; }
+    }
+  }
+}
+
+// the level webcam's state for stats() (tests, the HUD): on, the frame's and the agreed plane's pitch and roll, why held
+function levelStats() {
+  const L = S.level, c = S.calib, r = x => +x.toFixed(2);
+  if (!levelCam() || S.dispKind !== 'dp2' || !c || c.mode === 'tag') return { on: false, box: S.opt.levelCam !== false };
+  const f = c.nrm ? pitchRoll(c.nrm) : null, t = S.plane.n ? pitchRoll(S.plane.n) : null;
+  return { on: true, pitch: f && r(f[0]), roll: f && r(f[1]), target: t && [r(t[0]), r(t[1])], maps: L ? L.maps : 0, used: L ? L.used : 0, changes: L ? L.changes : 0, held: L ? L.why : '', reject: L ? L.reject : '',
+           settled: !!(L && L.settled), hold: L ? L.hold : '', reaims: L ? L.reaims : 0, refused: L ? L.refused : 0, zHeld: S.zHeld || 0, zMatch: S.zMatch || null, zApply: !zStopLive() };
+}
+// one line for the calibration text: the frame's state and why a map was last turned down
+function levelSay() {
+  const s = levelStats(); if (!s.on) return '';
+  const st = !S.plane.n ? 'level (no floor found yet)' : `pitched ${s.pitch.toFixed(0)}° down, rolled ${s.roll.toFixed(0)}°, ${s.settled ? 'settled' : 'finding the floor'}`;
+  return ` Level webcam: ${st}${s.held ? `; held: ${s.held}` : ''}${s.hold ? `; ${s.hold}` : ''}${s.reject ? `; last map turned down: ${s.reject}` : ''}; ${s.used} of ${s.maps} maps passed.`;
+}
+
 /* Fit metric depth to this depth map. Tag: w = 1/z = a*d + b on table pixels around the tag (both terms when the
    pixels span enough depth, else b = 0), one pass of outlier removal. No tag: z = k/d, with k from the assumed camera
    height above the plane found in the lower part of the image, else from an assumed scene depth. */
@@ -629,10 +879,12 @@ function fitDepth(W, H, ppl) {
   if (S.dispKind === 'dp2') {
     S.fit = { a: W / S.K.f, b: 0, n: 0, err: NaN, terms: 1, how: 'model', stale: false };
     const K = S.K, mp = [];
+    let cut = 0, cells = 0;            // how much of the lower band people cover (the level webcam's pause)
     for (let v = H * 0.6; v < H * 0.98; v += H / 40) for (let u = W * 0.04; u < W * 0.96; u += W / 48) {
-      if (inBox(u, v)) continue; const z = zFromDisp(dispAt(u, v, W, H, 0)); if (!(z > 0.1 && z < 30)) continue;
+      cells++; if (inBox(u, v)) { cut++; continue; } const z = zFromDisp(dispAt(u, v, W, H, 0)); if (!(z > 0.1 && z < 30)) continue;
       mp.push([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z]);
     }
+    if (levelCam()) { levelPlane(mp, cut / (cells || 1)); return; }
     // The floor (or the table) is taken only when it looks like one, map after map (fix14, Joel's live test of 7 Dec:
     // a close webcam view gave the white wall behind a face as a "floor" tilted 55°, 5 m below the camera, and the whole
     // scene and the virtual arm swung with it): it faces up within 45° of a level camera's up (a camera tilted further
@@ -655,7 +907,7 @@ function fitDepth(W, H, ppl) {
         const n = unit([median(ns.map(q => q[0])), median(ns.map(q => q[1])), median(ns.map(q => q[2]))]), agree = ns.filter(q => ang(q, n) < 8);
         if (agree.length >= 8) {
           const n2 = unit([median(agree.map(q => q[0])), median(agree.map(q => q[1])), median(agree.map(q => q[2]))]);
-          P.n = n2; P.normals = agree; P.lost = 0; P.jump = 0; setPlaneFrame(n2); c.hEst = null; c.hFrom = null;
+          P.n = n2; P.normals = agree; P.lost = 0; P.jump = 0; setPlaneFrame(n2); c.hEst = null; c.hFrom = null; calibChanged('the plane changed');
           c.plane = `found in the depth (${agree.length} of the last ${P.hist.length} maps)`; resetView();
         }
       }
@@ -663,17 +915,19 @@ function fitDepth(W, H, ppl) {
       P.lost = good && ang(pl.n, P.n) < 10 ? 0 : (P.lost || 0) + 1;
       if (P.lost >= 20) {
         P.n = null; P.normals = []; P.hist = []; P.lost = 0; P.jump = 0; setPlaneFrame(upGuess());
-        c.hEst = null; c.hFrom = null; c.camHeight = S.opt.camH; c.o = mul(c.nrm, -S.opt.camH);
+        c.hEst = null; c.hFrom = null; c.camHeight = S.opt.camH; c.o = mul(c.nrm, -S.opt.camH); calibChanged('the plane was reset');
         c.plane = 'level (assumed): the floor went out of view'; zoneDirty = true; resetView(); return;
       }
     }
     if (P.n) {
-      const h = hOf(c.nrm);
+      const h = hOf(c.nrm), h0 = c.hFrom === 'plane' && c.hEst > 0 ? c.hEst : null;
       if (h > 0.1 && h < 3) {
-        if (!(c.hEst > 0) || c.hFrom !== 'plane') { c.hEst = h; P.jump = 0; }
-        else if (Math.abs(h - c.hEst) / c.hEst < 0.2) { c.hEst = 0.9 * c.hEst + 0.1 * h; P.jump = 0; }
-        else if (++P.jump >= 10) { c.hEst = h; P.jump = 0; }      // a real change (a different floor in view)
-        c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true;
+        let hN = h0;
+        if (h0 == null) { hN = h; P.jump = 0; }
+        else if (Math.abs(h - h0) / h0 < 0.2) { hN = 0.9 * h0 + 0.1 * h; P.jump = 0; }
+        else if (++P.jump >= 10) { hN = h; P.jump = 0; }      // a real change (a different floor in view)
+        // written (and calibChanged) only when it moves by 5 mm or more: the memory re-expresses places on each change
+        if (h0 == null || Math.abs(hN - h0) >= 0.005) { c.hEst = hN; c.o = mul(c.nrm, -hN); c.camHeight = hN; c.hFrom = 'plane'; calibChanged('the camera height moved'); zoneDirty = true; }
       }
     }
     return;
@@ -702,7 +956,7 @@ function fitDepth(W, H, ppl) {
   // the camera's tilt from people standing upright, once there is one: the floor frame follows it (by more than 0.5°)
   if (S.tilt && S.sizeK && !S.plane.n) {
     const c = S.calib, n = S.tilt.n, turn = c.nrm ? Math.acos(Math.min(1, dot(c.nrm, n))) * 180 / Math.PI : 99;
-    if (turn > 0.5) { setPlaneFrame(n); if (c.hEst) c.o = mul(n, -c.hEst); c.plane = tiltSay(); zoneDirty = true; if (turn > 5) resetView(); }
+    if (turn > 0.5) { setPlaneFrame(n); if (c.hEst) c.o = mul(n, -c.hEst); calibChanged('the tilt changed'); c.plane = tiltSay(); zoneDirty = true; if (turn > 5) resetView(); }
   }
   // better, when people's feet are in view: the floor in front of them. The camera level at height h above the floor
   // (h from the feet, at the body-size scale) puts a floor pixel at row v at depth z = h f / (v - cy): hundreds of metric
@@ -724,10 +978,10 @@ function fitDepth(W, H, ppl) {
   const steady = hq && (hq[2] - hq[0]) / hq[1] < 0.15 && hq[1] > 0.3 && hq[1] < 12;
   if (S.sizeK || steady) {
     const h = steady ? hq[1] : S.opt.camH, K = S.K, fp = [];
-    { const c = S.calib; c.hEst = h; c.o = mul(c.nrm, -h); c.camHeight = h; c.hFrom = steady ? 'feet' : 'typed'; zoneDirty = true; }
+    { const c = S.calib; c.hEst = h; c.o = mul(c.nrm, -h); c.camHeight = h; c.hFrom = steady ? 'feet' : 'typed'; calibChanged('the camera height moved'); zoneDirty = true; }
     const feet = ppl.flatMap(p => [15, 16].filter(j => p.kp[3 * j + 2] > 0.5).map(j => p.kp[3 * j + 1]));
     const v0 = Math.max(2, feet.length ? Math.min(...feet) - 0.02 * H : K.cy + 0.25 * H), nF = S.calib.nrm || [0, -1, 0], dMin = 0.06 * H / K.f;
-    const boxes = [...ppl.map(p => p.box), ...S.objs.filter(o => o.box && now() / 1000 - o.lastSeen < 1).map(o => o.box)];
+    const boxes = [...ppl.map(p => p.box), ...fitThingBoxes()];
     for (let v = v0; v < H - 2; v += H / 60) for (let u = W * 0.03; u < W * 0.97; u += W / 64) {
       if (boxes.some(b => u > b[0] && u < b[2] && v > b[1] - 4 && v < b[3] + 4)) continue;
       const dn = downness(nF, rayUV(u, v)); if (!(dn > dMin)) continue;   // above the horizon (or just under it)
@@ -753,11 +1007,11 @@ function fitDepth(W, H, ppl) {
   }
   if (S.sizeK) {                     // the floor then comes from a person's feet (in lift), else the assumed height
     k = S.sizeK; how = 'person';
-    if (S.plane.n) { S.plane.n = null; S.plane.normals = []; setPlaneFrame(upGuess()); if (S.calib.hEst) S.calib.o = mul(S.calib.nrm, -S.calib.hEst); S.calib.plane = S.tilt ? tiltSay() : 'level (assumed)'; resetView(); }
+    if (S.plane.n) { S.plane.n = null; S.plane.normals = []; setPlaneFrame(upGuess()); if (S.calib.hEst) S.calib.o = mul(S.calib.nrm, -S.calib.hEst); calibChanged('the plane was reset'); S.calib.plane = S.tilt ? tiltSay() : 'level (assumed)'; resetView(); }
   }
   else if (S.objK) {                 // the plane found in the depth then gets its height from this scale
     k = S.objK; how = 'objects';
-    if (hRel > 0) { const h = hRel * k, c = S.calib; c.hEst = c.hEst ? 0.8 * c.hEst + 0.2 * h : h; if (c.hEst > 0.05 && c.hEst < 4) { c.o = mul(n, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true; } }
+    if (hRel > 0) { const h = hRel * k, c = S.calib; c.hEst = c.hEst ? 0.8 * c.hEst + 0.2 * h : h; if (c.hEst > 0.05 && c.hEst < 4) { c.o = mul(n, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'plane'; zoneDirty = true; } calibChanged('the camera height moved'); }
   }
   else if (hRel > 0) { k = S.opt.camH / hRel; how = 'plane'; }
   if (!isFinite(k)) {                // scene median depth assumed
@@ -805,8 +1059,8 @@ function fitAB(pts) {
   const err = median(pts.map(([d, , z]) => Math.abs(1 / (f.a * d + f.b) - z) / z));
   return { ...f, n: pts.length, err, terms: spread ? 2 : 1 };
 }
-function ransacPlane(P, minUp = 0.3) {   // minUp: how much the plane must face up (-n.y); 0.3 is 72° from up at most
-  let best = null; const zs = median(P.map(p => p[2])), tol = 0.04 * zs;
+function ransacPlane(P, minUp = 0.3, tolK = 0.04) {   // minUp: how much the plane must face up (-n.y); 0.3 is 72° from up at most; tolK: the fit's band, of the median depth
+  let best = null; const zs = median(P.map(p => p[2])), tol = tolK * zs;
   for (let it = 0; it < 80; it++) {
     const a = P[(Math.random() * P.length) | 0], b = P[(Math.random() * P.length) | 0], c = P[(Math.random() * P.length) | 0];
     let n = cross(sub(b, a), sub(c, a)); const l = norm(n); if (l < 1e-9) continue; n = mul(n, 1 / l);
@@ -917,7 +1171,12 @@ function bodyMask(M, ppl, zp, W, H, gw, gh, step) {
 // by more than 30% of its own) and it lies between them, more than 10% from both
 const flying = (d, a, b) => (a - d) * (d - b) > 0 && Math.abs(a - b) > 0.3 * d && Math.abs(a - d) > 0.1 * d && Math.abs(b - d) > 0.1 * d;
 function updateCloud(src, W, H, ppl) {
-  if (!S.opt.cloud || !S.disp || !S.fit || !S.calib || !S.calib.Rw) { if (cloud) cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; S.cloudP90 = 0; manAlpha(1); return; }
+  // the live points are drawn unless the room is drawn as the map alone; the loop also runs, without drawing, to feed
+  // the room map (roommap.md 6.2): F is this depth map's frame for the map's worker, or null. A depth map of a model
+  // already switched away from (its run was in flight at the switch) is not fused: it would start the new map in the
+  // old model's scale class, and the map would start again 10 depth maps later (step 7, P1)
+  const drawLive = S.opt.cloud && roomDrawn() !== 'map', fuse = mapWants() && S.dispKind === S.depthKind;
+  if ((!drawLive && !fuse) || !S.disp || !S.fit || !S.calib || !S.calib.Rw) { if (cloud) cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; S.cloudP90 = 0; manAlpha(1); return; }
   const step = S.opt.cloudStep === 1 ? 1 : CLOUD_STEP, gw = Math.floor(S.dW / step), gh = Math.floor(S.dH / step), n = gw * gh;
   if (!cloud || cloud.userData.n !== n) {
     for (const p of [cloud, cloudHeld]) if (p) { scene.remove(p); p.geometry.dispose(); p.material.dispose(); }
@@ -934,6 +1193,8 @@ function updateCloud(src, W, H, ppl) {
   if (!S.bg || S.bg.n !== n || S.bg.W !== W || S.bg.H !== H) S.bg = { n, W, H, z: new Float32Array(n), col: new Float32Array(3 * n) };
   const bz = S.bg.z, bc = S.bg.col, M = cloudMask, zp = ppl.map(p => personZ(p, W, H));
   bodyMask(M, ppl, zp, W, H, gw, gh, step);
+  let F = null; if (fuse) try { F = mapFrameStart(W, H, ppl, zp); } catch (e) { mapFail(e); }
+  const keepBg = S.opt.cloud;   // S.bg as before: only while the points are on
   // black bars (a 4:3 or upright video in a 16:9 player, a letterboxed film): edge rows and columns that are black all
   // along are left out, one more cell inside for the blurred edge; a dark scene (bars over most of the frame) is kept
   const dark = j => px[j] < 20 && px[j + 1] < 20 && px[j + 2] < 20;
@@ -964,6 +1225,22 @@ function updateCloud(src, W, H, ppl) {
     if (!(z > 0.15 && z < CLOUD_MAX_M)) z = NaN;
     else if (flying(d, x >= 2 ? D[i - 2] : d, x + 2 < dW ? D[i + 2] : d) || flying(d, y >= 2 ? D[i - 2 * dW] : d, y + 2 < dH ? D[i + 2 * dW] : d)) z = NaN;
     const zq = who ? zp[who - 1] : NaN, behind = who > 0 && z > zq + 0.45 + 0.08 * zq;
+    if (F || !drawLive) {            // world Z for the below-floor test (put() does the same sum when it draws)
+      const qx = z * (u - K.cx) / K.f - o[0], qy = z * (v - K.cy) / K.f - o[1], qz = z - o[2], Zw = R[2][0] * qx + R[2][1] * qy + R[2][2] * qz;
+      const below = Zw < (tag ? -2.5 : -Math.max(0.5, 0.15 * z));
+      if (F && (x & 1) && (y & 1)) { // the cell lands on the map's half grid: its depth, colour and class (section 4.3)
+        const hx = x >> 1, hy = y >> 1;
+        if (hx < F.gw && hy < F.gh) {
+          const hc = hy * F.gw + hx, j = 4 * cell, ok = z > 0 && !below;
+          F.z[hc] = ok ? z : NaN; F.rgb[3 * hc] = px[j]; F.rgb[3 * hc + 1] = px[j + 1]; F.rgb[3 * hc + 2] = px[j + 2];
+          F.cls[hc] = cellClass(ok ? z : NaN, F.people && who > 0 && !behind, F.people ? F.BZ[hc] : NaN, F.armOn ? F.arm[hc] : 0);
+        }
+      }
+      if (!drawLive) {               // nothing drawn: only the remembered room behind people, as before
+        if (keepBg && z > 0 && !below && !(who && !behind) && (!(m & 128) || behind)) { const j = 4 * cell; bz[cell] = z; bc[3 * cell] = SRGB[px[j]]; bc[3 * cell + 1] = SRGB[px[j + 1]]; bc[3 * cell + 2] = SRGB[px[j + 2]]; }
+        continue;
+      }
+    }
     if (who && !behind && !S.opt.maskPeople && z > 0) {   // on a person's body: drawn as seen (not remembered as the room)
       if (put(pos, k, u, v, z) < (tag ? -2.5 : -Math.max(0.5, 0.15 * z))) continue;
       const j = 4 * cell; col[3 * k] = SRGB[px[j]]; col[3 * k + 1] = SRGB[px[j + 1]]; col[3 * k + 2] = SRGB[px[j + 2]]; k++;
@@ -987,11 +1264,12 @@ function updateCloud(src, W, H, ppl) {
     hist[Math.min(hist.length - 1, (z * 4) | 0)]++;
     if (!(m & 128) || behind) { bz[cell] = z; bc[3 * cell] = r; bc[3 * cell + 1] = g; bc[3 * cell + 2] = b; }   // nobody in the way: remembered
   }
+  if (F) try { mapFeed(F, W, H); } catch (e) { mapFail(e); }   // a map error stops the map only
   const size = CLOUD_CELL * step * W / (dW * K.f);    // the angle a grid cell spans from the webcam, with some overlap
   for (const [p, cnt] of [[cloud, k], [cloudHeld, kh]]) {
     const g = p.geometry; g.setDrawRange(0, cnt);
     for (const a of [g.attributes.position, g.attributes.color]) { if (a.clearUpdateRanges) { a.clearUpdateRanges(); a.addUpdateRange(0, 3 * cnt); } a.needsUpdate = true; }
-    p.material.size = (p.material.userData.scaled === false ? 0.04 : size) * (S.opt.pointScale || 1); p.visible = cnt > 0;
+    p.material.size = (p.material.userData.scaled === false ? 0.04 : size) * (S.opt.pointScale || 1); p.visible = drawLive && cnt > 0;
     p.material.opacity = (p === cloudHeld ? HELD_OPACITY : 1) * Math.max(0.1, Math.min(1, S.opt.pointAlpha ?? 0.9));
   }
   manAlpha(k > 0 && !S.opt.maskPeople ? 0.35 : 1);   // with the people's own points drawn, they are see-through mannequins round them
@@ -999,6 +1277,453 @@ function updateCloud(src, W, H, ppl) {
   let acc = 0, p90 = 0;
   for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc >= 0.9 * k) { p90 = (b + 1) / 4; break; } }
   S.cloudP90 = k > 200 ? p90 : 0; S.cloudN = k; S.cloudHeldN = kh; dirty = true;
+}
+
+/* ---------- the room map (roommap.md): main-thread side ----------
+   Each depth map's half grid (floor(dW/2) × floor(dH/2) cells, frame pixel u = (2·gx + 1.5)·W/dW) goes to a module
+   worker (mapworker.js) that fuses it into a TSDF in the webcam's own camera frame. Here: the cells' depth (the live
+   depth, S.fit's scale), colour and class (0 static, 1 person, 2 arm, 255 invalid; section 4.3), filled in
+   updateCloud's loop; the epochs (section 9); the frame pool and its transfers (section 5); stats and the HUD.
+   One way only: nothing the map makes is read by S.fit, lift, the people, the things, the graph's positions or any of
+   the arm's stops. The map's scale (the opt-in 'map' experiment) scales the worker's own input; it is never written
+   anywhere else. A worker error stops the map, says so, and changes nothing else. */
+const MAP_V = '2026-12-08r';   // the room map's landing tag (mapworker.js; it imports tsdf.js and mapscale.js with the same)
+const ARM_BOARD_R = 0.035;           // m: the wrist camera's board, from the wrist point to the camera (roommap.md 14.3)
+const R0 = () => ({ on: false, busy: false, pool: [], seq: 0, epoch: 0, key: '', why: '', t0: 0, frames: 0, posted: 0,
+             dropped: 0, stale: 0, ms: [], live: 1, gain: 1, anchor: null, restarts: 0, restart: null, restartAt: 0, stat: null,
+             ptsNext: null, ptsN: 0, upMs: 0, ups: 0, cls: '', clsNext: '', clsN: 0, armOut: false, armSim: false, cells: 0, BZ: null, arm: null,
+             refWant: 0, ref: null, mainMs: 0, mainFrame: -1, whyNext: '', hist: [], probe: 0 });   // a fresh object each time (its arrays are not shared)
+S.room = R0();
+/* the desk layer (roommap.md 4.5, 6.3): fed from wristTick while wMap (mapOn) is ticked and the angles are real */
+const D0 = () => ({ on: false, epoch: 0, why: '', t0: 0, readings: 0, fused: 0, skippedMoving: 0, skippedGap: 0, prev: null, last: null,
+             stat: null, ptsNext: null, ptsN: 0, seq: 0, legacy: 0, ms: [], fov: 60 });
+S.desk = D0();
+/* the map worker, shared by both layers: created when the room map or the desk map first needs it, terminated when
+   neither does (or the world view is released); { w, ready } */
+let MW = null;
+const mapWants = () => !!(S.opt.roomMap && S.opt.mapAllowed && S.room.on && MW && MW.ready && !S.mapErr);
+/* what the room is drawn as now: the chosen roomDraw only while the map runs (ticked, a fixed webcam, no error); else
+   the live points as before, so a video source or a map error never leaves the 3D view without its points */
+const roomDrawn = () => S.opt.roomMap && S.opt.mapAllowed !== false && !S.mapErr && ['map', 'both'].includes(S.opt.roomDraw) ? S.opt.roomDraw : 'points';
+/* the map's own restarts (cleared, settings changed, the scale source changed, scale drift or jump) */
+function mapRestart(why) { const M = S.mapEpoch; M.n++; M.why = why; M.t = now(); }
+/* any map error (main thread or worker): both layers stop, the error is shown, nothing else changes */
+function mapFail(e) {
+  S.mapErr = String((e && e.message) || e || 'unknown error');
+  mapStop();
+}
+function mapWorker() {
+  if (MW) return MW;
+  if (S.mapErr) return null;
+  let w;
+  try { w = new Worker(new URL(`./mapworker.js?v=${MAP_V}`, import.meta.url), { type: 'module' }); }
+  catch (e) { mapFail(e); return null; }
+  MW = { w, ready: false };
+  w.onmessage = e => { try { mapMessage(e.data); } catch (err) { mapFail(err); } };
+  w.onerror = e => { e.preventDefault(); mapFail(e.message || 'the map worker failed to load'); };
+  w.onmessageerror = () => mapFail('a message to the map worker could not be read');
+  w.postMessage({ t: 'init' });
+  return MW;
+}
+/* the room layer on (ticked, a fixed webcam) */
+function mapStart() {
+  if (S.room.on || S.mapErr || !mapWorker()) return;
+  S.room = { ...R0(), on: true, t0: now(), why: 'the room map was switched on' };
+}
+/* the room layer off; the worker too unless the desk layer still uses it (its room layer is then emptied) */
+function roomOff() {
+  if (!S.room.on) return;
+  S.room = R0(); roomPtsHide();
+  if (S.desk.on && MW) MW.w.postMessage({ t: 'clear', layer: 'room', epoch: -1, why: 'the room map was switched off' });
+  else mapStop();
+}
+/* the desk layer off; the worker too unless the room layer still uses it */
+function deskOff() {
+  if (!S.desk.on) return;
+  const keep = S.room.on && MW;
+  S.desk = { ...D0(), epoch: S.desk.epoch + 1 }; deskPtsHide();
+  if (keep) MW.w.postMessage({ t: 'clear', layer: 'desk', epoch: S.desk.epoch, why: 'the desk map was switched off' });
+  else mapStop();
+}
+/* both layers off and the worker gone (unticked, an error, the world view released) */
+function mapStop() {
+  if (MW) { const w = MW.w; w.onmessage = w.onerror = w.onmessageerror = null; w.terminate(); }
+  MW = null;
+  for (const f of mapReplies.values()) f({ error: S.mapErr || 'the map was switched off' });
+  mapReplies.clear();
+  S.room = R0(); S.desk = { ...D0(), epoch: S.desk.epoch + 1 };
+  roomPtsHide(); deskPtsHide();
+}
+function mapMessage(m) {
+  const R = S.room, D = S.desk;
+  switch (m.t) {
+    case 'ready': if (MW) MW.ready = true; return;
+    case 'buffers':                  // the frame's arrays back, with what the worker did with it
+      R.busy = false;
+      if (m.z && R.pool.length < 2) R.pool.push({ z: m.z, cls: m.cls, rgb: m.rgb });
+      if (m.stale || !R.on) return;
+      R.frames = m.frames; R.anchor = { how: m.how, s: m.s, held: m.held, rejected: m.rejected, restarts: m.restarts }; R.live = m.live || 1;
+      if (m.ms > 0) { R.ms.push(m.ms); if (R.ms.length > 90) R.ms.shift(); rec('wRoomW', m.ms); }
+      R.hist.push({ t: Math.round(now()) / 1000, how: m.how, s: m.s, held: !!m.held, gain: R.gain, live: R.live, rejected: m.rejected, restart: m.restart || null });
+      if (R.hist.length > 600) R.hist.shift();
+      if (m.probe) R.probeLast = m.probe;
+      if (m.restart) {               // the scale left the live depth's (map experiment only): start again
+        R.restart = m.restart; R.restartAt = now(); R.restarts = m.restarts;
+        mapRestart(m.restart === 'scale drift' ? "scale drift (the map's scale left the live depth's by over 5% for 2 s)" : 'scale jump (the live depth jumped by over 3% for 12 depth maps)');
+      }
+      return;
+    case 'stat':
+      if (m.layer === 'room' && R.on) R.stat = m;
+      if (m.layer === 'desk' && D.on && m.epoch === D.epoch) D.stat = m;
+      return;
+    case 'points':                   // drawn in loop3 (mapUploads): the newest waits there, an older one goes back now
+      if (m.layer === 'desk') {
+        if (D.ptsNext) pointsBack('desk', D.ptsNext.pos, D.ptsNext.col);
+        if (!D.on || m.epoch !== D.epoch) { D.ptsNext = null; pointsBack('desk', m.pos, m.col); return; }
+        D.ptsNext = m; D.ptsN = m.n; return;
+      }
+      if (R.ptsNext) pointsBack('room', R.ptsNext.pos, R.ptsNext.col);
+      if (!R.on) { R.ptsNext = null; pointsBack('room', m.pos, m.col); return; }
+      R.ptsNext = m; R.ptsN = m.n; return;
+    case 'ref': R.ref = m; return;
+    case 'reply': { const f = mapReplies.get(m.id); if (f) { mapReplies.delete(m.id); f(m); } return; }
+    case 'error': mapFail(`the map worker stopped (${m.message})`); return;
+  }
+}
+const mapReplies = new Map();
+let mapAsks = 0;
+/* ask the worker (query, surface, probe): a Promise of its reply; { error } if the map is off, stops or takes over 5 s */
+function mapAsk(msg, transfer = []) {
+  if (!MW || !MW.ready) return Promise.resolve({ error: S.mapErr || 'the map is off' });
+  const id = ++mapAsks;
+  return new Promise(res => {
+    const to = setTimeout(() => { if (mapReplies.delete(id)) res({ error: 'the map worker did not answer within 5 s' }); }, 5000);
+    mapReplies.set(id, r => { clearTimeout(to); res(r); });
+    MW.w.postMessage({ ...msg, id }, transfer);
+  });
+}
+/* used point buffers back to the worker's pool (transferred: nothing is garbage-collected per post) */
+function pointsBack(layer, pos, col) {
+  if (MW && pos && pos.byteLength && col && col.byteLength) MW.w.postMessage({ t: 'points-back', layer, pos, col }, [pos.buffer, col.buffer]);
+}
+/* ---------- the room map in the 3D view (roommap.md 2 and 7) ----------
+   One THREE.Points per layer, allocated at capacity (room 100k, desk 40k), its colour a normalised Uint8 RGBA attribute
+   (sRGB bytes, turned linear in the shader; alpha 0.35-1 by how often a cell was seen: unsure surfaces look faint).
+   The worker's buffers are swapped in (the used ones go back), so an upload is one bufferSubData of the drawn range. */
+const ROOM_PTS = 100000, ROOM_VOX = 0.04, DESK_PTS = 40000, DESK_VOX = 0.02;
+let roomGroup = null, roomPts = null, deskGroup = null, deskPts = null, wristLive = null;
+function roomPtsHide() { if (roomPts) { roomPts.geometry.setDrawRange(0, 0); roomPts.userData.n = 0; roomGroup.visible = false; } }   // nothing drawn from a stopped map
+function deskPtsHide() { if (deskPts) { deskPts.geometry.setDrawRange(0, 0); deskPts.userData.n = 0; deskGroup.visible = false; } }
+function mapPointsObj(n, vox) {
+  const g = new THREE.BufferGeometry();
+  const pos = new THREE.BufferAttribute(new Float32Array(3 * n), 3), col = new THREE.BufferAttribute(new Uint8Array(4 * n), 4, true);
+  pos.setUsage(THREE.DynamicDrawUsage); col.setUsage(THREE.DynamicDrawUsage);
+  g.setAttribute('position', pos); g.setAttribute('color', col); g.setDrawRange(0, 0);
+  const m = new THREE.PointsMaterial({ size: vox * 1.25, sizeAttenuation: true, vertexColors: true, transparent: true, depthWrite: false });
+  m.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\n\tvColor.rgb = pow( vColor.rgb, vec3( 2.2 ) );'); };   // sRGB bytes -> linear
+  const p = new THREE.Points(g, m); p.frustumCulled = false; p.userData.n = 0;
+  return p;
+}
+/* a points message into its THREE.Points: swap the arrays in, the old ones back to the worker; ms spent */
+function pointsSwap(P, m, layer) {
+  const t0 = now(), g = P.geometry, pa = g.attributes.position, ca = g.attributes.color, n = m.n;
+  if (m.pos.length === pa.array.length && m.col.length === ca.array.length) {
+    const op = pa.array, oc = ca.array;
+    pa.array = m.pos; ca.array = m.col;
+    pointsBack(layer, op, oc);
+  } else {                           // not a pool buffer (never expected): copy, and hand the message's arrays back
+    pa.array.set(m.pos.subarray(0, 3 * n)); ca.array.set(m.col.subarray(0, 4 * n));
+    pointsBack(layer, m.pos, m.col);
+  }
+  for (const [a, k] of [[pa, 3], [ca, 4]]) { a.clearUpdateRanges(); a.addUpdateRange(0, k * n); a.needsUpdate = true; }
+  g.setDrawRange(0, n); P.userData.n = n; P.userData.epoch = m.epoch;
+  return now() - t0;
+}
+/* the pending point uploads (loop3, before the render that sends them to the GPU); -1 when there was none */
+function mapUploads() {
+  const R = S.room, D = S.desk; let ms = -1;
+  if (R.ptsNext && roomPts) { const m = R.ptsNext; R.ptsNext = null; ms = pointsSwap(roomPts, m, 'room'); R.ups++; }
+  if (D.ptsNext && deskPts) { const m = D.ptsNext; D.ptsNext = null; rec('wDeskUp', pointsSwap(deskPts, m, 'desk')); }
+  return ms;
+}
+/* the layers' matrices (roommap.md 2), every loop3 tick. Room: camera frame (map scale) -> world -> three.js:
+   x = R0·(p/L) - R0·o, y = R2·(p/L) - R2·o, z = -(R1·(p/L) - R1·o), L = map depth ÷ live depth of the latest fused
+   frame (1 unless the 'map' experiment or a test gain is on), so the map sits in the live depth's scale. */
+function mapPlace() {
+  if (!roomGroup) return;
+  deskPlace();
+  const R = S.room, c = S.calib, how = roomDrawn();
+  const on = how !== 'points' && R.on && roomPts.userData.n > 0 && roomPts.userData.epoch === R.epoch && !!(c && c.Rw);
+  roomGroup.visible = on;
+  if (!on) return;
+  const Rw = c.Rw, o = c.o, Li = 1 / (R.live > 0 ? R.live : 1), ro = i => Rw[i][0] * o[0] + Rw[i][1] * o[1] + Rw[i][2] * o[2];
+  roomGroup.matrix.set(Rw[0][0] * Li, Rw[0][1] * Li, Rw[0][2] * Li, -ro(0),
+                       Rw[2][0] * Li, Rw[2][1] * Li, Rw[2][2] * Li, -ro(2),
+                       -Rw[1][0] * Li, -Rw[1][1] * Li, -Rw[1][2] * Li, ro(1),
+                       0, 0, 0, 1);
+  roomGroup.matrixWorldNeedsUpdate = true;
+  roomPts.material.opacity = how === 'both' ? 0.6 : 1;
+}
+/* Desk: base frame -> world -> three.js, M = W3 · T(b0, b1, b3) · Rz(yaw), b = baseWorld() (yaw in degrees): the
+   desk layer is pure FK in the arm's base frame, so it follows the drawn arm wherever its base is placed */
+function deskPlace() {
+  const D = S.desk, b = S.arm && S.arm.baseWorld ? S.arm.baseWorld() : null;
+  const on = D.on && S.opt.mapOn !== false && deskPts.userData.n > 0 && deskPts.userData.epoch === D.epoch && !!b;
+  deskGroup.visible = on;
+  if (!on) return;
+  const y = b[2] * Math.PI / 180, c = Math.cos(y), sn = Math.sin(y);
+  deskGroup.matrix.set(c, -sn, 0, b[0],
+                       0, 0, 1, b[3] || 0,
+                       -sn, -c, 0, -b[1],
+                       0, 0, 0, 1);
+  deskGroup.matrixWorldNeedsUpdate = true;
+}
+/* the arm as camera-frame capsules for the map's arm mask (roommap.md 14.3): the same chain points, radii and "only with
+   real angles" rule as memory's armCapsulesCam (S-4), in metres instead of pixels, plus the wrist camera's board. Null
+   with simulated angles: the drawn arm is not in the picture. */
+function armCapsules3d() {
+  const P = S.arm && S.arm.wristPose ? S.arm.wristPose() : null;
+  if (!P || !P.live || !S.calib || !S.calib.Rw) return null;
+  const g = S.arm.graph([]), J = g && g.joints_position; if (!J || J.length < 2) return null;
+  const pc = J.map(toCam), caps = [];
+  for (let i = 0; i + 1 < pc.length && i < ARM_LINK_R.length; i++) caps.push({ a: pc[i], b: pc[i + 1], r: ARM_LINK_R[i] });
+  if (pc.length > 4 && P.pos) caps.push({ a: pc[4], b: toCam(P.pos), r: ARM_BOARD_R });
+  return caps;
+}
+/* the half-grid frame for this depth map, or null (the worker busy: newest wins, this one is counted as dropped) */
+function mapFrameStart(W, H, ppl, zp) {
+  const R = S.room, t0 = now();
+  if (R.busy) { R.dropped++; return null; }
+  const gw = Math.floor(S.dW / 2), gh = Math.floor(S.dH / 2), nm = gw * gh;
+  R.pool = R.pool.filter(b => b.z.length === nm);   // a new depth size: new buffers (a pool of 2, refilled as frames come back)
+  const F = R.pool.pop() || { z: new Float32Array(nm), cls: new Uint8Array(nm), rgb: new Uint8Array(3 * nm) };
+  F.cls.fill(255); F.z.fill(NaN);
+  F.gw = gw; F.gh = gh; F.W = W; F.H = H; F.t0 = t0;
+  F.grid = { gw, gh, su: 2 * W / S.dW, ou: 1.5 * W / S.dW, sv: 2 * H / S.dH, ov: 1.5 * H / S.dH, f: S.K.f, cx: S.K.cx, cy: S.K.cy };
+  // people (section 4.3): the high-score poses' boxes at their depth, plus memory's low-score poses and coasting people
+  // (S.pplExtra, from the frame before; memory.md S-5). bodyMask itself is not changed.
+  F.people = S.opt.maskPeopleMap !== false;
+  if (!R.BZ || R.BZ.length !== nm) { R.BZ = new Float32Array(nm); R.arm = new Uint8Array(nm); }
+  F.BZ = R.BZ; F.BZ.fill(NaN);
+  if (F.people) fillBoxDepth(F.BZ, ppl.map((p, i) => ({ box: p.box, z: zp[i] })).concat(S.pplExtra || []), F.grid);
+  // the arm: its capsules plus 2 cm, whatever the depth, only while its angles are real
+  F.arm = R.arm; F.arm.fill(0); F.caps = null;
+  const caps = S.arm ? armCapsules3d() : null;
+  R.armSim = !!S.arm && !caps && !!(S.arm.wristPose && S.arm.wristPose());
+  F.armOn = !!caps && S.opt.maskArmMap !== false;
+  if (caps) F.caps = caps;
+  if (F.armOn) paintCapsules(F.arm, caps, F.grid, 0.02);
+  R.armOut = F.armOn;
+  F.ms0 = now() - t0;
+  return F;
+}
+/* after the loop: the epoch, the test hooks (map input only), the scale class, then the post (transferred) */
+function mapFeed(F, W, H) {
+  const R = S.room, t0 = now(), T = S.test;
+  // the scale class (tag / tof / model / assumed) changed and held for 10 depth maps: start again (section 9)
+  // A new epoch first: it takes the scale class it starts in, so one change (a depth model change, which also changes
+  // the class) starts the map once, with its own reason (step 7, P1: it used to start again 10 depth maps later)
+  const cl = scaleClass();
+  mapWatch();
+  if (R.whyNext) { R.epoch++; R.why = R.whyNext; R.whyNext = ''; R.t0 = now(); R.cls = cl; R.clsN = 0; }
+  if (!R.cls) R.cls = cl;
+  else if (cl !== R.cls) { if (cl !== R.clsNext) { R.clsNext = cl; R.clsN = 0; } if (++R.clsN >= 10) { mapRestart(`scale source changed: ${R.cls} to ${cl}`); R.cls = cl; R.clsN = 0; } }
+  else R.clsN = 0;
+  // test hooks, the map's input only (memory.md S-6, roommap.md 14.6): never S.fit, the people, the things or the cloud
+  let gain = 1;
+  if (T.depthGain && T.depthGainScope === 'map') { const g = +T.depthGain(S.frameN, now()); if (g > 0 && isFinite(g)) gain = g; }
+  if (T.mapGain) { const g = +T.mapGain(now() / 1000, S.frameN); if (g > 0 && isFinite(g)) gain *= g; }   // roommap.md 14.6: (tS, frameN), map input only
+  if (T.mapPaint) {
+    if (T.mapPaint === 'armCaps') {   // the undilated capsules' near side as depth; arm and person cells keep their class
+      if (F.caps) { const D = capsuleDepth(F.caps, F.grid); for (let i = 0; i < D.length; i++) if (D[i] > 0) { if (F.cls[i] === 1 || F.cls[i] === 2) continue; F.z[i] = D[i]; F.cls[i] = 0; } }
+    } else T.mapPaint(F, F.grid);
+  }
+  if (gain !== 1) { const z = F.z; for (let i = 0; i < z.length; i++) z[i] *= gain; }
+  R.gain = gain;
+  const msg = { t: 'frame', epoch: R.epoch, why: R.why, seq: ++R.seq, tMs: now(), grid: F.grid, z: F.z, cls: F.cls, rgb: F.rgb,
+                base: cl, stale: !!(S.fit && S.fit.stale), anchor: S.opt.mapAnchor || 'auto', zMax: S.opt.roomMaxM === 4 ? 4 : 2, gain,
+                appearGate: S.opt.appearGate !== false, wantRef: now() - R.refWant < 5000, probe: now() - R.probe < 5000 };
+  const tr = [F.z.buffer, F.cls.buffer, F.rgb.buffer];
+  if (msg.probe) { msg.people = peopleSegs(); tr.push(msg.people.buffer); }   // tests (mapProbe): the people's bones, camera frame
+  R.busy = true; R.posted++;
+  MW.w.postMessage(msg, tr);
+  const ms = F.ms0 + (now() - t0);
+  R.mainMs = ms; R.mainFrame = S.frameN; rec('wRoom', ms);
+}
+/* Called every frame while the worker runs (and before each post): a view or map epoch since the last look means a new
+   map. Its reason is the first change since the last fused depth map: Recalibrate, then "calibration assumed" 1.5 s
+   later with no depth fused in between, starts the map once, "recalibrated". */
+function mapWatch() {
+  const R = S.room, key = `${S.viewEpoch.n}/${S.mapEpoch.n}`;
+  if (key === R.key) return;
+  if (R.key && !R.whyNext) R.whyNext = S.mapEpoch.t > S.viewEpoch.t ? S.mapEpoch.why : S.viewEpoch.why;
+  R.key = key;
+}
+/* the scale the map is in, in words (section 8): measured only with a tag seen now or the 8×8 by the webcam */
+function mapScaleLabel() {
+  const c = S.calib, f = S.fit; if (!c || !f) return { text: 'no depth yet', measured: false };
+  let t;
+  if (c.mode === 'tag') t = f.stale ? "from the tag's last fit (the tag is not seen now)" : 'measured with the tag';
+  else if (f.how === 'tof') t = 'measured by the 8×8 sensor by the webcam';
+  else if (f.how === 'model') t = `model: Depth Pro 2's own metres (not measured, typically 4-9% off); focal ${c.fSrc === 'assumed' ? 'ASSUMED (65° field of view; a focal error passes straight into depth)' : /^estimated/.test(c.fSrc || '') ? 'ESTIMATED by its network' : 'measured with the tag'}`;
+  else t = `ASSUMED: from ${f.how === 'person' ? 'body size' : f.how === 'objects' ? 'object sizes' : f.how === 'floor' ? 'the floor at the typed height' : 'a 2.5 m scene'} (Depth Anything)`;
+  const measured = (c.mode === 'tag' && !f.stale) || f.how === 'tof';
+  if (S.opt.mapAnchor === 'map' && !measured) t += ', held to the first view (experiment: steadier, not more accurate)';
+  return { text: t, measured };
+}
+/* the room map's state, for stats(), the HUD and tests. Counts in the map's cells; live: map depth ÷ live depth. */
+export function roomMapStats() {
+  const R = S.room, st = R.stat, sc = mapScaleLabel(), q = (a, p) => quant(a.length ? a : [NaN], p);
+  return { on: !!S.opt.roomMap, allowed: S.opt.mapAllowed !== false, worker: !!(MW && R.on), workerAlive: !!MW, ready: !!(MW && MW.ready), err: S.mapErr || '',
+           epoch: R.epoch, why: R.why, startedS: R.t0 ? Math.round((now() - R.t0) / 100) / 10 : null, mapEpoch: S.mapEpoch.n, viewEpoch: S.viewEpoch.n,
+           frames: R.frames, posted: R.posted, dropped: R.dropped, droppedFrac: R.posted + R.dropped ? R.dropped / (R.posted + R.dropped) : 0,
+           workerMs: q(R.ms, 0.5), workerP90: q(R.ms, 0.9), mainMs: med('wRoom'), mainP90: quant(S.hist.wRoom || [NaN], 0.9), cloudMs: med('cloud'),
+           surface: st ? st.surface : 0, free: st ? st.free : 0, coarse: st ? st.coarse : 0, bricks: st ? st.bricks : 0, cap: st ? st.cap : 0,
+           full: !!(st && st.full), nearlyFull: !!(st && st.nearlyFull), people: st ? st.peopleCells : 0, peopleDropped: st ? st.peopleDropped : 0,
+           bytes: st ? st.bytes : 0, points: R.ptsN, p90Z: st ? st.p90Z / (R.live || 1) : 0,
+           draw: roomDrawn(), drawn: !!(roomGroup && roomGroup.visible), drawnN: roomPts ? roomPts.userData.n : 0,
+           upMs: med('wRoomUp'), upP90: quant(S.hist.wRoomUp || [NaN], 0.9), uploads: R.ups,
+           live: R.live, gain: R.gain, anchor: R.anchor, mode: S.opt.mapAnchor, restarts: R.restarts, restart: R.restart && now() - R.restartAt < 10000 ? R.restart : null,
+           scale: sc.text, scaleMeasured: sc.measured, scaleClass: R.cls, maxM: S.opt.roomMaxM === 4 ? 4 : 2,
+           armLeftOut: R.armOut, armSimulated: R.armSim, test: testHooks().length > 0 };
+}
+/* the HUD's desk line (roommap.md 12); [] until the desk map has had a reading with real angles */
+function deskHud() {
+  const D = S.desk;
+  if (!D.on || S.opt.mapOn === false) return [];   // an error: the map line says it (roomHud)
+  const d = deskMapStats(), k = n => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`, ago = s => s == null ? '' : s < 90 ? `${Math.round(s)} s ago` : `${Math.round(s / 60)} min ago`;
+  const full = d.full ? ` · desk map full (${d.cap.toLocaleString('en-US')} bricks): far surfaces skipped` : d.nearlyFull ? ` · desk map nearly full (${d.bricks.toLocaleString('en-US')} of ${d.cap.toLocaleString('en-US')} bricks)` : '';
+  return [`desk   ${k(d.surface)} surface cells (2 cm, arm base) · ${d.fused.toLocaleString('en-US')} 8×8 readings fused, ${d.skippedMoving.toLocaleString('en-US')} skipped (wrist turning over 30°/s)${S.selfHits ? ` · ${S.selfHits} zones on the gripper ignored` : ''}${full} · started ${ago(d.startedS)}: ${d.why}`];
+}
+/* the HUD's map lines (roommap.md 12); [] when the room map is off */
+function roomHud(full) {
+  if (!S.opt.roomMap && !(S.mapErr && (S.opt.roomMap || S.opt.mapOn !== false))) return [];
+  if (S.mapErr) return [`map    ERROR: the map worker stopped (${S.mapErr}). The rest of the world view runs as before.`];
+  const r = roomMapStats(), out = [], k = n => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`, ago = s => s == null ? '' : s < 90 ? `${Math.round(s)} s ago` : `${Math.round(s / 60)} min ago`;
+  if (!r.allowed) return ['map    paused: the source is a video (needs a fixed webcam)'];
+  if (!r.worker || !r.ready) return ['map    starting the map worker…'];
+  if (!full) return r.restart ? [`map    started again: ${r.restart}`] : [];   // the one-line view has ' · map N cells'
+  out.push(`map    room ${k(r.surface)} surface cells (4 cm, to ${r.maxM} m) · ${r.frames.toLocaleString('en-US')} depth maps fused (${r.dropped} skipped while busy) · ${f1(r.workerMs)} ms each (worker), ${f1(r.mainMs)} ms main · scale: ${r.scale} · ${r.armLeftOut ? 'arm left out' : r.armSimulated ? 'arm not left out (its angles are simulated)' : 'no arm'} · started ${ago(r.startedS)}: ${r.why || 'the room map was switched on'}`);
+  if (r.mode === 'map' && !r.scaleMeasured) out.push(`map    scale held to the first view (experiment): the map differs from the live depth by ${(100 * (r.live - 1)).toFixed(1)}% (${r.restarts} restarts)`);
+  if (r.restart) out.push(`map    started again: ${r.restart === 'scale drift' ? "scale drift (the map's scale left the live depth's by over 5% for 2 s)" : 'scale jump'}`);
+  if (r.full) out.push(`map    full (${r.cap.toLocaleString('en-US')} bricks): far surfaces skipped`);
+  else if (r.nearlyFull) out.push(`map    nearly full (${r.bricks.toLocaleString('en-US')} of ${r.cap.toLocaleString('en-US')} bricks)`);
+  if (r.peopleDropped) out.push('map    people layer full: oldest dropped');
+  if (r.test) out.push('map    TEST HOOKS ON');
+  out.push(`map    worker ~${(r.bytes / 1e6).toFixed(1)} MB · ${r.people} people cells now · display and planning aid only: the arm's stops never read it`);
+  return out;
+}
+
+/* ---------- the room map: the scene graph's block and the exports (roommap.md 8, 14.5) ----------
+   Counts and labels only (no points, colours or depth images: privacy, 14.10). Display and planning aid: the arm's
+   stops read none of it (13). */
+const r1 = v => Math.round(v * 10) / 10;
+function roomMapGraph() {
+  const R = S.room, st = R.stat, D = S.desk, ds = D.stat, sc = mapScaleLabel(), tNow = now();
+  const room = S.opt.roomMap ? {
+    frame: "the webcam's own (x right, y down, z forward); drawn in this graph's frame through the calibration, in the live depth's scale",
+    cell_m: ROOM_VOX, range_m: [0.3, S.opt.roomMaxM === 4 ? 4 : 2], counted_to_m: 1.5,
+    surface_cells: st ? st.surface : 0, free_cells: st ? st.free : 0, coarse_cells_beyond_1_5_m: st ? st.coarse : 0, bricks: st ? st.bricks : 0, full: !!(st && st.full),
+    fused_depth_maps: R.frames, skipped_busy: R.dropped,
+    started_s_ago: R.t0 ? r1((tNow - R.t0) / 1000) : null, started_because: R.why || (R.on ? 'the room map was switched on' : ''),
+    scale: sc.text, scale_measured: sc.measured, scale_held_to_first_view: S.opt.mapAnchor === 'map' && !sc.measured,
+    map_vs_live_pct: r1(100 * ((R.live || 1) - 1)), drift_restarts: R.restarts,
+    people_cells_now: st ? st.peopleCells : 0, arm_left_out: !!R.armOut,
+    ...(S.mapErr ? { error: S.mapErr } : S.opt.mapAllowed === false ? { paused: 'the source is not a fixed webcam' } : {}),
+  } : null;
+  const desk = S.opt.mapOn !== false ? {
+    frame: "the arm's base: x, y on the desk, z up, origin on the desk under the base",
+    cell_m: DESK_VOX, surface_cells: ds ? ds.surface : 0, fused_8x8_readings: D.fused, skipped_moving: D.skippedMoving,
+    started_s_ago: D.t0 ? r1((tNow - D.t0) / 1000) : null, started_because: D.why || 'not started: no 8×8 reading with the arm\'s real angles yet',
+  } : null;
+  return { display_and_planning_only: true, read_by_the_arm_stops: false, webcam_layer: room, desk_layer: desk,
+           query: 'world.mod.mapQuery({min:[x,y,z], max:[x,y,z]}) gives surface / free / unknown / people cell counts in a box within 1.5 m of the webcam; display and planning only' };
+}
+/* the people's bones in the camera frame (live scale), 6 numbers a bone, for mapProbe's peopleInStatic (tests only) */
+function peopleSegs() {
+  const out = [];
+  if (S.calib && S.calib.Rw) for (const tr of S.tracks) for (const [a, b] of BONES) { const A = tr.j[a], B = tr.j[b]; if (A && B) out.push(...toCam(A), ...toCam(B)); }
+  return Float32Array.from(out);
+}
+/* points between frames: 'camera' (the webcam's, live scale), 'world' (this graph's), 'base' (the arm's) */
+function frameTo(p, from, to) {
+  if (from === to) return p;
+  const b = S.arm && S.arm.baseWorld ? S.arm.baseWorld() : null;
+  const w = from === 'world' ? p : from === 'camera' ? toWorld(p) : b ? fromBaseW(p, b) : null;
+  if (!w) return null;
+  return to === 'world' ? w : to === 'camera' ? toCam(w) : b ? toBase(w, b) : null;
+}
+function fromBaseW(q, b) { const y = b[2] * Math.PI / 180, c = Math.cos(y), sn = Math.sin(y); return [b[0] + c * q[0] - sn * q[1], b[1] + sn * q[0] + c * q[1], q[2] + (b[3] || 0)]; }
+/* Cell counts in a box (roommap.md 4.7): box { min, max } in frame 'world' (default), 'camera' or 'base'; layer 'room',
+   'desk' or both that are on. A box in another frame is turned into the layer's frame by its 8 corners, so the cells
+   counted are those of the axis-aligned box round them there. Room: in the live scale (the box goes to the map's scale
+   by L); cells beyond 1.5 m from the webcam only with includeCoarse (then coarse: true). A Promise. */
+export async function mapQuery(box, { frame = 'world', layer = null, includeCoarse = false } = {}) {
+  const out = { frame };
+  const ok = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+  if (!box || !ok(box.min) || !ok(box.max)) return { ...out, error: 'mapQuery: box must be { min: [x, y, z], max: [x, y, z] } in metres' };
+  const corners = [];
+  for (let i = 0; i < 8; i++) corners.push([(i & 1 ? box.max : box.min)[0], (i & 2 ? box.max : box.min)[1], (i & 4 ? box.max : box.min)[2]]);
+  const aabb = (to, k) => {
+    const q = corners.map(c => frameTo(c, frame, to)); if (q.some(v => !v)) return null;
+    return { min: [0, 1, 2].map(a => k * Math.min(...q.map(v => v[a]))), max: [0, 1, 2].map(a => k * Math.max(...q.map(v => v[a]))) };
+  };
+  const want = layer ? [layer] : [...(S.room.on ? ['room'] : []), ...(S.desk.on ? ['desk'] : [])];
+  for (const L of want) {
+    const on = L === 'room' ? S.room.on : S.desk.on;
+    if (!on || !(S.calib && S.calib.Rw)) { out[L] = { error: `the ${L === 'room' ? 'room' : 'desk'} map is off` }; continue; }
+    const bx = aabb(L === 'room' ? 'camera' : 'base', L === 'room' ? (S.room.live || 1) : 1);
+    if (!bx) { out[L] = { error: 'no arm base to place the box' }; continue; }
+    const r = await mapAsk({ t: 'query', layer: L, min: bx.min, max: bx.max, includeCoarse });
+    if (r.error) { out[L] = { error: r.error }; continue; }
+    out[L] = { cell_m: L === 'room' ? ROOM_VOX : DESK_VOX, surface: r.surface, occupied: r.occupied, free: r.free, unknown: r.unknown, people: r.people || 0,
+               coarse: (r.coarse || 0) > 0, coarse_cells: r.coarse || 0, cells: r.cells, ...(r.note ? { note: r.note } : {}) };
+  }
+  return out;
+}
+/* The surface points of a layer (positions only, never colours; not wired to any download): { pos, n, layer, frame },
+   in the live scale. mapSurface(maxN, layer, frame) or mapSurface(layer, frame). A Promise. */
+export async function mapSurface(a = 100000, b = 'room', c = 'world') {
+  let maxN = a, layer = b, frame = c;
+  if (typeof a === 'string') { layer = a; frame = typeof b === 'string' && b !== 'room' && b !== 'desk' ? b : 'world'; maxN = 100000; }
+  const L = layer === 'desk' ? 'desk' : 'room', on = L === 'room' ? S.room.on : S.desk.on;
+  if (!on) return { pos: new Float32Array(0), n: 0, layer: L, frame, error: `the ${L} map is off` };
+  const r = await mapAsk({ t: 'surface', layer: L, maxN });
+  if (r.error) return { pos: new Float32Array(0), n: 0, layer: L, frame, error: r.error };
+  const k = L === 'room' ? 1 / (S.room.live || 1) : 1, from = L === 'room' ? 'camera' : 'base', pos = r.pos;
+  for (let i = 0; i < r.n; i++) {
+    const p = frameTo([pos[3 * i] * k, pos[3 * i + 1] * k, pos[3 * i + 2] * k], from, frame) || [NaN, NaN, NaN];
+    pos[3 * i] = p[0]; pos[3 * i + 1] = p[1]; pos[3 * i + 2] = p[2];
+  }
+  return { pos: pos.subarray(0, 3 * r.n), n: r.n, layer: L, frame };
+}
+/* (tests) the map's health in numbers (roommap.md 8): calling it turns on, for 5 s, the per-frame copies the worker
+   needs (the last depth map, the people's bones). opts.pixels: frame pixels [[u, v], ...] for refZAt (live scale). */
+export async function mapProbe(opts = {}) {
+  const R = S.room, first = now() - R.probe > 5000;
+  R.probe = now();
+  const q = a => ({ med: a.length ? quant(a, 0.5) : null, p90: a.length ? quant(a, 0.9) : null });
+  const base = { epoch: R.epoch, why: R.why, frames: R.frames, anchorHist: R.hist.slice(), restarts: R.restarts, live: R.live,
+                 ms: q(R.ms), mainMs: q(S.hist.wRoom || []), desk: deskMapStats(), warming: first };
+  if (!R.on) return { ...base, error: S.mapErr || 'the room map is off' };
+  const r = await mapAsk({ t: 'probe', pixels: opts.pixels || null });
+  if (r.error) return { ...base, error: r.error };
+  return { ...base, surface: r.surface, floating: r.floating, floatingFrac: r.floatingFrac, peopleInStatic: r.peopleInStatic,
+           armCellsLastFrame: r.armCellsLastFrame, armCellsUsedStatic: r.armCellsUsedStatic, armUnionFloating: r.armUnionFloating,
+           armUnion: r.armUnion, fillIn: r.fillIn, fillInOf: r.fillInOf, refZAt: r.refZAt, probedFrames: r.probedFrames, workerEpoch: r.epoch };
+}
+/* the map's scale for others (roommap.md 14.5): live = map depth ÷ live depth for the latest fused frame */
+export function mapScaleNow() {
+  const R = S.room; if (!R.on || !R.frames) return null;
+  return { s: R.anchor ? R.anchor.s : 1, live: R.live, how: R.anchor ? R.anchor.how : 'none', epoch: R.epoch };
+}
+/* the reference depth image in S.fit's scale (refZ ÷ live), NaN where refW < 3; asks the worker for it for the next 5 s
+   (at most 2 Hz). Null until one of this epoch has come. Nothing uses it this round. */
+export function mapRefDepth() {
+  const R = S.room; if (!R.on) return null;
+  R.refWant = now();
+  const f = R.ref; if (!f || f.epoch !== R.epoch) return null;
+  return { epoch: f.epoch, tMs: f.tMs, gw: f.gw, gh: f.gh, grid: f.grid, z: f.z };
 }
 
 /* ---------- lifting and tracking ---------- */
@@ -1059,11 +1784,51 @@ function limitBody(J, tr, update) {
   }
 }
 
+/* zSteady (the level webcam, Depth Pro 2): one bad depth map does not throw a person, and a real move shows at once.
+   Each person keeps their raw distance of the last 3 depth maps (p.zMaps; p.zMapF, the last map's number), carried
+   from the last frame's person matched one to one by box (zPrev: IoU over 0.3, the best pairs first, a box height
+   within 0.8-1.25x, and none for a box overlapping two of them about as well), so a person stepping in front of
+   another does not take their history. This map's value is replaced by the last map's only when the 2 maps before
+   agree within 10% and it is over 25% from both (review rev15: the median of 3 put someone walking in one map late).
+   Never while the arm is armed, arming or moving (zStopLive, asked fresh each frame, not armBusy's 0.1 s cache): the
+   people stop then reads round 14's distance. (Not armed, the stop has nothing to stop, and arming needs nobody in view.) */
+function zStopLive() {
+  let m = null; try { m = S.arm && S.arm.motionState ? S.arm.motionState() : null; } catch (e) { return true; }
+  return !!(m && (m.armed || m.arming || m.pending || m.mode));
+}
+function zPrev(ppl) {
+  const prev = S.people.filter(o => o.zMaps), pairs = [], ov = new Map(), m = new Map(), usedO = new Set();
+  const bh = b => b[3] - b[1];
+  for (const p of ppl) for (const o of prev) {
+    const v = iou(p.box, o.box); if (!(v > 0.3)) continue;
+    (ov.get(p) || ov.set(p, []).get(p)).push(v); const hr = bh(p.box) / bh(o.box);
+    if (hr > 0.8 && hr < 1.25) pairs.push([v, p, o]);
+  }
+  // ambiguous: a box overlapping two of the last frame's people about as well (the second within 0.1 of the best)
+  const amb = p => { const v = ov.get(p).slice().sort((a, b) => b - a); return v.length > 1 && v[1] > v[0] - 0.1; };
+  pairs.sort((a, b) => b[0] - a[0]);
+  for (const [, p, o] of pairs) { if (m.has(p) || usedO.has(o) || amb(p)) continue; m.set(p, o); usedO.add(o); }
+  S.zMatch = [m.size, ppl.length];
+  return m;
+}
+function zSteady(p, zp, q, apply) {
+  const zs = q ? q.zMaps.slice() : [];
+  if (q && q.zMapF === S.dispFrame) zs.pop();                        // the same map as last frame: its newest value
+  const a = zs[zs.length - 1], b = zs[zs.length - 2];
+  zs.push(zp); if (zs.length > 3) zs.shift();
+  p.zMaps = zs; p.zMapF = S.dispFrame;
+  const off = x => Math.abs(zp - x) / x;
+  const out = apply && a > 0 && b > 0 && Math.abs(a - b) / Math.max(a, b) < 0.1 && off(a) > 0.25 && off(b) > 0.25 ? a : zp;
+  if (out !== zp) S.zHeld = (S.zHeld || 0) + 1;
+  if (S.test.zLog && S.test.zLog.length < 5000) S.test.zLog.push([S.frameN, S.dispFrame, zp, out, apply ? 1 : 0]);   // tests only (zsteady_check)
+  return out;
+}
 function lift(ppl, W, H) {
   const tS = now() / 1000;
-  if (!S.calib || !S.calib.Rw) { for (const p of ppl) p.track = null; return; }
+  if (!S.calib || !S.calib.Rw) { for (const p of ppl) p.track = null; S.pplExtra = []; return; }
   const K = S.K, flat = !S.fit;      // no depth scale yet (or no depth model): each person flat at the distance their size gives
   S.flat = flat;
+  const zq = !flat && S.fit && S.fit.how === 'model' && levelCam() ? zPrev(ppl) : null, zApply = zq && !zStopLive();
   for (const p of ppl) {
     const kp = p.kp, z = new Float32Array(17).fill(NaN), zs = flat ? sizeZ(p) : NaN;
     for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) z[j] = flat ? zs : zFromDisp(dispAt(kp[3 * j], kp[3 * j + 1], W, H));
@@ -1085,6 +1850,9 @@ function lift(ppl, W, H) {
       if (S.fit && S.fit.how === 'floor' && h > 0.2 && dA > 0.04 * H / K.f) { zp = (h - 0.08) / dA + (sit ? 0.42 : 0.82 * nA[2]); p.zFrom = 'feet'; }
       else { const sz = sizeZBoth(p); if (sz && Math.abs(zp / sz - 1) > 0.25) { zp = sz; p.zFrom = 'body size'; } }
     }
+    // the level webcam (Depth Pro 2): a single depth map far off the two before is not taken (zSteady; not while the
+    // arm is armed or moving: then this is round 14's distance)
+    if (zq && isFinite(zp)) zp = zSteady(p, zp, zq.get(p), zApply);
     p.z = zp;
     if (!isFinite(zp)) { p.q = null; continue; }
     // Upright: the person is rebuilt on a vertical plane through where they stand, facing the camera. Each joint is where
@@ -1118,10 +1886,12 @@ function lift(ppl, W, H) {
     for (const p of ppl) if (p.q) for (const j of [15, 16]) if (p.q[j] && p.kp[3 * j + 2] > 0.5) hs.push(0.08 - dot(S.calib.nrm, p.q[j]));
     if (hs.length) {
       const h = median(hs);
-      if (h > 0.1 && h < 12) { const c = S.calib; c.hEst = c.hEst ? 0.85 * c.hEst + 0.15 * h : h; c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'feet'; zoneDirty = true; }
+      if (h > 0.1 && h < 12) { const c = S.calib; c.hEst = c.hEst ? 0.85 * c.hEst + 0.15 * h : h; c.o = mul(c.nrm, -c.hEst); c.camHeight = c.hEst; c.hFrom = 'feet'; calibChanged('the camera height moved'); zoneDirty = true; }
     }
   }
   for (const p of ppl) p.w = p.q ? p.q.map(q => q && toWorld(q)) : null;
+  const tapIn = S.test.tapLive > 0 ? tapBefore(ppl) : null;   // tests only (S-6): a copy of the block's input
+  // <live-people-tracks> read by the arm's people stop (armHost().tracks): keep exactly as round 14
   // match to tracks (box IoU), then smooth each joint
   const used = new Set();
   for (const p of ppl) {
@@ -1137,6 +1907,78 @@ function lift(ppl, W, H) {
     if (pel) { (best.hist = best.hist || []).push([tS, pel]); while (tS - best.hist[0][0] > 0.5) best.hist.shift(); }
   }
   S.tracks = S.tracks.filter(tr => tS - tr.seen < 0.6);
+  // </live-people-tracks>
+  if (tapIn) tapAfter(tapIn, ppl, tS);
+  // people memory (5.1): low-score poses lifted (camera frame), then, with memPeople, a step on plain copies of the live
+  // tracks. Nothing here writes S.tracks, S.people or anything they hold.
+  // An error here never stops the frame: frame() still writes S.people and S.poseT, as round 14 (memFail)
+  try {
+    if (S.memDead.people) { S.pplLow = []; S.pplExtra = []; return; }   // after a people-memory error, until ticked again
+    liftLow(S.pplLow, W, H);
+    const lows = S.pplLow.map(p => ({ box: p.box.slice(), z: p.z, why: 'low' }));
+    if (S.opt.memPeople) {
+      const t0 = now();
+      if (S.test.memThrow === 'people') throw new Error('test: people memory error (S.test.memThrow)');
+      pmStep(tS, W, H, ppl);
+      S.pplExtra = lows.concat(S.pmem.missingBoxes());
+      S.memMs += now() - t0;
+    } else S.pplExtra = lows;
+  } catch (e) { S.pplLow = []; S.pplExtra = []; memFail('people', e); }
+}
+/* A memory error (things or people) never stops the frame or the people stop (review, 7 Dec: safety-2): the layer is
+   switched off as its checkbox would (setOptions: the things go, S.tracks and S.people stay), the error is kept for the
+   HUD and the panel (memory().err, stats().memErr), and the frame goes on as round 14 with that layer off. */
+function memFail(layer, e) {
+  S.memErr = { layer, msg: String((e && e.message) || e).slice(0, 160), t: now() / 1000, wall: Date.now() };
+  if (layer === 'people') S.memDead.people = true;
+  S.memFailN = (S.memFailN || 0) + 1;   // liftLow is skipped too until the box is ticked again (it would fail every frame)
+  try { console.error(`Fast Eyes: ${layer === 'people' ? 'people' : 'object'} memory stopped after an error`, e); } catch (_) { /* no console */ }
+  try { setOptions(layer === 'people' ? { memPeople: false } : { memOn: false }); } catch (_) { S.opt[layer === 'people' ? 'memPeople' : 'memOn'] = false; }
+}
+/* Low-score poses in the camera frame (5.1), only with a depth fit: z the median depth over the visible torso joints
+   (else any visible joint), the pelvis on the ray through the hips' middle (else the shoulders', else the visible
+   joints') at that depth. Never touches S.calib. */
+function liftLow(low, W, H) {
+  const K = S.K;
+  if (S.test.memThrow === 'lift') throw new Error('test: low pose lift error (S.test.memThrow)');
+  for (const p of low) {
+    p.z = NaN; p.pelC = null;
+    if (!S.fit || !S.disp || !K) continue;
+    const kp = p.kp, vis = j => kp[3 * j + 2] > VIS_MIN, seen = [...Array(17).keys()].filter(vis);
+    if (!seen.length) continue;
+    const zOf = js => median(js.map(j => zFromDisp(dispAt(kp[3 * j], kp[3 * j + 1], W, H))).filter(z => z > 0));
+    let z = zOf(TORSO.filter(vis)); if (!(z > 0)) z = zOf(seen);
+    if (!(z > 0)) continue;
+    const anchor = [11, 12].every(vis) ? [11, 12] : [5, 6].every(vis) ? [5, 6] : seen;
+    const u = anchor.reduce((a, j) => a + kp[3 * j], 0) / anchor.length, v = anchor.reduce((a, j) => a + kp[3 * j + 1], 0) / anchor.length;
+    p.z = z; p.pelC = [z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z];
+    // shoulders (or other joints) only: the pelvis 0.5 m lower, as people memory guesses it for live tracks (pelvisGuess)
+    if (anchor[0] !== 11 && S.calib && S.calib.Rw) { const w = toWorld(p.pelC); p.pelC = toCam([w[0], w[1], w[2] - 0.5]); }
+  }
+}
+/* One people-memory step (5.2): S.pmem keeps its own entries (S.ptracks), from liveSnapshot's plain copies of S.tracks
+   (ids, boxes, joints in the camera frame) and the low poses. Its events go to the memory's log (the panel). */
+function omLog() { return S.memLog || (S.memLog = new EventLog(OM.EVENTS)); }
+function pmStep(tS, W, H, ppl) {
+  if (!S.pmem) S.pmem = new PeopleMemory({ clock: () => now() / 1000, events: omLog() });
+  const snap = liveSnapshot(S.tracks, tS, toCam), vw = viewPrep();
+  // this frame's people (S.people is still last frame's here), with their live track ids: a person's own box is never
+  // their occluder
+  vw.pp = ppl.map(p => ({ box: p.box, z: p.z, track: p.track ?? null })).concat(S.pplLow.map(p => ({ box: p.box, z: p.z, track: null })));
+  const lows = S.pplLow.filter(p => p.pelC).map(p => ({ box: p.box.slice(), pelC: p.pelC.slice(), score: p.score }));
+  S.pmem.step(snap, lows, { t: tS, camE: S.viewEpoch.cam, view: e => viewPerson(e, vw), W, H });
+  S.ptracks = S.pmem.list;
+}
+/* The tap (tests only, S-6 tapLive: N): the live people block's input and output for the next N frames that run it,
+   from a frame with no live tracks (so a replay through the same code from empty tracks must give the same tracks:
+   tests/memory/mem_unit.mjs U18b). Read with testTap(). Copies only: the block's own objects are never kept. */
+function tapBefore(ppl) {
+  if (!S.test.tap) { if (S.tracks.length) return null; S.test.tap = { nextId0: S.nextId, started: new Date().toISOString(), frames: [] }; }
+  return ppl.map(p => ({ w: p.w ? p.w.map(q => q && q.slice()) : null, box: p.box.slice(), sitting: p.sitting }));
+}
+function tapAfter(inn, ppl, tS) {
+  S.test.tap.frames.push({ tS, in: inn, out: { tracks: S.tracks.map(tr => ({ id: tr.id, j: tr.j.map(w => w && w.slice()), sc: tr.sc })), track: ppl.map(p => p.track ?? null) } });
+  S.test.tapLive--;
 }
 
 /* ---------- people in 3D, display mode "Depth skeleton" (8 Dec) ----------
@@ -1623,6 +2465,9 @@ const far3 = p => Math.max(0.3, 0.12 * norm(sub(p, camPos())));                /
 const imgBox = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, Math.hypot(b[2] - b[0], b[3] - b[1])];   // centre and diagonal
 const imgMoved = (a, ref) => Math.hypot(a[0] - ref[0], a[1] - ref[1]) > Math.max(IMG_MIN_PX, IMG_STILL * ref[2]) || Math.abs(a[2] / ref[2] - 1) > IMG_SIZE;
 const stateOf = tr => tr.static ? 'static' : now() / 1000 - (tr.lastMoveT ?? -1e9) < MOVING_SHOW_S ? 'moving' : 'still';
+// a thing's name on the video and in 3D: its id (object memory: the word it was first seen with and its number, with
+// what it looks like now when that differs, 'toy 612 = cat')
+const thingName = tr => { if (!tr.eid) return `${tr.name} ${tr.id}`; const w0 = tr.eid.replace(/ \d+$/, ''); return tr.name !== w0 ? `${tr.eid} = ${tr.name}` : tr.eid; };
 const quant = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.round(p * (s.length - 1)))]; };
 
 /* Is the webcam itself moving? Four times a second a 48 x 27 grey copy of the frame is compared with the one before
@@ -1648,7 +2493,14 @@ function camMotion(src, W, H, ppl) {
   const prev = M.ref; M.ref = { g, ok }; M.refT = tS;
   if (!prev) return;
   const r = motionCheck(prev, M.ref, MOT_W, MOT_H); M.last = r;
-  if (r.moving) { M.movedAt = tS; M.why = r.why; M.moves++; S.bg = null; for (const tr of S.objs) { tr.ia = tr.ib = tr.fbox = null; tr.iOut = 0; } }
+  // the shift of a pan, finer and wider than motionCheck's (a cut: not known); also the start and end of a pan that
+  // fit better shifted without counting as a move
+  const pan = r.moving ? /^picture shifted/.test(r.why) : r.e1 < 0.85 * r.e0 && r.e0 > 2;
+  if (r.moving || pan) {
+    const p = pan ? panShift(prev, M.ref, MOT_W, MOT_H) : null, c = S.camShift;
+    if (p) { c.x += p[0] * W / MOT_W; c.y += p[1] * H / MOT_H; r.shift = p; } else if (r.moving) c.cut = true;
+  }
+  if (r.moving) { M.movedAt = tS; M.why = r.why; M.moves++; S.bg = null; for (const tr of S.objs) { tr.ia = tr.ib = tr.fbox = null; tr.iOut = 0; } bumpViewEpoch('the webcam moved', true); }
 }
 /* The comparison: copies a (earlier) and b (now) of w x h grey levels, with masks ok of the cells to use. */
 function motionCheck(a, b, w, h) {
@@ -1671,36 +2523,112 @@ function motionCheck(a, b, w, h) {
   return { moving: pan || cut, why: pan ? `picture shifted ${best.dx}, ${best.dy} cells` : cut ? `${Math.round(100 * z.big)}% of the picture changed` : '', e0: z.e, e1: best.e, big: z.big };
 }
 
+/* The picture's shift between copies a (earlier) and b (now), in cells, for a pan (camMotion): where a's content is in
+   b. As motionCheck's search but over +-4 cells and refined to a fraction of a cell (a parabola through the best and its
+   neighbours), so 8 such steps over a 2 s pan add up to within a cell or two. Null when no shift fits clearly. */
+function panShift(a, b, w, h) {
+  let sa = 0, sb = 0, na = 0, nb = 0;
+  for (let i = 0; i < w * h; i++) { if (a.ok[i]) { sa += a.g[i]; na++; } if (b.ok[i]) { sb += b.g[i]; nb++; } }
+  const ma = sa / (na || 1), mb = sb / (nb || 1), R = 4, need = 0.2 * (w - 2 * R) * (h - 2 * R), E = new Map();
+  const sad = (dx, dy) => {
+    const k = dx * 100 + dy; if (E.has(k)) return E.get(k);
+    let s = 0, c = 0;
+    for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) {
+      const i = y * w + x, j = i + dy * w + dx; if (!b.ok[i] || !a.ok[j]) continue;
+      s += Math.abs(b.g[i] - mb - (a.g[j] - ma)); c++;
+    }
+    const v = c >= need ? s / c : Infinity; E.set(k, v); return v;
+  };
+  let bx = 0, by = 0, be = sad(0, 0);
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) { const e = sad(dx, dy); if (e < be) { be = e; bx = dx; by = dy; } }
+  if (!isFinite(be) || (!bx && !by) || be > 0.8 * sad(0, 0)) return null;
+  const sub1 = (m, c, p) => { const d = m - 2 * c + p; return isFinite(d) && d > 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (m - p) / d)) : 0; };
+  const fx = Math.abs(bx) < R ? sub1(sad(bx - 1, by), be, sad(bx + 1, by)) : 0, fy = Math.abs(by) < R ? sub1(sad(bx, by - 1), be, sad(bx, by + 1)) : 0;
+  // b(x, y) matches a(x + dx, y + dy): what was at x + dx is now at x, so the picture moved by -dx, -dy
+  return [-(bx + fx), -(by + fy)];
+}
+
 function liftObjects(det, W, H) {
   if (!S.calib || !S.calib.Rw) return;
   if (!S.fit) return liftObjectsBySize(det, W, H);
-  const K = S.K, tS = now() / 1000, obs = [], ratios = [];
-  for (const d of det.dets) {
-    const name = String(det.names[d.c] ?? d.c);
-    if (PERSONISH.has(name.toLowerCase())) continue;
-    const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
-    if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) continue;
-    const pts = [], zc = [];                           // world points of the mask, sampled on an 8 x 8 grid in its box
-    for (let gy = 1; gy < 9; gy++) for (let gx = 1; gx < 9; gx++) {
-      const u = d.x1 + (d.x2 - d.x1) * gx / 9, v = d.y1 + (d.y2 - d.y1) * gy / 9;
-      if (!det.maskHit(d, u, v)) continue;
-      const z = zFromDisp(dispAt(u, v, W, H, 1)); if (!isFinite(z)) continue;
-      pts.push(toWorld([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z])); zc.push(z);
+  const tS = now() / 1000, obs = [], ratios = [];
+  if (S.opt.memOn) {                                   // object memory: up to 16 high detections and 12 low ones (4.1)
+    const { hiD, loD } = memDets(det), hi = [], lo = [], taken = new Set(), drawn = [];
+    for (let i = 0; i < hiD.length; i++) {
+      // the drawn detections on 8 x 8 as round 14 (the floor fit's boxes are theirs), the rest past the 10th on 6 x 6
+      let o = liftDet(det, hiD[i], W, H, i < 10 || i < det.dets.length ? 8 : 6, 4, i < det.dets.length ? ratios : null);
+      if (o && i < det.dets.length) { o.drawn = true; drawn.push(o); }   // one of the drawn detections, placed: round 14's floor-fit mask (fitThingBoxes)
+      if (!o) o = borrowPlace(det, hiD[i], taken);
+      if (o) hi.push(o);
     }
-    if (pts.length < 4) continue;
-    const zm = median(zc);
-    if (zm > MAX_THING_M) continue;
-    const prior = SIZE_PRIOR[name.toLowerCase()];
-    if (prior) ratios.push(prior / (zm * Math.max(d.x2 - d.x1, d.y2 - d.y1) / K.f));   // typical / seen size (largest side)
-    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), zs = pts.map(p => p[2]);
-    const lo = [quant(xs, 0.1), quant(ys, 0.1), quant(zs, 0.1)], hi = [quant(xs, 0.9), quant(ys, 0.9), quant(zs, 0.9)];
-    if (lo[2] < 0.06) lo[2] = 0;                        // touches the plane: stands on it
-    const foot = Math.max(0.05, Math.min(hi[0] - lo[0] + 0.05, (d.x2 - d.x1) * zm / K.f));   // one face seen: a square footprint as wide as the image box at its distance
-    const size = [foot, foot, Math.max(0.03, hi[2] - lo[2])];
-    obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2] + size[2] / 2], size, score: d.s, n: pts.length });
+    for (const d of loD) { const o = liftDet(det, d, W, H, 4, 3, null) || borrowPlace(det, d, taken); if (o) lo.push(o); }
+    // drawn detections past the memory's 16 (a "show at most" over 16): placed for the floor fit's boxes and the scale only
+    for (let i = hiD.length; i < det.dets.length; i++) { const o = liftDet(det, det.dets[i], W, H, 8, 4, ratios); if (o) drawn.push(o); }
+    if (ratios.length && S.fit.b === 0) S.objCue = { k: 1 / S.fit.a, ratios };   // from today's drawn detections only, as before
+    fitDrawnAdd(drawn.filter(o => o.box), tS);
+    omStep('webcam', hi, lo);
+    return;
   }
+  for (const d of det.dets) { const o = liftDet(det, d, W, H, 8, 4, ratios); if (o) obs.push(o); }
   if (ratios.length && S.fit.b === 0) S.objCue = { k: 1 / S.fit.a, ratios };   // read by the next depth fit (no tag)
   matchObjects(obs, tS);
+}
+/* One detection's place: the world points of its mask, sampled on an n x n grid in its box (8 x 8 as always; object
+   memory also lifts its 11th to 16th high detections on 6 x 6 and its low ones on 4 x 4), at least minPts with a depth.
+   ratios (or null) collects typical / seen size for the scale without a tag. z: the median camera-axis depth (m). */
+function liftDet(det, d, W, H, n, minPts, ratios) {
+  const K = S.K, name = String(det.names[d.c] ?? d.c);
+  if (PERSONISH.has(name.toLowerCase())) return null;
+  const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
+  if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) return null;
+  const pts = [], zc = [];
+  for (let gy = 1; gy <= n; gy++) for (let gx = 1; gx <= n; gx++) {
+    const u = d.x1 + (d.x2 - d.x1) * gx / (n + 1), v = d.y1 + (d.y2 - d.y1) * gy / (n + 1);
+    if (!det.maskHit(d, u, v)) continue;
+    const z = zFromDisp(dispAt(u, v, W, H, 1)); if (!isFinite(z)) continue;
+    pts.push(toWorld([z * (u - K.cx) / K.f, z * (v - K.cy) / K.f, z])); zc.push(z);
+  }
+  if (pts.length < minPts) return null;
+  const zm = median(zc);
+  if (zm > MAX_THING_M) return null;
+  const prior = SIZE_PRIOR[name.toLowerCase()];
+  if (prior && ratios) ratios.push(prior / (zm * Math.max(d.x2 - d.x1, d.y2 - d.y1) / K.f));   // typical / seen size (largest side)
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), zs = pts.map(p => p[2]);
+  const lo = [quant(xs, 0.1), quant(ys, 0.1), quant(zs, 0.1)], hi = [quant(xs, 0.9), quant(ys, 0.9), quant(zs, 0.9)];
+  if (lo[2] < 0.06) lo[2] = 0;                        // touches the plane: stands on it
+  const foot = Math.max(0.05, Math.min(hi[0] - lo[0] + 0.05, (d.x2 - d.x1) * zm / K.f));   // one face seen: a square footprint as wide as the image box at its distance
+  const size = [foot, foot, Math.max(0.03, hi[2] - lo[2])];
+  return { name, box: [d.x1, d.y1, d.x2, d.y2], pos: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2] + size[2] / 2], size, score: d.s, n: pts.length, z: zm, cam: 'webcam' };
+}
+/* The detections object memory takes: the page's high list (score >= its conf, at most 16) and low list (0.12 up to
+   conf, at most 12). Without them (a replay, or an old test calling frame directly) the drawn list is high, no low. */
+function memDets(det) {
+  const hiD = (det.hi || det.dets).slice(0, OM.HI_MAX), loD = det.hi ? (det.lo || []).slice(0, OM.LO_MAX) : [];
+  return { hiD, loD };
+}
+/* A sighting the page cannot place (no depth map and no typical size, or too few depth points on its mask): when its
+   box covers a remembered thing's last webcam box (IoU >= 0.5, the same webcam epoch, webcam steady, a label the thing
+   has had), it borrows that thing's place. So a thing in plain view is not marked gone for want of depth. It keeps the
+   thing alive or brings it back (same eid); it never starts a new thing (objmem), never moves or unfreezes one (omHit)
+   and never sets a depth reference (omRing). People and worn things are left out, as in the lift. */
+function borrowPlace(det, d, taken) {
+  const m = S.mem; if (!m || !camSteady()) return null;
+  const name = String(det.names[d.c] ?? d.c), ln = name.toLowerCase();
+  if (PERSONISH.has(ln)) return null;
+  const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
+  if (WORN.has(ln) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) return null;
+  const box = [d.x1, d.y1, d.x2, d.y2], tS = now() / 1000, e = S.viewEpoch.cam;
+  let best = null, bv = 0.5;
+  for (const tr of m.live.concat(m.gone)) {
+    if (taken.has(tr) || !tr.wbox || tr.wEpoch !== e || tr.relift || tr.seen === 'held' || !tr.size) continue;
+    if (tr.goneAt != null && tS - tr.goneAt > m.P.REVIVE_S) continue;
+    if (tr.name !== name && !(tr.votes && tr.votes[name] > 0)) continue;
+    const v = iou(box, tr.wbox); if (v >= bv) { bv = v; best = tr; }
+  }
+  if (!best) return null;
+  taken.add(best); S.memBorrowN++;
+  return { name, box, pos: (best.static && best.frozen ? best.frozen : best.pos).slice(), size: best.size.slice(), score: d.s, n: 0,
+           z: best.vref ? best.vref.z : NaN, cam: 'webcam', borrowed: true };
 }
 function matchObjects(obs, tS) {
   obs.sort((a, b) => b.score - a.score);
@@ -1724,18 +2652,24 @@ function matchObjects(obs, tS) {
 /* No depth map: a thing with a typical size (a cup, a book, a teddy...) is placed at the distance that size gives,
    z = f * size / pixels (its largest side); things without a typical size are not placed. Marked by size in the graph. */
 function liftObjectsBySize(det, W, H) {
-  const K = S.K, tS = now() / 1000, obs = [];
-  for (const d of det.dets) {
+  const K = S.K, tS = now() / 1000;
+  const one = d => {
     const name = String(det.names[d.c] ?? d.c), prior = SIZE_PRIOR[name.toLowerCase()];
-    if (!prior || PERSONISH.has(name.toLowerCase())) continue;
+    if (!prior || PERSONISH.has(name.toLowerCase())) return null;
     const cu = (d.x1 + d.x2) / 2, cv = (d.y1 + d.y2) / 2;
-    if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) continue;
+    if (WORN.has(name.toLowerCase()) && S.people.some(p => cu > p.box[0] && cu < p.box[2] && cv > p.box[1] && cv < p.box[3])) return null;
     const bw = d.x2 - d.x1, bh = d.y2 - d.y1, z = K.f * prior / Math.max(bw, bh);
-    if (!(z > 0.15 && z < MAX_THING_M)) continue;
+    if (!(z > 0.15 && z < MAX_THING_M)) return null;
     const c = toWorld([z * (cu - K.cx) / K.f, z * (cv - K.cy) / K.f, z]), w = bw * z / K.f, h = bh * z / K.f;
-    obs.push({ name, box: [d.x1, d.y1, d.x2, d.y2], pos: c, size: [w, w, h], score: d.s, n: 1, bySize: true });
+    return { name, box: [d.x1, d.y1, d.x2, d.y2], pos: c, size: [w, w, h], score: d.s, n: 1, bySize: true, z, cam: 'webcam' };
+  };
+  if (S.opt.memOn) {
+    const { hiD, loD } = memDets(det), taken = new Set(), f = d => one(d) || borrowPlace(det, d, taken);
+    const drawn = [], hi = hiD.map((d, i) => { const o = one(d); if (o && i < det.dets.length) { o.drawn = true; drawn.push(o); } return o || borrowPlace(det, d, taken); }).filter(Boolean);
+    fitDrawnAdd(drawn, tS);   // round 14's floor-fit boxes (fitThingBoxes)
+    omStep('webcam', hi, loD.map(f).filter(Boolean)); return;
   }
-  matchObjects(obs, tS);
+  matchObjects(det.dets.map(one).filter(Boolean), tS);
 }
 function updateObj(tr, o, tS) {
   tr.box = o.box; tr.lastSeen = tS; tr.seenN++; tr.score = o.score;
@@ -1779,6 +2713,255 @@ function ageObjects() {
   S.objs = S.objs.filter(tr => tS - tr.lastSeen < (tr.static ? FORGET_STATIC_S : tr.lastSeen - tr.stillSince >= 0.5 ? LOST_STILL_S : LOST_MOVING_S));
 }
 
+/* ---------- object memory (memory.md sections 4 and 6; the tracker is objmem.js) ----------
+   With S.opt.memOn each thing keeps one track whatever its label, while it is hidden behind something or out of view;
+   it is marked gone only when the webcam should have seen it (in the frame, a clear line of sight by the depth) and did
+   not. S.objs is then the memory's confirmed live things (hidden ones included). updateObj (still / moving / static)
+   runs on each high-score sighting as before. Memory never feeds the arm's stops: armHost() reads none of it. */
+const SEEN_TEXT = { visible: 'in view', occluded: 'behind something', out_of_view: 'out of view', missing: 'not seen where it was', held: 'in the gripper' };
+const agoText = s => (s < 60 ? `${Math.max(0, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+function omMem() {
+  if (!S.mem) {
+    S.mem = new ThingMemory({ clock: () => now() / 1000, nextId: () => S.nextObj++, events: omLog() });
+    S.mem.setForget(S.opt.memForgetS); if (S.memKind) S.mem.setKind(S.memKind);
+    S.objs = S.mem.live;
+  }
+  return S.mem;
+}
+function omClear(why) {
+  S.objs = [];
+  const hadP = S.pmem && S.pmem.list.length;
+  if (S.pmem) { S.pmem.clear(null); S.ptracks = S.pmem.list; }   // people memory too (its 'cleared' is the things' one)
+  S.pplLow = []; S.pplExtra = [];
+  const m = S.mem; if (!m) { if (hadP) omLog().add(now() / 1000, null, '', 'cleared', { why }); return; }
+  // a new source comes through stop and then resetCalibration: one 'cleared' event, not two
+  if (!(!m.live.length && !m.tent.length && !m.gone.length && m.lastCleared && now() / 1000 - m.lastCleared.t < 2)) m.clear(why);
+  if (S.opt.memOn) S.objs = m.live;
+}
+/* One memory step: webcam (each fresh detector frame) or wrist (every pass with a live pose and the 8x8's rays, also
+   with no detections: those are the passes where misses count). omSync first, so the stored places and this step's
+   observations are in the same frame. Both carry the arm's gripper, whether its jaws hold something, its base and the
+   typed-base epoch (held things follow the gripper; wrist-anchored places are kept relative to the base). */
+function omStep(cam, hi, lo, camPos, wv) {
+  try { omStep1(cam, hi, lo, camPos, wv); } catch (e) { memFail('things', e); }   // never stops the frame (memFail)
+}
+function omStep1(cam, hi, lo, camPos, wv) {
+  const t0 = now(), t = t0 / 1000, m = omMem();
+  if (S.test.memThrow === 'things') throw new Error('test: object memory error (S.test.memThrow)');
+  const held = omSync(t);
+  // the memory's pose held back (settle gate): this step's webcam places into it, so a seen thing is not moved twice
+  if (held && cam === 'webcam') { hi = obsToMemPose(m.cref, held, hi); lo = obsToMemPose(m.cref, held, lo); S.memHeldN = (S.memHeldN || 0) + 1; }
+  const a = armCtx();
+  let ctx;
+  if (cam === 'webcam') { const vw = viewPrep(); ctx = { t, steady: camSteady(), camE: S.viewEpoch.cam, view: tr => viewWebcam(tr, vw), hit: omHit, ring: omRing, toCam, pic: camPic(), ...a }; }
+  else ctx = { t, steady: false, camE: S.viewEpoch.cam, hit: omHit, camPos, view: wv ? tr => viewWrist(tr, wv) : null, ...a };
+  m.step(cam, hi, lo, ctx);
+  S.objs = m.live;
+  if (cam === 'webcam') S.memMs += now() - t0; else S.memWristMs = now() - t0;
+}
+/* The arm as memory needs it (read only): the gripper's world position, whether the jaws hold something, the base
+   ([x, y, yaw deg, surface height]) and the typed-base epoch. {} without an arm drawn (holding then says nothing). */
+function armCtx() {
+  const a = S.arm; if (!a || !a.graph) return {};
+  const g = a.graph([]); if (!g) return {};
+  return { gripper: g.gripper_position, holding: !!g.holding, base: a.baseWorld ? a.baseWorld() : null, baseE: S.baseEpoch.n };
+}
+function omHit(tr, o, high, t) {   // a low-score sighting never moves or unfreezes a thing; nor does one with a borrowed place
+  if (!high) return;
+  if (o.borrowed) { tr.box = o.box; tr.lastSeen = t; tr.seenN++; tr.score = o.score; return; }
+  if (o.drawn && o.box) { tr.drawnT = t; tr.drawnBox = o.box; }
+  updateObj(tr, o, t);
+}
+const omRing = o => (o.box && !o.borrowed && depthFresh() ? ringDepths(o.box) : null);
+/* Calibration changes (6.3): a new pose keeps every webcam-anchored place where the camera saw it; a new focal length or
+   scale class lifts it again from its next sighting (objmem syncCalib). The why names a tag lock or a focal estimate.
+   The pose goes to the memory once it has settled: it stayed within OM_SETTLE_M (at any place in objmem's SYNC_BOX)
+   for OM_SETTLE_S, and it is more than OM_SETTLE_M from the memory's own. The camera height from people's feet (no
+   depth) can swing by metres from one frame to the next, and Depth Pro 2's plane height by a few cm: followed at every
+   step, a static thing would jump with it (round 14 freezes it in place). A focal or scale change (a tag lock) goes at
+   once, with the pose of the moment, so a place lifted again is never moved a second time. */
+const OM_SETTLE_M = 0.05, OM_SETTLE_S = 1.0;
+let omCal = null;                    // the pose the calibration has stayed near, and since when
+function omSync(t) {
+  const snap = calibSnap(); if (!snap) return;
+  const e = S.viewEpoch.why, why = e === 'tag locked' ? 'the tag locked' : e === 'focal length estimated' ? 'the focal length was estimated' : '';
+  const m = S.mem, c = m.cref, P = m.P;
+  if (!omCal || poseShift(omCal, snap, P.SYNC_BOX) > OM_SETTLE_M) omCal = { Rw: snap.Rw, o: snap.o, t };
+  let use = snap;
+  if (c && c.Rw) {
+    const fCh = c.f > 0 && snap.f > 0 && Math.abs(snap.f / c.f - 1) > P.RELIFT_F, sCh = (c.scale || '') !== (snap.scale || '');
+    const settled = t - omCal.t >= OM_SETTLE_S && poseShift(c, snap, P.SYNC_BOX) > OM_SETTLE_M;
+    if (!fCh && !sCh && !settled) use = { ...snap, v: c.v, Rw: c.Rw, o: c.o };   // the memory keeps its pose for now
+  }
+  m.syncCalib(use, why, t);
+  const held = use !== snap && m.cref && poseShift(m.cref, snap, P.SYNC_BOX) > P.SYNC_MIN_M ? snap : null;
+  // the arm's base (S-3): typed (baseSet) -> its wrist-anchored things are out of view until seen again; moved by itself
+  // (the desk follows the camera height without a tag) -> they move with it
+  const b = S.arm && S.arm.baseWorld ? S.arm.baseWorld() : null;
+  if (b) m.syncBase(b, S.baseEpoch.n, t);
+  return held;   // the calibration the step's observations are lifted in, while the memory keeps another pose; else null
+}
+const depthFresh = () => !!(S.disp && S.fit && !S.fit.stale && S.frameN - S.dispFrame <= 3);
+/* The depths round a box: its corners and edge middles, grown by 35% (clamped to the frame); NaN where invalid. */
+function ringDepths(b) {
+  const W = S.K.W, H = S.K.H, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, hw = 0.675 * (b[2] - b[0]), hh = 0.675 * (b[3] - b[1]);
+  const x0 = Math.max(0, cx - hw), x1 = Math.min(W - 1, cx + hw), y0 = Math.max(0, cy - hh), y1 = Math.min(H - 1, cy + hh);
+  const P = [x0, y0, cx, y0, x1, y0, x1, cy, x1, y1, cx, y1, x0, y1, x0, cy], r = new Float32Array(8);
+  for (let k = 0; k < 8; k++) { const z = zFromDisp(dispAt(P[2 * k], P[2 * k + 1], W, H, 1)); r[k] = isFinite(z) ? z : NaN; }
+  return r;
+}
+/* The depth's drift round a thing since its reference (as occlusionVerdict works it out): the upper quartile of the ring
+   ratios, 1 when it cannot tell or it is outside 0.8-1.25. */
+function driftOf(ring0, ringNow) {
+  const q = []; for (let k = 0; k < 8; k++) { const a = ringNow[k], b = ring0[k]; if (a > 0 && b > 0) q.push(a / b); }
+  const s = q.length >= 4 ? quantile(q, 0.75) : NaN;
+  return s >= 0.8 && s <= 1.25 ? s : 1;
+}
+/* What every view check of one step shares: the frame, the letterbox bars and the UI disk in pixels, the people boxes
+   (the pose's people, and its low-score ones once people memory adds them), the arm's capsules. */
+function viewPrep() {
+  const K = S.K, W = K.W, H = K.H;
+  let bars = null;
+  if (S.bars && S.dW && (S.bars[0] || S.bars[1] || S.bars[2] || S.bars[3])) {
+    const step = S.opt.cloudStep === 1 ? 1 : CLOUD_STEP, gw = Math.floor(S.dW / step), gh = Math.floor(S.dH / step);
+    bars = [S.bars[0] * W / gw, S.bars[1] * H / gh, W - S.bars[2] * W / gw, H - S.bars[3] * H / gh];
+  }
+  const um = S.uiMask ? [S.uiMask[0] * W, S.uiMask[1] * H, S.uiMask[2] * W] : null;
+  const ppl = S.people.map(p => ({ box: p.box, z: p.z })).concat((S.pplLow || []).map(p => ({ box: p.box, z: p.z })));
+  return { W, H, fresh: depthFresh(), bars, um, ppl, caps: armCapsulesCam(0.02) };
+}
+function inCapsule(u, v, c) {
+  const dx = c.b[0] - c.a[0], dy = c.b[1] - c.a[1], L2 = dx * dx + dy * dy;
+  const k = L2 > 0 ? Math.max(0, Math.min(1, ((u - c.a[0]) * dx + (v - c.a[1]) * dy) / L2)) : 0;
+  return Math.hypot(u - c.a[0] - k * dx, v - c.a[1] - k * dy) <= c.ra + k * (c.rb - c.ra);
+}
+/* Should the webcam have seen this thing now (6.1)? From its last webcam box and its depth reference, so a steady
+   webcam is immune to the depth's wobble and to the no-tag frame moving. 'unknown' and 'out_of_view' take no decay,
+   'occluded' neither; 'in_view' (clear line of sight) and 'in_view_nodepth' (the depth cannot tell) do. */
+function viewWebcam(tr, vw) {
+  if (!S.calib || !S.calib.Rw || !camSteady() || tr.wEpoch !== S.viewEpoch.cam || !tr.wbox || tr.hitsBy.webcam < 2) return 'unknown';
+  const b = tr.wbox, W = vw.W, H = vw.H, cu = (b[0] + b[2]) / 2, cv = (b[1] + b[3]) / 2;
+  if (cu < 0.02 * W || cu > 0.98 * W || cv < 0.02 * H || cv > 0.98 * H) return 'out_of_view';
+  const area = (b[2] - b[0]) * (b[3] - b[1]), inside = Math.max(0, Math.min(W, b[2]) - Math.max(0, b[0])) * Math.max(0, Math.min(H, b[3]) - Math.max(0, b[1]));
+  if (!(area > 0) || inside < 0.5 * area) return 'out_of_view';
+  if (vw.bars && (cu < vw.bars[0] || cv < vw.bars[1] || cu > vw.bars[2] || cv > vw.bars[3])) return 'out_of_view';
+  if (vw.um && (cu - vw.um[0]) ** 2 + (cv - vw.um[1]) ** 2 < vw.um[2] ** 2) return 'out_of_view';
+  const vr = tr.vref, deep = vw.fresh && !!vr, rn = deep ? ringDepths(b) : null, zRef = vr ? (deep ? driftOf(vr.ring, rn) : 1) * vr.z : NaN;
+  for (const p of vw.ppl) {          // a person in front of it (their box grown by 4%)
+    const pb = p.box, gx = 0.02 * (pb[2] - pb[0]), gy = 0.02 * (pb[3] - pb[1]);
+    if (cu > pb[0] - gx && cu < pb[2] + gx && cv > pb[1] - gy && cv < pb[3] + gy && (!(zRef > 0) || p.z < zRef - 0.1)) return 'occluded';
+  }
+  if (vw.caps) for (const c of vw.caps) if (inCapsule(cu, cv, c) && (!(zRef > 0) || Math.min(c.za, c.zb) < zRef - 0.05)) return 'occluded';   // the arm
+  if (!deep) return 'in_view_nodepth';
+  const w = b[2] - b[0], h = b[3] - b[1], zi = [];
+  for (const [u, v] of [[cu, cv], [cu - 0.25 * w, cv], [cu + 0.25 * w, cv], [cu, cv - 0.25 * h], [cu, cv + 0.25 * h]]) zi.push(zFromDisp(dispAt(u, v, W, H, 1)));
+  return occlusionVerdict(zi, vr.ring, rn, vr.z);
+}
+/* Should the webcam see this remembered person now (6.1, people)? From the predicted box and the Kalman depth (camera
+   frame): no ring, as a coast lasts at most 3 s. Occluded by other people (never their own box), the arm, or the depth
+   (2 of 5 samples nearer by max(0.15 m, 10%)). */
+/* Where a remembered person's box is now: the last box, centred on the Kalman filter's predicted pelvis (projected), else
+   carried on by its image velocity (objmem's pbox). The box's own velocity stops as someone walks behind something (the
+   visible part shrinks against the occluder's edge), so the 3D prediction places them behind it (P5, 7 Dec). */
+function personBox(e) {
+  const b = e.pbox, K = S.K, p = e.pred; if (!b) return null;
+  if (!K || !p || !(p[2] > 0.3)) return b;
+  const u = K.cx + K.f * p[0] / p[2], c = (b[0] + b[2]) / 2;
+  return isFinite(u) ? [b[0] + u - c, b[1], b[2] + u - c, b[3]] : b;
+}
+function viewPerson(e, vw) {
+  if (!S.calib || !S.calib.Rw || !camSteady() || e.camE !== S.viewEpoch.cam || !e.pbox) return 'unknown';
+  const b = personBox(e), W = vw.W, H = vw.H, cu = (b[0] + b[2]) / 2, cv = (b[1] + b[3]) / 2, z = e.pred ? e.pred[2] : NaN;
+  if (cu < 0.02 * W || cu > 0.98 * W || cv < 0.02 * H || cv > 0.98 * H) return 'out_of_view';
+  const area = (b[2] - b[0]) * (b[3] - b[1]), inside = Math.max(0, Math.min(W, b[2]) - Math.max(0, b[0])) * Math.max(0, Math.min(H, b[3]) - Math.max(0, b[1]));
+  if (!(area > 0) || inside < 0.5 * area) return 'out_of_view';
+  if (vw.bars && (cu < vw.bars[0] || cv < vw.bars[1] || cu > vw.bars[2] || cv > vw.bars[3])) return 'out_of_view';
+  if (vw.um && (cu - vw.um[0]) ** 2 + (cv - vw.um[1]) ** 2 < vw.um[2] ** 2) return 'out_of_view';
+  for (const p of vw.pp || []) {     // another person in front (their box grown by 4%)
+    if (p.track != null && e.liveIds.includes(p.track)) continue;
+    const pb = p.box, gx = 0.02 * (pb[2] - pb[0]), gy = 0.02 * (pb[3] - pb[1]);
+    if (cu > pb[0] - gx && cu < pb[2] + gx && cv > pb[1] - gy && cv < pb[3] + gy && (!(z > 0) || p.z < z - 0.1)) return 'occluded';
+  }
+  if (vw.caps) for (const c of vw.caps) if (inCapsule(cu, cv, c) && (!(z > 0) || Math.min(c.za, c.zb) < z - 0.05)) return 'occluded';   // the arm
+  if (!vw.fresh || !(z > 0)) return 'in_view_nodepth';
+  const w = b[2] - b[0], h = b[3] - b[1], m = Math.max(0.15, 0.10 * z);
+  let valid = 0, near = 0;
+  for (const [u, v] of [[cu, cv], [cu - 0.25 * w, cv], [cu + 0.25 * w, cv], [cu, cv - 0.25 * h], [cu, cv + 0.25 * h]]) {
+    const zi = zFromDisp(dispAt(u, v, W, H, 1)); if (!isFinite(zi)) continue;
+    valid++; if (zi < z - m) near++;
+  }
+  // 2 of 5 nearer is enough for a person (not for a thing): a person half behind something is not found by the pose
+  // model, and their predicted box straddles the occluder's edge (P5, 7 Dec: walkers lost at a pillar's edges at 1.0 s).
+  // It only keeps a grey figure up to 3 s instead of 1 s; no stop reads it.
+  return valid < 3 ? 'in_view_nodepth' : near >= 2 ? 'occluded' : 'in_view';
+}
+/* The graph's memory section (8): with memory off, { on: false }. */
+const CONF_IS = 'a rough existence score from 0 to 1 (how sure the page is the thing is still there), not a probability';
+function memGraph(tS) {
+  if (!S.opt.memOn) return { on: false };
+  const m = S.mem, sm = m ? m.summary(tS) : { counts: { visible: 0, occluded: 0, out_of_view: 0, missing: 0, held: 0, gone_10min: 0 }, gone_recent: [], full: false, last_cleared: null };
+  return { on: true, people: !!S.opt.memPeople, forget_hidden_after_s: m ? m.forgetS : S.opt.memForgetS, conf_is: CONF_IS,
+           counts: { ...sm.counts, people_coasting: S.opt.memPeople && S.pmem ? S.pmem.stats().coasting : 0 }, gone_recent: sm.gone_recent, full: sm.full, last_cleared: sm.last_cleared };
+}
+/* People memory's entries with their place in the world frame (they are kept in the camera frame and converted on
+   read, so a calibration change needs no reframe). [] with memPeople off. */
+function pmEntries(t) {
+  if (!S.opt.memPeople || !S.pmem) return [];
+  const ok = S.calib && S.calib.Rw;
+  return S.pmem.entries(t).map(e => { const { position_cam, ...o } = e; return { ...o, position: ok && position_cam ? r3(toWorld(position_cam)) : null }; });
+}
+/* A remembered person's joints now, world frame: the last seen joints (camera frame) shifted by the Kalman filter's
+   displacement since then (the ghost mannequin and the graph). Null without joints or a calibration. */
+function ghostJoints(e, t) {
+  if (!e.jC || !S.calib || !S.calib.Rw) return null;
+  const J = e.jC, h = [11, 12].every(j => isFinite(J[3 * j + 2])) ? [0, 1, 2].map(a => (J[33 + a] + J[36 + a]) / 2) : null;
+  const p = e.kf && e.kf.ready ? e.kf.pos(t) : null, d = h && p ? sub(p, h) : [0, 0, 0];
+  const out = [];
+  for (let j = 0; j < 17; j++) out.push(isFinite(J[3 * j + 2]) ? toWorld([J[3 * j] + d[0], J[3 * j + 1] + d[1], J[3 * j + 2] + d[2]]) : null);
+  return out;
+}
+const memBase = () => (S.arm && S.arm.baseWorld ? S.arm.baseWorld() : null);
+const evOut = (e, t) => ({ ...e, at_et: etTime(e.wall), text: eventText(e, t) });
+/* Queries (4.6), for the page, the Ask card and the tests. */
+export function memOn() { return !!S.opt.memOn; }
+export function memory() {
+  const m = S.mem, t = now() / 1000, b = memBase(), ppl = pmEntries(t), events = S.memLog ? S.memLog.last(50).map(e => evOut(e, t)) : [];
+  const pplFull = !!(S.opt.memPeople && S.pmem && S.pmem.full);
+  if (!S.opt.memOn || !m) return { on: !!S.opt.memOn, people: !!S.opt.memPeople, things: [], gone: [], ppl, events, counts: m ? m.stats() : null, full: false, pplFull, lastCleared: m ? m.lastCleared : null, err: S.memErr || null };
+  return { on: true, people: !!S.opt.memPeople, things: m.live.map(tr => m.entry(tr, t, b)), gone: m.gone.map(tr => m.entry(tr, t, b)), ppl,
+           events, counts: m.stats(), full: m.full, pplFull, lastCleared: m.lastCleared && { ...m.lastCleared, at_et: etTime(m.lastCleared.wall) }, err: S.memErr || null };
+}
+export function memEvents(sinceT = 0) { const t = now() / 1000; return S.memLog ? S.memLog.since(sinceT).map(e => evOut(e, t)) : []; }
+export function memEntity(id) { return S.mem ? S.mem.entity(id, now() / 1000, memBase()) : null; }
+export function memRecall(word) { return S.mem ? S.mem.recall(word, now() / 1000, memBase()) : []; }
+export function memWhereWas(id, agoS) { return S.mem ? S.mem.whereWas(id, agoS, now() / 1000) : null; }
+export function memView(id) {     // tests only: the last verdicts per camera, the last webcam box and its epoch, L, seen
+  const m = S.mem, tr = m && m.find(id);
+  return tr ? { ...m.view(id), wbox: tr.wbox ? tr.wbox.slice() : null, wEpoch: tr.wEpoch, camE: S.viewEpoch.cam, L: tr.L, seen: tr.seen, static: !!tr.static, name: tr.name, placeLost: m.placeLost(tr), shift: tr.wPic && tr.wPic.seg === S.camShift.seg ? [S.camShift.x - tr.wPic.x, S.camShift.y - tr.wPic.y] : null } : null;
+}
+export function memPeopleDebug() {   // tests only: people memory's entries (camera frame, image boxes) and why new live tracks were not re-linked
+  const t = now() / 1000;
+  return S.pmem ? { refused: S.pmem.refused.slice(), entries: S.pmem.list.map(e => ({ pid: e.pid, live: e.live, liveIds: e.liveIds.slice(), seen: e.seen, why: e.why, edge: e.edge,
+    ago: Math.round(100 * (t - e.lastSeen)) / 100, pbox: e.pbox && e.pbox.map(Math.round), pred: e.pred && e.pred.map(v => Math.round(1000 * v) / 1000) })) } : null;
+}
+export function memClear(why = 'Forget everything') {
+  if (S.pmem) { S.pmem.clear(null); S.ptracks = S.pmem.list; }   // never S.tracks: the stop's input
+  if (S.mem) { S.mem.clear(why); S.objs = S.opt.memOn ? S.mem.live : []; } else omLog().add(now() / 1000, null, '', 'cleared', { why });
+}
+/* Could a sighting labelled name be the remembered thing id? objmem's own label test (a label it has had, or the kind
+   matcher); null when the memory does not know id. Ask's pick_up of a thing not in view uses it for the wrist camera. */
+export function memLabelOk(id, name) { const m = S.mem, tr = m && S.opt.memOn ? m.find(String(id)) : null; return tr ? m._labelOk(tr, String(name), m.kind) : null; }
+export function setMemKind(fn) { S.memKind = typeof fn === 'function' ? fn : null; if (S.mem) S.mem.setKind(S.memKind); }
+/* What the Ask skills learned (design 7.6): 'found', 'verified' (a wrist lock: information only, never used to plan),
+   'not_found' ({ strong }), 'picked', 'placed'. False for an unknown id (grip's fake scenes), with memory off, and for a
+   not_found while the jaws hold something (objmem refuses it too: the look may have seen the held thing). */
+export function memNote(id, ev, data = {}) {
+  if (!S.opt.memOn || !S.mem || !id) return false;
+  const a = armCtx(), r = S.mem.note(String(id), ev, data, { t: now() / 1000, holding: a.holding, gripper: a.gripper, base: a.base, baseE: a.baseE });
+  if (r) S.objs = S.mem.live;
+  return r;
+}
+
 /* ---------- stop zone (display only: it controls nothing) ----------
    Same form as stop-zone v2: an image rectangle (fractions of the frame) and a height band above the plane. A point
    is inside when it projects into the rectangle and its height is in the band. */
@@ -1814,7 +2997,7 @@ function personInfo(tr) {
 function buildGraph() {
   const c = S.calib; if (!c) return null;
   const tS = now() / 1000, plane = c.mode === 'tag' ? 'table (tag plane)' : 'floor or table (assumed plane)';
-  const people = S.tracks.map(tr => {
+  const livePerson = tr => {
     const { pel, vel } = personInfo(tr), rel = [];
     if ([15, 16].some(i => tr.j[i] && tr.j[i][2] < 0.15)) rel.push({ type: 'on', target: plane });
     const hit = S.zone.hits.filter(h => h.startsWith(`person ${tr.id} `)).map(h => h.slice(`person ${tr.id} `.length));
@@ -1822,18 +3005,45 @@ function buildGraph() {
     const joints = {}; tr.j.forEach((w, i) => { if (w) joints[KP[i]] = r3(w); });
     return { id: `person ${tr.id}`, class: 'person', position: pel && r3(pel), velocity: r3(vel), speed: Math.round(norm(vel) * 1000) / 1000,
              state: norm(vel) > 0.15 ? 'moving' : 'still', source: 'pose, every frame', joints, relations: rel };
-  });
+  };
+  // people memory on: one entry per remembered person, named by their memory number (pid), with the live track's joints
+  // while linked and the ghost's while hidden; off: exactly today's list. pidOf: live track id -> the name used
+  const pidOf = new Map();
+  let people;
+  if (S.opt.memPeople && S.pmem) {
+    people = [];
+    const byId = new Map(S.tracks.map(tr => [tr.id, tr])), taken = new Set();
+    for (const e of S.ptracks) {
+      const tr = e.live != null ? byId.get(e.live) : null;
+      if (tr) {
+        taken.add(tr.id); pidOf.set(tr.id, e.pid);
+        people.push(Object.assign(livePerson(tr), { id: `person ${e.pid}`, seen: e.seen, seen_s_ago: Math.round((tS - e.lastSeen) * 10) / 10, live_track: tr.id }));
+        continue;
+      }
+      const J = ghostJoints(e, tS), joints = {}; if (J) J.forEach((w, i) => { if (w) joints[KP[i]] = r3(w); });
+      const pc = e.kf && e.kf.ready ? e.kf.pos(tS) : e.pred, vc = e.kf && e.kf.ready ? e.kf.vel(tS) : [0, 0, 0], Rw = c.Rw;
+      const vel = Rw ? [dot(Rw[0], vc), dot(Rw[1], vc), dot(Rw[2], vc)] : [0, 0, 0];
+      people.push({ id: `person ${e.pid}`, class: 'person', position: Rw && pc ? r3(toWorld(pc)) : null, velocity: r3(vel), speed: Math.round(norm(vel) * 1000) / 1000,
+        state: norm(vel) > 0.15 ? 'moving' : 'still', source: 'remembered', joints, relations: [], seen: e.seen, ...(e.why ? { why: e.why } : {}),
+        seen_s_ago: Math.round((tS - e.lastSeen) * 10) / 10, live_track: null });
+    }
+    for (const tr of S.tracks) if (!taken.has(tr.id)) people.push(Object.assign(livePerson(tr), { seen: 'visible', seen_s_ago: Math.round((tS - tr.seen) * 10) / 10, live_track: tr.id }));
+  } else people = S.tracks.map(livePerson);
   const objects = S.objs.map(tr => {
-    const pos = tr.static ? tr.frozen : tr.pos, rel = [];
-    if (pos[2] - tr.size[2] / 2 < 0.08) rel.push({ type: 'on', target: plane });
-    if (inZone(pos)) rel.push({ type: 'inside', target: 'stop zone' });
-    let near = null;
-    for (const p of S.tracks) for (const w of p.j) if (w) { const dd = norm(sub(w, pos)); if (dd < 0.6 && (!near || dd < near.distance)) near = { type: 'near', target: `person ${p.id}`, distance: Math.round(dd * 100) / 100 }; }
-    if (near) rel.push(near);
+    // object memory: a place lost at a webcam move (no tag) is sent without a position or relations (review, 8 Dec)
+    const lost = S.opt.memOn && !!S.mem && S.mem.placeLost(tr), pos = lost ? null : tr.static ? tr.frozen : tr.pos, rel = [];
+    if (pos) {
+      if (pos[2] - tr.size[2] / 2 < 0.08) rel.push({ type: 'on', target: plane });
+      if (inZone(pos)) rel.push({ type: 'inside', target: 'stop zone' });
+      let near = null;
+      for (const p of S.tracks) for (const w of p.j) if (w) { const dd = norm(sub(w, pos)); if (dd < 0.6 && (!near || dd < near.distance)) near = { type: 'near', target: `person ${pidOf.get(p.id) ?? p.id}`, distance: Math.round(dd * 100) / 100 }; }
+      if (near) rel.push(near);
+    }
     const st = stateOf(tr);            // static (frozen into the map), still (not yet frozen) or moving (moved in the last 1.5 s)
-    return { id: `${tr.name} ${tr.id}`, class: tr.name, position: r3(pos), size: r3(tr.size), velocity: r3(st === 'moving' ? tr.vel : [0, 0, 0]),
+    const g = { id: tr.eid || `${tr.name} ${tr.id}`, class: tr.name, position: pos ? r3(pos) : null, size: r3(tr.size), velocity: r3(st === 'moving' ? tr.vel : [0, 0, 0]),
              state: st, judged_in: tr.judged || null, seen_s_ago: Math.round((tS - tr.lastSeen) * 10) / 10,
              since_s: Math.round((tS - (tr.static ? tr.frozenAt : tr.firstSeen)) * 10) / 10, relations: rel };
+    return S.opt.memOn && S.mem && tr.eid ? Object.assign(g, S.mem.fields(tr, tS)) : g;   // memory: seen, seen_by, conf, labels...
   });
   return {
     schema: 'fast-eyes-scene/1', time: new Date().toISOString(), frame: S.frameN,
@@ -1845,6 +3055,8 @@ function buildGraph() {
                  shown: S.opt.zoneShow, rect: S.opt.zone, band_m: S.opt.band, alert: S.zone.alert, inside: S.zone.hits },
     people, objects,
     ...(S.arm ? { arm: S.arm.graph(KP) } : {}),
+    memory: memGraph(tS),
+    ...(S.opt.roomMap || S.opt.mapOn !== false ? { room_map: roomMapGraph() } : {}),
   };
 }
 
@@ -1855,6 +3067,13 @@ function save(name, obj) {
 }
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 export function sceneGraph() { return S.graph; }
+/* "Memory (JSON)": what the page remembers now (things, gone things, people, the last 50 events), saved by the user's
+   press only (memory.md S-11: memory never leaves the tab otherwise). False when there is nothing to save. */
+export function downloadMemory() {
+  const m = memory(); if (!m.things.length && !m.gone.length && !m.ppl.length && !m.events.length) return false;
+  save(`fast-eyes-memory-${stamp()}.json`, { schema: 'fast-eyes-memory/1', saved_at_et: etTime(Date.now()), conf_is: CONF_IS, ...m, graph_memory: memGraph(now() / 1000) });
+  return true;
+}
 export function downloadGraph() { if (!S.graph) return false; save(`fast-eyes-scene-${stamp()}.json`, S.graph); return true; }
 export function record(secs, onStatus) {
   if (S.rec) return false;
@@ -1876,6 +3095,17 @@ const LINKS = [[0, 1], [0, 2], [1, 3], [2, 4], ...BONES.map(b => [b[0], b[1]]), 
 export function draw2d(ctx, k = 1) {
   if (!S.loaded) return;
   ctx.save(); ctx.lineWidth = 2 * k; ctx.lineCap = 'round';
+  // people memory on: live people are labelled by their memory number; remembered people hidden now get a dashed box
+  // where they are predicted (not when out of view), 'person 3 · behind something'
+  const pid2d = new Map();
+  if (S.opt.memPeople) for (const e of S.ptracks) {
+    if (e.live != null) { pid2d.set(e.live, e.pid); continue; }
+    if (!e.pbox || e.seen === 'out_of_view' || e.seen === 'visible') continue;
+    const b = personBox(e), s = `person ${e.pid} · ${SEEN_TEXT[e.seen] || e.seen}`;
+    ctx.setLineDash([6 * k, 5 * k]); ctx.strokeStyle = 'rgba(160,170,184,.9)'; ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); ctx.setLineDash([]);
+    ctx.font = `600 ${12 * k}px ui-monospace, Menlo, monospace`; const w = ctx.measureText(s).width + 8 * k;
+    ctx.fillStyle = 'rgba(60,66,76,.75)'; ctx.fillRect(b[0], b[1] - 18 * k, w, 18 * k); ctx.fillStyle = '#fff'; ctx.fillText(s, b[0] + 4 * k, b[1] - 5 * k);
+  }
   for (const p of S.people) {
     const kp = p.kp; ctx.strokeStyle = 'rgba(230,232,235,.9)';
     ctx.beginPath();
@@ -1884,7 +3114,7 @@ export function draw2d(ctx, k = 1) {
     for (let j = 0; j < 17; j++) if (kp[3 * j + 2] > VIS_MIN) { ctx.beginPath(); ctx.arc(kp[3 * j], kp[3 * j + 1], 2.5 * k, 0, 7); ctx.fill(); }
     if (p.track != null && isFinite(p.z)) {
       ctx.font = `600 ${12 * k}px ui-monospace, Menlo, monospace`; ctx.fillStyle = 'rgba(0,0,0,.6)';
-      const s = `person ${p.track} · ${p.z.toFixed(2)} m`, w = ctx.measureText(s).width + 8 * k;
+      const s = `person ${pid2d.get(p.track) ?? p.track} · ${p.z.toFixed(2)} m`, w = ctx.measureText(s).width + 8 * k;
       ctx.fillRect(p.box[0], p.box[1] - 18 * k, w, 18 * k); ctx.fillStyle = '#fff'; ctx.fillText(s, p.box[0] + 4 * k, p.box[1] - 5 * k);
     }
   }
@@ -1897,12 +3127,25 @@ export function draw2d(ctx, k = 1) {
   const placed = [];                 // labels pushed down until they do not overlap
   for (const tr of S.objs) {
     if (!tr.box || now() / 1000 - tr.lastSeen > 0.5) continue;
-    const s = `${tr.name} ${tr.id} · ${stateOf(tr)}`, w = ctx.measureText(s).width + 8 * k, x = tr.box[0];
+    const s = `${thingName(tr)} · ${stateOf(tr)}`, w = ctx.measureText(s).width + 8 * k, x = tr.box[0];
     let y = tr.box[3];
     for (let guard = 0; guard < 8 && placed.some(r => x < r[0] + r[2] && x + w > r[0] && y < r[1] + 16 * k && y + 16 * k > r[1]); guard++) y += 17 * k;
     placed.push([x, y, w]);
     ctx.fillStyle = tr.static ? 'rgba(51,78,104,.85)' : 'rgba(0,0,0,.6)'; ctx.fillRect(x, y, w, 16 * k);
     ctx.fillStyle = '#fff'; ctx.fillText(s, x + 4 * k, y + 12 * k);
+  }
+  // object memory (9.3): things hidden now (behind something, or not seen where they were), dashed at their last webcam
+  // box when that box is from this view (the webcam has not moved since); out of view: not drawn. At most 12.
+  if (S.opt.memOn && S.opt.memShow !== 'off') {
+    let n = 0; const tS = now() / 1000;
+    for (const tr of S.objs) {
+      if ((tr.seen !== 'occluded' && tr.seen !== 'missing') || !tr.wbox || tr.wEpoch !== S.viewEpoch.cam) continue;
+      if (++n > 12) break;
+      const b = tr.wbox, s = `${thingName(tr)} · ${SEEN_TEXT[tr.seen]} ${agoText(tS - tr.lastSeen)}`, w = ctx.measureText(s).width + 8 * k;
+      ctx.setLineDash([6 * k, 5 * k]); ctx.lineWidth = 2 * k; ctx.strokeStyle = tr.seen === 'occluded' ? 'rgba(245,158,11,.9)' : 'rgba(248,113,113,.9)';
+      ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(b[0], b[3], w, 16 * k); ctx.fillStyle = '#fff'; ctx.fillText(s, b[0] + 4 * k, b[3] + 12 * k);
+    }
   }
   // the stop zone's image rectangle (its height band is only visible in 3D)
   if (S.calib && S.opt.zoneShow) {
@@ -1931,9 +3174,14 @@ const GREY_INF = new THREE.MeshStandardMaterial({ color: 0x6f7680, roughness: 0.
 // them read as a dark disc (a "shadow") on the wall behind, so it fades much further than the body
 const HEAD = new THREE.MeshStandardMaterial({ color: 0xa9aeb5, roughness: 0.75, metalness: 0.05 });
 const JOINT_INF = new THREE.MeshStandardMaterial({ color: 0x7c838d, roughness: 0.8, transparent: true, opacity: 0.55 });
+// remembered people hidden now (people memory): grey ghosts where they are predicted, never writing depth
+const GHOST = new THREE.MeshStandardMaterial({ color: 0x8a93a0, roughness: 0.85, transparent: true, opacity: 0.25, depthWrite: false });
+const GHOST_JOINT = new THREE.MeshStandardMaterial({ color: 0x8a93a0, roughness: 0.85, transparent: true, opacity: 0.25, depthWrite: false });
+const ghosts = new Map();            // pid -> Mannequin (ghost)
 let manA = 1;
 function manAlpha(a) {               // the mannequins' opacity: see-through (and not hiding points behind them) below 1
   if (a === manA) return; manA = a;
+  for (const m of [GHOST, GHOST_JOINT]) { m.opacity = 0.25 * a; m.needsUpdate = true; }
   for (const [m, base] of [[GREY, 1], [JOINT, 1], [GREY_INF, 0.55], [JOINT_INF, 0.55]]) { m.transparent = a < 1 || base < 1; m.opacity = base * a; m.depthWrite = a >= 1 && base >= 1; m.needsUpdate = true; }
   HEAD.transparent = a < 1; HEAD.opacity = a < 1 ? 0.25 * a : 1; HEAD.depthWrite = a >= 1; HEAD.needsUpdate = true;
 }
@@ -2006,7 +3254,16 @@ function setupScene() {
   controls.addEventListener('change', () => { dirty = true; });
   new ResizeObserver(() => { const r = el.canvas.getBoundingClientRect(); if (r.width > 0) { renderer.setSize(r.width, r.height, false); cam3.aspect = r.width / r.height; cam3.updateProjectionMatrix(); dirty = true; } }).observe(el.canvas);
   cam3.position.set(0, 2.2, 4.5); controls.target.set(0, 0.8, 0);
-  S.map = new VoxelMap(scene, W3, { voxel: 0.04 });
+  // the room map (roommap.md 7): its own group, placed every tick (mapPlace); hidden until the map is drawn
+  roomGroup = new THREE.Group(); roomGroup.matrixAutoUpdate = false; roomGroup.visible = false; scene.add(roomGroup);
+  roomPts = mapPointsObj(ROOM_PTS, ROOM_VOX); roomGroup.add(roomPts);
+  // the desk map (roommap.md 4.5, 6.4): the wrist 8×8's map in the arm's base frame, and its live points (amber, as
+  // the old wrist voxel map's were); S.map is the one-round shim over them for the old call sites
+  deskGroup = new THREE.Group(); deskGroup.matrixAutoUpdate = false; deskGroup.visible = false; scene.add(deskGroup);
+  deskPts = mapPointsObj(DESK_PTS, DESK_VOX); deskGroup.add(deskPts);
+  wristLive = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ size: 0.022, color: 0xf59e0b, sizeAttenuation: true }));
+  wristLive.frustumCulled = false; scene.add(wristLive);
+  deskShim.live = wristLive; S.map = deskShim;
   running3 = true; raf = requestAnimationFrame(loop3);
 }
 /* Stage 3: the arm module (arm.js) draws into this scene and reads the calibration and the people. */
@@ -2048,6 +3305,26 @@ function project(w) {               // world point -> pixel of the analysed fram
   const q = toCam(w); if (!(q[2] > 0.05)) return null;
   return [S.K.f * q[0] / q[2] + S.K.cx, S.K.f * q[1] / q[2] + S.K.cy];
 }
+/* S-4, one arm-capsule helper (shared with the room map): the drawn arm as 6 capsules in the webcam's picture, between
+   the 7 chain points (base, shoulder ... jaws), [{ a: [u, v], b: [u, v], za, zb, ra, rb }] in pixels of S.K, each end's
+   radius f (r + dilate) / z. Worked out once per frame (and per dilate). Null unless the arm is drawn with real angles
+   (USB, the feed or set by hand): with simulated angles the drawn arm is not the real one. */
+const ARM_LINK_R = [0.06, 0.05, 0.04, 0.04, 0.045, 0.04];   // m: base-shoulder ... jaws, between the 7 chain points
+let armCapsAt = -1, armCapsD = NaN, armCaps = null;
+function armCapsulesCam(dilate = 0) {
+  if (armCapsAt === S.frameN && armCapsD === dilate) return armCaps;
+  armCapsAt = S.frameN; armCapsD = dilate; armCaps = null;
+  const P = S.arm && S.arm.wristPose ? S.arm.wristPose() : null;
+  if (!P || !P.live || !S.calib || !S.calib.Rw || !S.K) return null;
+  const g = S.arm.graph([]), J = g && g.joints_position; if (!J || J.length < 2) return null;
+  const K = S.K, pc = J.map(toCam), out = [];
+  for (let i = 0; i + 1 < pc.length && i < ARM_LINK_R.length; i++) {
+    const a = pc[i], b = pc[i + 1]; if (!(a[2] > 0.05) || !(b[2] > 0.05)) continue;   // behind or at the camera: not in the picture
+    const r = ARM_LINK_R[i] + dilate;
+    out.push({ a: [K.f * a[0] / a[2] + K.cx, K.f * a[1] / a[2] + K.cy], b: [K.f * b[0] / b[2] + K.cx, K.f * b[1] / b[2] + K.cy], za: a[2], zb: b[2], ra: K.f * r / a[2], rb: K.f * r / b[2] });
+  }
+  return (armCaps = out);
+}
 /* Swing the 3D camera round the target about the vertical by deg more (for recordings and a smooth look round). The
    swing is an angle added on top of the automatic placement, so the view still follows the calibration as it settles
    (a YouTube video's camera found 6 m up and tilted 38° a few seconds in left the old swing looking at empty floor);
@@ -2066,7 +3343,7 @@ export function swing(deg) {
 function sceneDepth(camW, f) {
   const ds = [];
   for (const t of S.tracks) for (const w of t.j) if (w) ds.push(dot(sub(w, camW), f));
-  for (const o of S.objs) { const p = o.static ? o.frozen : o.pos; if (p) ds.push(dot(sub(p, camW), f)); }
+  for (const o of viewObjs()) { const p = o.static ? o.frozen : o.pos; if (p) ds.push(dot(sub(p, camW), f)); }
   const d = median(ds.filter(x => x > 0.3 && x < 8));
   return isFinite(d) ? Math.min(6, Math.max(1, d)) : 2.5;
 }
@@ -2113,10 +3390,73 @@ function wristTick() {
       if (u < 0 || v < 0 || u >= 160 || v >= 90) return null; const i = 4 * (v * 160 + u); return [px[i] / 255, px[i + 1] / 255, px[i + 2] / 255]; });
   }
   S.map.setLive(pts);
-  if (P.live && S.opt.mapOn !== false) S.map.integrate(origin, pts, cols);
+  if (P.live && S.opt.mapOn !== false) { try { deskFeed(P, rays, cols); } catch (e) { mapFail(e); } }   // a map error stops the map only
   S.map.render(); dirty = true;
 }
-export function clearMap() { if (S.map) S.map.clear(); }
+/* which: 'desk' (the default: the wrist 8×8 map, as before), 'room' (the room map starts again) or 'all'. The desk
+   layer's own epochs: this (Clear desk map) and a base the user typed (index.html); nothing else clears it. */
+export function clearMap(which = 'desk', why = 'cleared') {
+  if (which !== 'room') deskClear(why);
+  if (which === 'room' || which === 'all') mapRestart(why);
+}
+function deskClear(why) {
+  const D = S.desk;
+  D.epoch++; D.why = why; D.t0 = now(); D.fused = D.readings = D.skippedMoving = D.skippedGap = 0; D.stat = null; D.prev = null;
+  if (D.ptsNext) { pointsBack('desk', D.ptsNext.pos, D.ptsNext.col); D.ptsNext = null; }
+  deskPtsHide();
+  if (MW && D.on) MW.w.postMessage({ t: 'clear', layer: 'desk', epoch: D.epoch, why });
+}
+/* One 8×8 reading into the desk layer (roommap.md 4.5): only while the wrist turns under 30°/s and moves under
+   0.15 m/s (deskMotion; never the first reading after a gap of 0.3 s), without the gripper's zones (tof masks();
+   the jaw-edge returns are already out by the gripper box in wristTick), as 3×3 sub-rays per zone in the arm's base
+   frame (yaw in radians there). The field of view is the sensor's own (read off its zone rays). The worker fuses it;
+   nothing here is read back by the arm. */
+function deskFeed(P, rays, cols) {
+  const D = S.desk, t = now();
+  if (!D.on) {                       // the first reading with the desk map ticked: the worker (shared) and a fresh layer
+    if (!mapWorker()) return;
+    S.desk = { ...D0(), on: true, epoch: D.epoch + 1, t0: t, why: 'the desk map was switched on' };
+    MW.w.postMessage({ t: 'clear', layer: 'desk', epoch: S.desk.epoch, why: S.desk.why });
+    return deskFeed(P, rays, cols);
+  }
+  const b = S.arm.baseWorld(); if (!b) return;
+  // the gate in the base frame: without a tag the base's surface follows the camera-height estimate from frame to frame
+  // (metres at times), which moves the whole drawn arm in the world but not the real one (section 4.5)
+  const y = b[2] * Math.PI / 180, c = Math.cos(y), sn = Math.sin(y), rot = v => [c * v[0] + sn * v[1], -sn * v[0] + c * v[1], v[2]];
+  const Pb = { pos: toBase(P.pos, b), x: rot(P.x), y: rot(P.y), z: rot(P.z) };
+  const mo = deskMotion(D.prev, Pb, t);
+  D.prev = { P: Pb, tMs: t };
+  D.readings++; D.last = mo;
+  if (!mo.fuse) { if (mo.why === 'turning' || mo.why === 'moving') D.skippedMoving++; else D.skippedGap++; return; }
+  if (!rays.length) return;
+  const r0 = rays.find(r => r.ix !== 3.5 && r.p[2] > 0);
+  if (r0) { const f = 8 * Math.atan(r0.p[0] / r0.p[2]) / (r0.ix - 3.5) * 180 / Math.PI; if (f > 10 && f < 120) D.fov = f; }
+  const rd = deskRays(P, rays, { fovDeg: D.fov, base: b, limits: DESK_LIM, skip: S.tof.masks ? S.tof.masks() : null, offset: TOF_OFFSET });
+  if (!rd.n) return;
+  let rgb = null;
+  if (cols) { rgb = new Uint8Array(256); rays.forEach((r, i) => { const c = cols[i]; if (c) { const q = 4 * r.zone; rgb[q] = Math.round(255 * c[0]); rgb[q + 1] = Math.round(255 * c[1]); rgb[q + 2] = Math.round(255 * c[2]); rgb[q + 3] = 255; } }); }
+  if (!MW || !MW.ready) return;      // the worker still loading: this reading is not fused
+  MW.w.postMessage({ t: 'rays', seq: ++D.seq, tMs: t, origin: rd.origin, ends: rd.ends, zone: rd.zone, rgb }, [rd.ends.buffer, rd.zone.buffer, ...(rgb ? [rgb.buffer] : [])]);
+  D.fused++; deskShim.rays = D.fused;
+}
+const DESK_LIM = { box: [[-0.8, -0.8, -0.2], [0.8, 0.8, 0.9]], lMin: 0.05, lMax: 1.2 };   // tsdf.js DESK (not imported here: loaded with the worker only)
+/* S.map for one round (roommap.md 6.4): the old wrist voxel map's calls on the desk layer. integrate() is gone: a call missed in a
+   merge is counted and warned once instead of silently fusing nothing. */
+const deskShim = {
+  live: null,                        // wristLive (the 8×8's points now)
+  rays: 0,                           // 8×8 readings fused (the old voxel map's rays)
+  setLive(pts) {
+    if (!wristLive) return;
+    const a = new Float32Array(3 * pts.length);
+    pts.forEach((p, i) => { const q = W3(p); a[3 * i] = q.x; a[3 * i + 1] = q.y; a[3 * i + 2] = q.z; });
+    wristLive.geometry.setAttribute('position', new THREE.BufferAttribute(a, 3));
+  },
+  setVisible(on) { if (deskGroup) deskGroup.visible = on && deskGroup.visible; },   // mapPlace sets it each tick; the live points stay
+  render() {},
+  clear() { clearMap('desk'); },
+  integrate() { S.desk.legacy++; if (S.desk.legacy === 1) console.warn('S.map.integrate is gone: wristTick uses deskFeed'); },
+  stats() { const st = S.desk.stat; return { cells: st ? st.surface + st.free : 0, occupied: st ? st.surface : 0, rays: S.desk.fused, voxel: DESK_VOX }; },
+};
 
 /* ---------- hands with fingers (MediaPipe landmarks) ---------- */
 const HAND_EDGES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
@@ -2236,7 +3576,17 @@ export function setWristHands(hands, W, H) {
 }
 export function handNearGripper() { return S.handNear && now() - S.handNear.t < 500 ? S.handNear.d : null; }
 const wristHandNow = () => (S.wristHand && now() - S.wristHand.t < 500 ? S.wristHand : null);
-export function mapStats() { return S.map ? S.map.stats() : null; }
+/* the old keys (the desk, as the old voxel map's: cells seen as surface or free, surface cells, 8×8 readings fused, cell size) plus
+   both layers */
+export function mapStats() { return S.map ? { ...S.map.stats(), room: roomMapStats(), desk: deskMapStats() } : null; }
+export function deskMapStats() {
+  const D = S.desk, st = D.stat;
+  return { on: S.opt.mapOn !== false, active: D.on, epoch: D.epoch, why: D.why, startedS: D.t0 ? Math.round((now() - D.t0) / 100) / 10 : null,
+           readings: D.readings, fused: D.fused, skippedMoving: D.skippedMoving, skippedGap: D.skippedGap, last: D.last && { why: D.last.why, degS: D.last.degS, mS: D.last.mS },
+           surface: st ? st.surface : 0, free: st ? st.free : 0, bricks: st ? st.bricks : 0, cap: st ? st.cap : 0, full: !!(st && st.full),
+           nearlyFull: !!(st && st.nearlyFull), ms: st ? st.ms : NaN, bytes: st ? st.bytes : 0, points: deskPts ? deskPts.userData.n : 0,
+           drawn: !!(deskGroup && deskGroup.visible), fovDeg: D.fov, legacyIntegrate: D.legacy, err: S.mapErr || '' };
+}
 /* Things the wrist camera detects, placed in 3D at the 8x8 sensor's distance along their centre ray (when the sensor
    sees that direction); tracked with the other things (matched by 3D distance). */
 export function setWristDets(dets, names, W, H) {
@@ -2249,9 +3599,39 @@ export function setWristDets(dets, names, W, H) {
     let best = null; for (const r of rays) { const c = dot(r.dir, dir); if (c > 0.996 && (!best || c > best.c)) best = { c, r }; }   // within about 5 degrees
     if (!best) continue;
     const dist = best.r.p[2] / dir[2], pos = camToWorld(P, mul(dir, dist)), w = (d.x2 - d.x1) * best.r.p[2] / f, h = (d.y2 - d.y1) * best.r.p[2] / f;   // perpendicular distance -> along this ray
-    obs.push({ name, box: null, pos, size: [w, w, h], score: d.s, n: 1, wrist: true });
+    obs.push({ name, box: null, pos, size: [w, w, h], score: d.s, n: 1, wrist: true, z: best.r.p[2], cam: 'wrist' });
+  }
+  if (S.opt.memOn) {
+    // every pass with the arm's measured angles steps the memory, also with nothing detected (a miss counts only where
+    // viewWrist says the wrist should have seen the thing); a pass on the simulated or drawn-only arm only adds sightings
+    if (obs.length || P.live) omStep('wrist', obs, [], P.pos, wristPrep(P, rays));
+    return;
   }
   if (obs.length) matchObjects(obs, tS);
+}
+/* What every wrist view check of one pass shares: the pose, the 8x8's rays and, while the jaws hold something, how near
+   the held thing reads (zones up to 2 cm beyond it see the held thing, not what is behind it). */
+function wristPrep(P, rays) {
+  const holding = !!(S.arm && S.arm.graph && (S.arm.graph([]) || {}).holding);
+  const ms = holding && S.arm.motionState ? S.arm.motionState() : null, hn = ms && ms.heldNear != null ? ms.heldNear : 0.08;
+  return { P, rays, drop: holding ? hn + 0.02 : -Infinity };
+}
+/* Should the wrist camera have seen this thing now (6.2)? From the arm's measured pose and the 8x8's zones: out of view
+   beyond 6 cm-1 m along the camera's axis or more than 27 degrees off it (detections are placed only where a zone looks,
+   and the sensor sees +-30 degrees); occluded when the zone looking at it reads nearer than it by max(4 cm, 10%); unknown
+   on the simulated arm, with no rays, or with no zone left that looks at it (the gripper's own zones, and while holding,
+   the zones that see the held thing). */
+const WRIST_OFF_COS = Math.cos(27 * Math.PI / 180);
+function viewWrist(tr, w) {
+  const P = w.P; if (!P || !P.live || !w.rays || !w.rays.length || tr.hitsBy.wrist < 2) return 'unknown';
+  const c = tr.static && tr.frozen ? tr.frozen : tr.pos, d = sub(c, P.pos);
+  const q = [dot(d, P.x) - TOF_OFFSET[0], dot(d, P.y) - TOF_OFFSET[1], dot(d, P.z) - TOF_OFFSET[2]], n = norm(q);
+  if (!(q[2] > 0.06 && q[2] < 1.0) || q[2] / n < WRIST_OFF_COS) return 'out_of_view';
+  const dir = mul(q, 1 / n);
+  let best = null;
+  for (const r of w.rays) { if (r.grip || r.p[2] <= w.drop) continue; const cc = dot(r.dir, dir); if (cc > 0.99 && (!best || cc > best.c)) best = { c: cc, r }; }
+  if (!best) return 'unknown';
+  return best.r.p[2] / dir[2] < n - Math.max(0.04, 0.10 * n) ? 'occluded' : 'in_view';
 }
 /* The wrist camera's frame: the 8x8 sensor's zones drawn on it (the sensor sits beside its lens), with the wrist
    camera's own intrinsics (field of view assumed until measured). */
@@ -2263,9 +3643,15 @@ export function drawWrist2d(ctx, k, W, H) {
 export function dispProbe(u, v) { return S.K && S.disp ? dispAt(u, v, S.K.W, S.K.H, 2) : NaN; }   // for tests
 export function intrinsicsNow() { return S.K; }
 export function setArm(m) { S.arm = m; dirty = true; zoneDirty = true; if (!userMovedView) placeView(); }
+// (tests) the 3D view's camera at eye looking at at (floor frame, m), as if the user had moved it; resetView undoes it
+export function testView(eye, at) { if (!renderer) return false; userMovedView = true; cam3.position.copy(W3(eye)); controls.target.copy(W3(at)); controls.update(); dirty = true; return true; }
 export function resetView() { userMovedView = false; swingAcc = 0; swingFocus = null; zoneDirty = true; placeView(); dirty = true; }
+/* The things the 3D view frames and fogs round: with object memory, those in view only (hidden ones may be many minutes
+   old, or left from before a webcam move, and are not drawn with "Hidden things" off; review, 7 Dec). */
+const viewObjs = () => (S.opt.memOn ? S.objs.filter(o => !o.seen || o.seen === 'visible' || o.seen === 'held') : S.objs);
 function placeView() {
   if (!S.calib || !S.calib.Rw) return;
+  const objs = viewObjs();
   const c = S.calib, camW = toWorld([0, 0, 0]), fwd = sub(toWorld([0, 0, 1]), camW);
   // look at the first person (else where the optical axis meets the plane, else 3 m ahead) from behind the real
   // camera, raised and a little to one side, so the depth of the scene shows (a driver display's chase view)
@@ -2277,13 +3663,13 @@ function placeView() {
     tgt = tr.j[11] && tr.j[12] ? mul(add(tr.j[11], tr.j[12]), 0.5) : m;
     const zs = js.map(w => w[2]), lo = Math.min(0, ...zs), hi = Math.max(...zs); tz = (lo + hi) / 2; var extent = hi - lo;   // frame the whole body
   } else {                           // nobody in view: the middle of the things within 4 m (a tabletop scene)
-    const near = S.objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 4);
+    const near = objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 4);
     if (near.length) { tgt = [median(near.map(p => p[0])), median(near.map(p => p[1])), 0]; tz = Math.max(0.05, median(near.map(p => p[2]))); }
   }
   // a room with several people or things: frame them all (their middle, far enough back for their spread)
-  const allPts = [...S.tracks.flatMap(t => t.j.filter(Boolean)), ...S.objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 7)];
+  const allPts = [...S.tracks.flatMap(t => t.j.filter(Boolean)), ...objs.map(o => o.static ? o.frozen : o.pos).filter(p => p && Math.hypot(p[0] - camW[0], p[1] - camW[1]) < 7)];
   let spreadAll = 0;
-  if (S.tracks.length + S.objs.length > 1 && allPts.length) {
+  if (S.tracks.length + objs.length > 1 && allPts.length) {
     const cx = median(allPts.map(p => p[0])), cy = median(allPts.map(p => p[1]));
     spreadAll = Math.max(...allPts.map(p => Math.hypot(p[0] - cx, p[1] - cy))); tgt = [cx, cy, 0];
     tz = Math.min(1.0, Math.max(0.4, median(allPts.map(p => p[2]))));
@@ -2324,13 +3710,14 @@ function placeView() {
 }
 
 class Mannequin {
-  constructor() {
+  constructor(ghost = false) {         // ghost: a remembered person hidden now (one grey see-through material)
+    this.ghost = ghost; const B = ghost ? GHOST : GREY, Jm = ghost ? GHOST_JOINT : JOINT;
     this.group = new THREE.Group(); scene.add(this.group);
-    this.j = Array.from({ length: 17 }, (_, i) => { const m = new THREE.Mesh(SPH, JOINT); const r = i <= 4 ? 0 : i >= 11 ? 0.05 : 0.04; m.scale.setScalar(r); this.group.add(m); return m; });
-    this.b = BONES.map(([, , r]) => { const m = new THREE.Mesh(CYL, GREY); m.userData.r = r; this.group.add(m); return m; });
-    this.torso = new THREE.Mesh(CYL, GREY); this.torso.userData.r = 0.13; this.group.add(this.torso);
-    this.neck = new THREE.Mesh(CYL, GREY); this.neck.userData.r = 0.045; this.group.add(this.neck);
-    this.head = new THREE.Mesh(SPH, HEAD); this.head.scale.setScalar(0.105); this.group.add(this.head);
+    this.j = Array.from({ length: 17 }, (_, i) => { const m = new THREE.Mesh(SPH, Jm); const r = i <= 4 ? 0 : i >= 11 ? 0.05 : 0.04; m.scale.setScalar(r); this.group.add(m); return m; });
+    this.b = BONES.map(([, , r]) => { const m = new THREE.Mesh(CYL, B); m.userData.r = r; this.group.add(m); return m; });
+    this.torso = new THREE.Mesh(CYL, B); this.torso.userData.r = 0.13; this.group.add(this.torso);
+    this.neck = new THREE.Mesh(CYL, B); this.neck.userData.r = 0.045; this.group.add(this.neck);
+    this.head = new THREE.Mesh(SPH, ghost ? GHOST : HEAD); this.head.scale.setScalar(0.105); this.group.add(this.head);
   }
   static place(m, a, b) {
     if (!a || !b) { m.visible = false; return; }
@@ -2342,9 +3729,10 @@ class Mannequin {
   }
   update(J, inf = new Set()) {
     this.group.visible = true;
-    J.forEach((w, i) => { const m = this.j[i]; if (w && i > 4) { m.visible = true; m.position.copy(W3(w)); m.material = inf.has(i) ? JOINT_INF : JOINT; } else m.visible = false; });
-    BONES.forEach(([a, b], i) => { Mannequin.place(this.b[i], J[a], J[b]); this.b[i].material = inf.has(a) || inf.has(b) ? GREY_INF : GREY; });
-    this.torso.material = inf.has(11) || inf.has(12) ? GREY_INF : GREY;
+    const g = this.ghost, jm = i => g ? GHOST_JOINT : inf.has(i) ? JOINT_INF : JOINT, bm = (a, b) => g ? GHOST : inf.has(a) || inf.has(b) ? GREY_INF : GREY;
+    J.forEach((w, i) => { const m = this.j[i]; if (w && i > 4) { m.visible = true; m.position.copy(W3(w)); m.material = jm(i); } else m.visible = false; });
+    BONES.forEach(([a, b], i) => { Mannequin.place(this.b[i], J[a], J[b]); this.b[i].material = bm(a, b); });
+    this.torso.material = bm(11, 12);
     const mid = (a, b) => J[a] && J[b] ? mul(add(J[a], J[b]), 0.5) : null;
     const sh = mid(5, 6), hp = mid(11, 12);
     Mannequin.place(this.torso, sh, hp);
@@ -2438,6 +3826,233 @@ function dsDraw(skip) {             // skip: track ids drawn as a mesh alone (th
   }
 }
 const dsHandPts = Array.from({ length: 21 }, () => [0, 0, 0]);
+/* ---------- people in 3D: which way the head faces (8 Dec; Joel: "line helpers that stick out pointing forward from
+   the head from the nose axis") ----------
+   DISPLAY ONLY, like the depth skeleton: nothing here is read by the arm, the floor fit, the tracks or the stops (it
+   reads the pose's keypoints and the drawn heads, and writes only hdTracks and its own meshes). For live people drawn
+   as stick figures or the depth skeleton (not the body mesh, not the grey remembered people):
+   - small dots on the head ball for the nose, eyes and ears, where a head facing that way has them (each only while its
+     keypoint is seen, fainter when less sure; ears a little greyer), and a ray along the nose's direction from inside
+     the ball to 13.5 cm past it, with an arrow tip. Blue: the forward axis in the usual red-green-blue axis colours of
+     head-pose and camera-frame drawings (OpenCV's optical z, the head-pose papers' "out of the face" axis); a mid blue
+     (#3b82f6) that reads on the dark view and against the people's own colours;
+   - yaw from the 2D face points (hdFace): the nose against the ears' and against the eyes' middle, each over their
+     spacing (atan2, so the person's distance drops out); one ear seen = a profile on the nose's side; ears seen with
+     the nose and eyes hidden = facing away; averaged by confidence so a point coming or going does not switch it. The
+     shoulders (their left-right order and width; the depth skeleton's 3D shoulders when both were measured) pull it a
+     little (weights 0.1-0.4 against the face's up to 1): they settle front or back when the face says little, but a
+     head turned to look sideways over a body facing the webcam stays turned;
+   - pitch from the nose's height against the ears' line in metres (the head's distance over the focal length), plus
+     the webcam's elevation from the head when it faces the webcam; clamped to 35 degrees; level without nose and an ear;
+   - in the floor frame: turned from the level line to the webcam about the floor's up; smoothed as a unit vector
+     (one-euro style: steady when still, quick on a fast turn); a flip of more than 90 degrees is taken only on its third
+     frame in a row (one wrong frame does not spin the head); faded with the face points' confidence; gone 0.3 s after
+     the face points are (drawn fading out over about 0.15 s).
+   No allocation per frame: scalar maths into per-track typed arrays, drawn with three instanced meshes (dots, rays,
+   tips) as the depth skeleton is. S.opt.headDir (the "Head direction" box) switches it; an error switches it off until
+   the box is ticked again, and says so (the people and the arm carry on). */
+const HD_VIS = 0.5;                  // a face point counts as seen above this confidence (joints use VIS_MIN 0.35)
+const HD_TURN = 120 * Math.PI / 180, HD_TURN_W = 1.2;   // the drawn ray turns at most 120°/s unless eyes, nose and both ears agree (weight 1.2+): an ear behind hair coming and going (rev15: 29.7° in 0.2 s)
+// half the ears' spacing; the nose tip ahead of the ears' line; the eyes ahead of it; half the eyes' spacing; the nose
+// tip ahead of the eyes; the nose tip below the ear points, head level; the shoulders' width (m; adult means)
+const HD_EAR = 0.075, HD_NOSE = 0.10, HD_EYEF = 0.08, HD_EYE = 0.031, HD_NOSE_E = 0.03, HD_NOSE_DY = 0.025, HD_SH = 0.36;
+const D2R = Math.PI / 180, HD_PITCH = 35 * D2R, HD_RAY = 0.10, HD_TIP = 0.035, HD_RAY_R = 0.0075, HD_TIP_R = 0.018, HD_DOT_R = 0.013;
+// the dots in the head's frame (forward, the person's left, up) from [yaw, elevation] in degrees: nose, left eye,
+// right eye, left ear, right ear (COCO 0-4)
+const HD_DOTS = [[0, -6], [28, 12], [-28, 12], [100, 2], [-100, 2]].map(([a, b]) => [Math.cos(b * D2R) * Math.cos(a * D2R), Math.cos(b * D2R) * Math.sin(a * D2R), Math.sin(b * D2R)]);
+const HD_DOT_COL = [0xffffff, 0xffffff, 0xffffff, 0xc4ccd6, 0xc4ccd6].map(c => new THREE.Color(c)), HD_BLUE = new THREE.Color(0x3b82f6);
+const hdTracks = new Map(), hdList = [];   // track id -> head state; the same states as a list (drawn without iterators)
+const hdM = { th: 0, w: 0, ph: NaN, c: 0, how: '', X: 0, Y: 0 };   // one face's measure (hdFace), reused
+function hdAdd(th, w) { const m = hdM; m.X += w * Math.sin(th); m.Y += w * Math.cos(th); if (w > m.w) m.w = w; }
+let hdMesh = null;
+const hdOn = () => S.opt.headDir !== false && !S.hdDead && peopleMode() !== 'mesh';
+function hdNew(id) {
+  return { id, k: new Float64Array(3), kc: new Float32Array(5), h: new Float64Array(4), c: new Float64Array(3), has: false, fresh: false, t: -1e9, flip: 0, dv: 0, cf: 0, a: 0, ta: 0, yaw: 0, pitch: 0, how: '', flips: 0, held: 0 };
+}
+function hdClear() { hdTracks.clear(); hdList.length = 0; }
+const hdClamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+// the nose's pitch (rad, + up) from its height below the ear points (px) and metres per pixel at the head
+const hdPitch = (dyPx, pxm) => Math.asin(hdClamp((HD_NOSE_DY - dyPx * pxm) / HD_NOSE, -1, 1));
+/* One face's yaw (rad: 0 facing the webcam, + turned towards the picture's right, +-pi away), its weight (how much the
+   face says, 0..1), the mean confidence of the face points seen, and the pitch when the nose and an ear give one. kp:
+   COCO keypoints (x, y, conf). Each estimate's weight grows with its points' confidence from 0 at the seen threshold
+   (0.5) to full at 0.8, and the estimates are averaged as unit vectors by weight, so a point coming or going (the far
+   eye of a profile, an ear behind hair) moves the result smoothly instead of switching it:
+   - ears: the nose against the ears' middle over their (signed) spacing, atan2 of the two (weight 1);
+   - eyes: the nose against the eyes' middle over their spacing, within 80 degrees (0.7);
+   - profile: one ear seen and the other not (weighted by how unsure the other is): 85 degrees to the side the nose (else
+     the eyes) is on (0.6; 0.25 when the eyes estimate is there);
+   - ears with the eyes but no nose: the eyes' middle against the ears' (0.8); ears with no nose and no eyes: facing
+     away (0.5); one ear alone: past the profile, 115 degrees (0.4); a nose and one eye: 70 degrees to the nose's side
+     (0.5); two eyes or a nose alone: facing the webcam (0.3, 0.2). */
+const hdR = c => hdClamp((c - HD_VIS) / 0.3, 0, 1);
+function hdFace(kp, pxm) {
+  const cN = kp[2], cLE = kp[5], cRE = kp[8], cLA = kp[11], cRA = kp[14], m = hdM;
+  const nV = cN > HD_VIS, leV = cLE > HD_VIS, reV = cRE > HD_VIS, laV = cLA > HD_VIS, raV = cRA > HD_VIS;
+  const ex = leV && reV ? (kp[3] + kp[6]) / 2 : leV ? kp[3] : kp[6];        // the eyes' middle (or the one seen)
+  m.X = m.Y = m.w = 0; m.ph = NaN; m.how = '';
+  const eyes = nV && leV && reV;
+  if (eyes) { hdAdd(hdClamp(Math.atan2((kp[0] - ex) / HD_NOSE_E, (kp[3] - kp[6]) / (2 * HD_EYE)), -80 * D2R, 80 * D2R), 0.7 * hdR(Math.min(cN, cLE, cRE))); m.how = 'eyes'; }
+  if (laV && raV) {
+    const s = (kp[9] - kp[12]) / (2 * HD_EAR), mx = (kp[9] + kp[12]) / 2;
+    if (nV) { hdAdd(Math.atan2((kp[0] - mx) / HD_NOSE, s), hdR(Math.min(cN, cLA, cRA))); m.how = eyes ? 'ears+eyes' : 'ears'; m.ph = hdPitch(kp[1] - (kp[10] + kp[13]) / 2, pxm); }
+    else if (leV || reV) { hdAdd(Math.atan2((ex - mx) / HD_EYEF, s), 0.8); m.how = 'ears, no nose'; }
+    else { hdAdd(Math.PI, 0.5); m.how = 'away'; }
+  }
+  if (laV || raV) {                  // the more sure ear seen, the other less so: a profile (the left ear: turned to the picture's left)
+    const e = cLA >= cRA ? 9 : 12, other = e === 9 ? cRA : cLA, wo = 1 - hdR(other);
+    if (nV || leV || reV) {
+      if (wo > 0) { hdAdd(((nV ? kp[0] : ex) >= kp[e] ? 1 : -1) * 85 * D2R, (eyes ? 0.25 : 0.6) * wo * Math.max(0.3, hdR(kp[e + 2]))); if (!(laV && raV)) m.how = eyes ? 'eyes+ear' : 'profile'; }
+      if (nV && !isFinite(m.ph)) m.ph = hdPitch(kp[1] - kp[e + 1], pxm);
+    } else if (!(laV && raV)) { hdAdd((laV ? -1 : 1) * 115 * D2R, 0.4); m.how = 'back-profile'; }
+  }
+  if (m.w < 0.05) {                  // nothing else to go by
+    if (nV && (leV || reV) && !eyes) { hdAdd((kp[0] >= ex ? 1 : -1) * 70 * D2R, 0.5); m.how = 'eye+nose'; }
+    else if (leV && reV) { hdAdd(0, 0.3); m.how = m.how || 'eyes only'; }
+    else if (nV) { hdAdd(0, 0.2); m.how = 'nose only'; }
+    else if (!m.how) return false;
+  }
+  let c = 0, n = 0; for (let j = 0; j < 5; j++) if (kp[3 * j + 2] > HD_VIS) { c += kp[3 * j + 2]; n++; }
+  m.th = Math.atan2(m.X, m.Y); m.c = c / n;
+  return true;
+}
+/* Each live person's head facing from this frame's pose (after the depth skeleton, whose head and shoulders it uses). */
+function hdFrame(ppl) {
+  if (!S.calib || !S.calib.Rw || !S.K) return;
+  const tS = now() / 1000, R = S.calib.Rw, o = S.calib.o, f = S.K.f, ds = dsOn(), hook = S.test.headKp;
+  // the webcam's centre and its picture's x axis (level part) in the floor frame
+  const cx = -(R[0][0] * o[0] + R[0][1] * o[1] + R[0][2] * o[2]), cy = -(R[1][0] * o[0] + R[1][1] * o[1] + R[1][2] * o[2]), cz = -(R[2][0] * o[0] + R[2][1] * o[1] + R[2][2] * o[2]);
+  const ix = R[0][0], iy = R[1][0];
+  for (let i = 0; i < ppl.length; i++) {
+    const p = ppl[i]; if (p.track == null) continue;
+    let st = hdTracks.get(p.track); if (!st) { st = hdNew(p.track); hdTracks.set(p.track, st); hdList.push(st); }
+    const kp = (hook && hook(p)) || p.kp;
+    for (let j = 0; j < 5; j++) st.kc[j] = kp[3 * j + 2];
+    // the head's centre: the depth skeleton's, else the mean of round 14's face joints
+    let hx = 0, hy = 0, hz = 0, n = 0;
+    const d = ds ? dsTracks.get(p.track) : null;
+    if (d && d.head) { hx = d.head[0]; hy = d.head[1]; hz = d.head[2]; n = 1; }
+    else {
+      let tr = null; for (let k = 0; k < S.tracks.length; k++) if (S.tracks[k].id === p.track) { tr = S.tracks[k]; break; }
+      if (tr) for (let j = 0; j < 5; j++) { const w = tr.j[j]; if (w) { hx += w[0]; hy += w[1]; hz += w[2]; n++; } }
+      if (n) { hx /= n; hy /= n; hz /= n; }
+    }
+    const dx = cx - hx, dy = cy - hy, dz = cz - hz, rng = Math.hypot(dx, dy, dz), hl = Math.hypot(dx, dy);
+    if (!n || hl < 0.05 || !hdFace(kp, rng / f)) { st.fresh = false; continue; }
+    // the level line to the webcam (h) and the level direction of the picture's right at the head (r = up x h)
+    const h0 = dx / hl, h1 = dy / hl; let r0 = -h1, r1 = h0;
+    if (r0 * ix + r1 * iy < 0) { r0 = -r0; r1 = -r1; }
+    const m = hdM; let X = m.w * Math.sin(m.th), Y = m.w * Math.cos(m.th);
+    if (kp[17] > HD_VIS && kp[20] > HD_VIS) {           // the shoulders: the body's facing
+      const strong = m.w >= 0.7, cs = Math.min(kp[17], kp[20]);
+      let bx = NaN, by = NaN, wb = 0;
+      if (d && d.meas && d.meas[5] && d.meas[6] && d.w[5] && d.w[6]) {     // measured in 3D: the full direction (left - right) x up
+        const vx = d.w[5][0] - d.w[6][0], vy = d.w[5][1] - d.w[6][1], L = Math.hypot(vx, vy);
+        if (L > 0.2 && L < 0.6) { const fx = vy / L, fy = -vx / L; bx = fx * r0 + fy * r1; by = fx * h0 + fy * h1; wb = (strong ? 0.2 : 0.4) * cs; }
+      }
+      if (!(wb > 0)) {               // 2D: the order and width give front or back and how far turned (its side from the face)
+        const c = hdClamp((kp[15] - kp[18]) * rng / f / HD_SH, -1, 1), sn = Math.sqrt(1 - c * c), sx = Math.sin(m.th);
+        by = c; bx = sx > 0.05 ? sn : sx < -0.05 ? -sn : 0; wb = (strong ? 0.1 : 0.3) * cs;
+      }
+      X += wb * bx; Y += wb * by;
+    }
+    const th = Math.atan2(X, Y), ct = Math.cos(th), sth = Math.sin(th);
+    const P = isFinite(m.ph) ? hdClamp(m.ph + Math.asin(hdClamp(dz / rng, -1, 1)) * ct, -HD_PITCH, HD_PITCH) : 0, cP = Math.cos(P);
+    const Fx = cP * (ct * h0 + sth * r0), Fy = cP * (ct * h1 + sth * r1), Fz = Math.sin(P), cf = m.w * m.c, k = st.k;
+    st.h[0] = h0; st.h[1] = h1; st.h[2] = r0; st.h[3] = r1; st.c[0] = hx; st.c[1] = hy; st.c[2] = hz; st.how = m.how; st.yaw = th; st.pitch = P;
+    if (!st.has || tS - st.t > 0.6) { k[0] = Fx; k[1] = Fy; k[2] = Fz; st.has = true; st.flip = 0; st.dv = 0; st.cf = cf; }
+    else {
+      const dt = Math.max(1e-3, Math.min(0.25, tS - st.t)), dp = Fx * k[0] + Fy * k[1] + Fz * k[2];
+      if (dp < 0 && ++st.flip < 3) { st.held++; st.t = tS; st.fresh = true; continue; }    // a flip: held until its third frame
+      if (dp < 0) { k[0] = Fx; k[1] = Fy; k[2] = Fz; st.dv = 0; st.flips++; st.cf = cf; }   // a flip taken: its own sureness at once (not faded from the last)
+      else {
+        const spd = Math.acos(Math.min(1, dp)) / dt, k0 = k[0], k1 = k[1], k2 = k[2];
+        st.dv += (1 / (1 + 1 / (2 * Math.PI * dt))) * (spd - st.dv);               // the turn rate, smoothed at 1 Hz
+        const al = 1 / (1 + 1 / (2 * Math.PI * (1.2 + 0.6 * st.dv) * dt));       // cutoff 1.2 Hz + 0.6 Hz per rad/s
+        k[0] += al * (Fx - k[0]); k[1] += al * (Fy - k[1]); k[2] += al * (Fz - k[2]);
+        let L = Math.hypot(k[0], k[1], k[2]) || 1; k[0] /= L; k[1] /= L; k[2] /= L;
+        const a = Math.acos(Math.min(1, k0 * k[0] + k1 * k[1] + k2 * k[2])), aMax = HD_TURN * dt;
+        if (m.w < HD_TURN_W && a > aMax) {                                        // not every face point agrees: the turn capped
+          const t = aMax / a, sa = Math.sin(a), u = Math.sin((1 - t) * a) / sa, v = Math.sin(t * a) / sa;
+          k[0] = u * k0 + v * k[0]; k[1] = u * k1 + v * k[1]; k[2] = u * k2 + v * k[2];
+          L = Math.hypot(k[0], k[1], k[2]) || 1; k[0] /= L; k[1] /= L; k[2] /= L; st.capped = (st.capped || 0) + 1;
+        }
+      }
+      st.flip = 0;
+      st.cf += (1 - Math.exp(-dt / 0.2)) * (cf - st.cf);
+    }
+    st.t = tS; st.fresh = true;
+  }
+  if (S.frameN % 30 === 0) for (let i = hdList.length - 1; i >= 0; i--) {     // tracks gone
+    const id = hdList[i].id; let live = false; for (let k = 0; k < S.tracks.length; k++) if (S.tracks[k].id === id) { live = true; break; }
+    if (!live) { hdTracks.delete(id); hdList.splice(i, 1); }
+  }
+}
+function hdSetup() {
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });       // unlit: the same colour from every side
+  const mk = (g, n) => {
+    const a = new THREE.InstancedMesh(g, mat, n); a.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < n; i++) a.setColorAt(i, _col.setRGB(1, 1, 1));
+    a.instanceColor.setUsage(THREE.DynamicDrawUsage); a.frustumCulled = false; a.count = 0; a.visible = false; scene.add(a); return a;
+  };
+  hdMesh = { dot: mk(new THREE.SphereGeometry(1, 10, 8), DS_MAX_P * 5), ray: mk(new THREE.CylinderGeometry(1, 1, 1, 8, 1), DS_MAX_P), tip: mk(new THREE.ConeGeometry(1, 1, 12, 1), DS_MAX_P), nd: 0, nr: 0 };
+}
+// one instance along the facing (three.js frame: _dir), from a to b metres from the head's centre (_pb)
+function hdPart(mesh, i, a, b, rad) {
+  _pa.copy(_dir).multiplyScalar((a + b) / 2).add(_pb); _quat.setFromUnitVectors(_Y, _dir); _scl.set(rad, b - a, rad);
+  _m4.compose(_pa, _quat, _scl); mesh.setMatrixAt(i, _m4); mesh.setColorAt(i, _col);
+}
+function hdDraw() {
+  const on = hdOn() && !!(S.calib && S.calib.Rw);
+  if (!hdMesh) { if (!on) return; hdSetup(); }
+  let nd = 0, nr = 0;
+  if (on) {
+    const tS = now() / 1000, ds = dsOn();
+    for (let i = 0; i < hdList.length; i++) {
+      const st = hdList[i], dt = hdClamp(tS - st.ta, 0, 0.2); st.ta = tS;
+      const want = st.has && st.fresh && tS - st.t < 0.3 ? hdClamp((st.cf - 0.1) / 0.5, 0, 1) : 0;
+      st.a += (1 - Math.exp(-dt / 0.06)) * (want - st.a);
+      if (st.a < 0.04 || nr >= DS_MAX_P) continue;
+      let rad;                       // the head ball as drawn now (three.js frame): the depth skeleton's or the stick figure's
+      if (ds) { const d = dsTracks.get(st.id); if (!d || !d.head) continue; _pb.set(d.head[0], d.head[2], -d.head[1]); rad = DS_HEAD_R; }
+      else { const mq = mannequins.get(st.id); if (!mq || !mq.group.visible || !mq.head.visible) continue; _pb.copy(mq.head.position); rad = mq.head.scale.x; }
+      // the head's frame (floor frame): F forward, Lf the person's left (level), U = F x Lf
+      const k = st.k, ln = Math.hypot(k[0], k[1]) || 1, l0 = -k[1] / ln, l1 = k[0] / ln;
+      const u0 = -k[2] * l1, u1 = k[2] * l0, u2 = k[0] * l1 - k[1] * l0;
+      _dir.set(k[0], k[2], -k[1]);
+      _col.copy(HD_BLUE).lerp(_BG, 1 - st.a);
+      hdPart(hdMesh.ray, nr, 0.5 * rad, rad + HD_RAY, HD_RAY_R); hdPart(hdMesh.tip, nr, rad + HD_RAY, rad + HD_RAY + HD_TIP, HD_TIP_R); nr++;
+      for (let j = 0; j < 5; j++) {
+        const c = st.kc[j]; if (!(c > HD_VIS)) continue;
+        const D = HD_DOTS[j], wx = D[0] * k[0] + D[1] * l0 + D[2] * u0, wy = D[0] * k[1] + D[1] * l1 + D[2] * u1, wz = D[0] * k[2] + D[2] * u2, s = rad + 0.004;
+        _pa.set(_pb.x + s * wx, _pb.y + s * wz, _pb.z - s * wy); _quat.identity(); _scl.set(HD_DOT_R, HD_DOT_R, HD_DOT_R); _m4.compose(_pa, _quat, _scl);
+        _col.copy(HD_DOT_COL[j]).lerp(_BG, 1 - st.a * hdClamp((c - HD_VIS) / 0.3, 0.4, 1));
+        hdMesh.dot.setMatrixAt(nd, _m4); hdMesh.dot.setColorAt(nd, _col); nd++;
+      }
+    }
+  }
+  hdMesh.nd = nd; hdMesh.nr = nr;
+  hdCount(hdMesh.dot, nd); hdCount(hdMesh.ray, nr); hdCount(hdMesh.tip, nr);
+}
+function hdCount(M, n) { M.count = n; M.visible = n > 0; if (n) { M.instanceMatrix.needsUpdate = true; M.instanceColor.needsUpdate = true; } }
+function hdFail(e) {                 // display only: the head direction off (and said) on an error; the people carry on
+  S.hdDead = true; S.hdErr = `Head direction stopped (${(e && e.message) || e}); people are drawn without it. Untick and tick "Head direction" to retry.`;
+  console.warn(S.hdErr, e);
+  try { if (hdMesh) for (const M of [hdMesh.dot, hdMesh.ray, hdMesh.tip]) { M.visible = false; M.count = 0; } } catch (e2) { /* nothing drawn either way */ }
+  if (api) api.status(S.hdErr, true);
+}
+/* (tests) each live person's head facing as drawn: yaw from the level line to the webcam (degrees; + towards the
+   picture's right, 180 facing away), pitch (+ up), the drawn opacity, the face case, the flips held and taken; imgX and
+   toCam: the ray's level direction against the picture's x axis (level part, from the calibration now) and the line to
+   the webcam (cosines). */
+export function headInfo() {
+  const R = S.calib && S.calib.Rw, il = R ? Math.hypot(R[0][0], R[1][0]) || 1 : 1;
+  return hdList.map(st => {
+    const k = st.k, y = Math.atan2(k[0] * st.h[2] + k[1] * st.h[3], k[0] * st.h[0] + k[1] * st.h[1]) / D2R, fl = Math.hypot(k[0], k[1]) || 1;
+    return { id: st.id, yaw: +y.toFixed(1), imgX: R ? +((k[0] * R[0][0] + k[1] * R[1][0]) / fl / il).toFixed(3) : null, toCam: +((k[0] * st.h[0] + k[1] * st.h[1]) / fl).toFixed(3), pitch: +(Math.asin(hdClamp(k[2], -1, 1)) / D2R).toFixed(1), yawNow: +(st.yaw / D2R).toFixed(1), opacity: +st.a.toFixed(2), conf: +st.cf.toFixed(2),
+      fresh: st.fresh, how: st.how, held: st.held, flips: st.flips, capped: st.capped || 0, dots: Array.from(st.kc, c => c > HD_VIS ? 1 : 0).join(''), F: Array.from(k, v => +v.toFixed(3)), head: Array.from(st.c, v => +v.toFixed(3)), toCamV: [st.h[0], st.h[1]], rightV: [st.h[2], st.h[3]] };
+  });
+}
 /* Body meshes: a pool of meshes sharing the faces; each frame a track's newest vertices (pelvis-local) are uploaded once
    and its placement goes into the object's matrix (camera frame -> floor frame -> three.js), so no per-vertex work on
    the CPU. Flat shading from screen-space derivatives (no normals to compute). See-through: front faces only, no depth
@@ -2524,6 +4139,12 @@ function buildZone() {
   zoneFill.geometry.setFromPoints([0, 1, 2, 0, 2, 3].map(i => W3(lo[i]))); zoneFill.visible = true;
 }
 const BOXG = new THREE.BoxGeometry(1, 1, 1), EDGEG = new THREE.EdgesGeometry(BOXG);
+/* A 3D label: a sprite with its text drawn on a canvas 48 px high and 320, 448, 576, 704, 832 or 960 px wide (the
+   narrowest the text fits, so the memory's "chair 3 · static · out of view 6 s" is not cut at 19 characters; review,
+   7 Dec; 832 and 960 for a relabelled thing's longer name, 8 Dec), 0.72 m per 320 px, its left edge where a 320 px
+   label's was. The canvas and its texture are made again only when the width class changes. S.labelCut counts texts
+   still cut (wider than 960 px). */
+const LABEL_W = [320, 448, 576, 704, 832, 960];
 function makeLabel() {
   const c = document.createElement('canvas'); c.width = 320; c.height = 48;
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true }));
@@ -2531,10 +4152,23 @@ function makeLabel() {
 }
 function setLabel(sp, text, bg) {
   if (sp.userData.text === text) return;
-  const g = sp.userData.c.getContext('2d'); g.clearRect(0, 0, 320, 48); g.font = '600 26px ui-monospace, Menlo, monospace';
-  const w = Math.min(320, g.measureText(text).width + 20); g.fillStyle = bg; g.fillRect(0, 0, w, 48); g.fillStyle = '#fff'; g.fillText(text, 10, 33);
-  sp.material.map.needsUpdate = true; sp.userData.text = text;
+  let c = sp.userData.c, g = c.getContext('2d'); g.font = '600 26px ui-monospace, Menlo, monospace';
+  const tw = g.measureText(text).width + 20, cw = LABEL_W.find(x => x >= tw) || LABEL_W[LABEL_W.length - 1];
+  if (tw > cw) S.labelCut = (S.labelCut || 0) + 1;
+  if (c.width !== cw) {
+    c = document.createElement('canvas'); c.width = cw; c.height = 48; sp.userData.c = c;
+    sp.material.map.dispose(); sp.material.map = new THREE.CanvasTexture(c); sp.material.needsUpdate = true;
+    sp.scale.set(0.72 * cw / 320, 0.108, 1); sp.center.set(0.5 * 320 / cw, 0.5);
+    g = c.getContext('2d'); g.font = '600 26px ui-monospace, Menlo, monospace';
+  }
+  g.clearRect(0, 0, cw, 48);
+  const w = Math.min(cw, tw); g.fillStyle = bg; g.fillRect(0, 0, w, 48); g.fillStyle = '#fff'; g.fillText(text, 10, 33);
+  sp.material.map.needsUpdate = true; sp.userData.text = text; sp.userData.w = tw; sp.userData.cw = cw;
 }
+// hidden things in 3D (memory.md 9.2): [edge colour, edge opacity]; their boxes at opacity 0.03
+const HIDDEN_LOOK = { occluded: [0xf59e0b, 0.35], out_of_view: [0x9ca3af, 0.25], missing: [0xf87171, 0.45] };
+/* The things drawn in the 3D view now (their ids; for the tests). */
+function thingsDrawn() { const out = []; for (const tr of S.objs) { const m = objMeshes.get(tr.id); if (m && m.box.visible) out.push(tr.eid || `${tr.name} ${tr.id}`); } return out; }
 function drawObjects() {
   const tS = now() / 1000, live = new Set();
   for (const tr of S.objs) {
@@ -2548,13 +4182,22 @@ function drawObjects() {
     for (const o of [m.box, m.edges]) { o.position.copy(W3(pos)); o.scale.set(tr.size[0], tr.size[2], tr.size[1]); }
     m.box.material.color.setHex(tr.static ? 0x4f6d86 : 0xc7ccd3); m.box.material.opacity = unseen ? 0.03 : 0.07;
     m.edges.material.transparent = true; m.edges.material.opacity = unseen ? 0.25 : 0.55; m.edges.material.color.setHex(tr.static ? 0x7fb2e5 : 0xe5e7eb);
+    // object memory: a hidden thing drawn faint by why it is hidden (9.2), or not at all with "Hidden things in 3D" off
+    const look = S.opt.memOn && HIDDEN_LOOK[tr.seen];
+    if (look) { m.box.material.opacity = 0.03; m.edges.material.color.setHex(look[0]); m.edges.material.opacity = look[1]; }
     m.box.userData.id = tr.id;
-    // a box mostly inside one already drawn (a vase in a houseplant) is not drawn again
-    const dup = [...live].some(id => { const o = S.objs.find(x => x.id === id); return o && o.box && tr.box && iou(o.box, tr.box) > 0.5; });
-    m.box.visible = m.edges.visible = !dup;
-    m.label.visible = !dup && (S.opt.labels === 'always' || (S.opt.labels === 'hover' && S.hoverObj === tr.id));
+    // a box mostly inside one already drawn (a vase in a houseplant) is not drawn again (with object memory: among
+    // things in view only, so a hidden thing never hides one in view)
+    const inView = o => !S.opt.memOn || !o.seen || o.seen === 'visible';
+    const dup = inView(tr) && [...live].some(id => { const o = S.objs.find(x => x.id === id); return o && o.box && tr.box && inView(o) && iou(o.box, tr.box) > 0.5; });
+    // a place lost at a webcam move (no tag): not drawn at all, its old place says nothing now (listed in the panel only)
+    const off = (!!look && S.opt.memShow === 'off') || (S.opt.memOn && !!S.mem && S.mem.placeLost(tr));
+    m.box.visible = m.edges.visible = !dup && !off;
+    m.label.visible = !dup && !off && (S.opt.labels === 'always' || (S.opt.labels === 'hover' && S.hoverObj === tr.id));
     m.label.position.copy(W3([pos[0], pos[1], pos[2] + tr.size[2] / 2 + 0.12]));
-    setLabel(m.label, `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : stateOf(tr)}`, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
+    const say = S.opt.memOn && tr.eid ? `${thingName(tr)} · ${stateOf(tr)}${tr.seen && tr.seen !== 'visible' ? ` · ${SEEN_TEXT[tr.seen] || tr.seen} ${agoText(tS - tr.lastSeen)}` : ''}`
+      : `${tr.name} ${tr.id} · ${tr.static ? (unseen ? 'static, remembered' : 'static') : stateOf(tr)}`;
+    setLabel(m.label, say, tr.static ? 'rgba(51,78,104,.9)' : 'rgba(14,16,19,.8)');
     if (!dup) live.add(tr.id); else live.add(tr.id);
   }
   for (const [id, m] of objMeshes) if (!live.has(id)) { scene.remove(m.box, m.edges, m.label); m.box.material.dispose(); m.label.material.map.dispose(); m.label.material.dispose(); objMeshes.delete(id); }
@@ -2572,7 +4215,8 @@ function updateFog() {
   const camW = toWorld([0, 0, 0]);
   let ext = cloud && cloud.visible && S.cloudP90 > 0 ? S.cloudP90 : 0;
   for (const tr of S.tracks) for (const w of tr.j) if (w) ext = Math.max(ext, norm(sub(w, camW)));
-  for (const o of S.objs) { const p = o.static ? o.frozen : o.pos; if (p) ext = Math.max(ext, norm(sub(p, camW))); }
+  for (const o of viewObjs()) { const p = o.static ? o.frozen : o.pos; if (p) ext = Math.max(ext, norm(sub(p, camW))); }
+  if (roomGroup && roomGroup.visible && S.room.stat && S.room.stat.p90Z > 0) ext = Math.max(ext, S.room.stat.p90Z / (S.room.live > 0 ? S.room.live : 1));   // the drawn room map
   ext += cam3.position.distanceTo(W3(camW));
   const near = Math.max(6, 1.15 * ext), far = Math.max(14, 2 * ext + 4);
   if (Math.abs(near - f.near) > 0.01 || Math.abs(far - f.far) > 0.01) { f.near += 0.05 * (near - f.near); f.far += 0.05 * (far - f.far); }
@@ -2608,6 +4252,21 @@ function drawPeople() {             // People in 3D: the round-14 mannequins (st
   if (!ds) S.shouldersGuessed = guessed;      // people seen head only: both shoulders guessed (for the read-out and the tests)
   for (const [id, m] of mannequins) if (!live.has(id)) { scene.remove(m.group); mannequins.delete(id); }
 }
+/* People memory: a grey see-through stick figure for each remembered person whose live track has ended, where the
+   memory predicts them, in every People in 3D mode (stick figures, depth skeleton, body mesh): a remembered person has
+   no depth samples or crop of their own to draw a skeleton or a mesh from. Live people are drawn as their mode says.
+   Display only (S.ptracks is never read by a stop). */
+function drawGhosts() {
+  const gl = new Set(), tG = now() / 1000;
+  if (S.opt.memPeople) for (const e of S.ptracks) {
+    if (e.live != null) continue;
+    const J = ghostJoints(e, tG); if (!J || !J.some(Boolean)) continue;
+    let g = ghosts.get(e.pid); if (!g) { g = new Mannequin(true); ghosts.set(e.pid, g); }
+    const body = completeBody({ j: J, sitting: false }); g.update(body.J, body.inf); gl.add(e.pid);
+  }
+  for (const [id, g] of ghosts) if (!gl.has(id)) { scene.remove(g.group); ghosts.delete(id); }
+  S.ghostsN = gl.size;
+}
 function loop3() {
   if (!running3) return;
   raf = requestAnimationFrame(loop3);
@@ -2616,19 +4275,32 @@ function loop3() {
   // the arm first: its tick computes the reach ring (the people stop) from S.tracks; nothing drawn below can hold it up
   if (S.arm) S.arm.tick(now() / 1000);
   try { drawPeople(); } catch (e) { peopleFail(e, 'drawing'); }      // display only: an error drops back to stick figures
+  try { hdDraw(); } catch (e) { hdFail(e); }                       // display only: the head's facing off on an error
+  try { drawGhosts(); } catch (e) { memFail('people', e); }          // display only: people memory off on an error
   if (zoneDirty) buildZone();
   drawObjects();
   wristTick();
+  let up = -1;                       // the room map: new points swapped in, both layers placed (display only)
+  try { up = mapUploads(); mapPlace(); } catch (e) { mapFail(e); }
   if (!userMovedView && S.calib && S.calib.Rw && S.frameN % 30 === 0) placeView();
   controls.update();
   updateFog();
+  const tr = now();
   renderer.render(scene, cam3);
+  // T.wRoomUp: the swap plus what this render took over a render with no upload (the GPU upload happens inside it)
+  const rMs = now() - tr;
+  if (up >= 0) { S.room.upMs = up + Math.max(0, rMs - (S.renderBase || 0)); rec('wRoomUp', S.room.upMs); }
+  else S.renderBase = S.renderBase ? 0.9 * S.renderBase + 0.1 * rMs : rMs;
   rec('render', now() - t);
   if (now() - S.lastHud > 250) { S.lastHud = now(); hud(); }
 }
 
 /* ---------- readout ---------- */
 const med = k => median(S.hist[k] || []);
+// stats().memMs is memMean() (below), as the HUD: performance.now() moves in 0.1 ms steps here (the page is not
+// cross-origin isolated), so a median of single frames is 0 or 0.1 ms whatever the cost; the mean of 90 frames is not
+// the widest 3D label now: [its text's width, its canvas's width] in px (tests: the text is not cut)
+const labelWidths = () => { let w = [0, 0]; for (const m of objMeshes.values()) if ((m.label.userData.w || 0) > w[0]) w = [Math.round(m.label.userData.w), m.label.userData.cw]; return w; };
 const f1 = v => isFinite(v) ? v.toFixed(1) : '–';
 export function stats() {
   const rate = S.depthRuns.length > 1 ? (S.depthRuns.length - 1) * 1000 / (S.depthRuns[S.depthRuns.length - 1] - S.depthRuns[0]) : NaN;
@@ -2640,10 +4312,17 @@ export function stats() {
            objects: S.objs.length, staticN: S.objs.filter(o => o.static).length, objMs: med('objects'),
            graphKB: S.graph ? (JSON.stringify(S.graph).length / 1024).toFixed(1) : '0', zoneAlerts: S.zone.alerts || 0, zoneAlert: S.zone.alert, cloudN: S.cloudN || 0,
            cloudHeldN: S.cloudHeldN || 0, cloudP90: S.cloudP90 || 0, fog: [S.fogNear, S.fogFar], camSteady: camSteady(), camMoves: S.mot ? S.mot.moves : 0, camMotion: S.mot && S.mot.last,
+           level: levelStats(),
+           camShift: { x: Math.round(S.camShift.x), y: Math.round(S.camShift.y), seg: S.camShift.seg }, vidWH: S.vidWH, thingsDrawn: thingsDrawn(), memHidden: memHidden(),
            limited: S.tracks.reduce((n, t) => n + (t.limited || 0), 0), bars: S.bars || null, uiMask: S.uiMask || null, shouldersGuessed: S.shouldersGuessed || 0, poseRuns: S.poseRuns || 1, tilt: S.tiltInfo || null,
+           epochs: { view: S.viewEpoch.n, cam: S.viewEpoch.cam, why: S.viewEpoch.why, calib: S.calibVersion, calibWhy: S.calibWhy, base: S.baseEpoch.n }, test: testHooks(),
+           memOn: !!S.opt.memOn, memPeople: !!S.opt.memPeople, mem: S.opt.memOn && S.mem ? S.mem.stats() : null, memMs: memMean(), memMed: med('mem'), memP90: quant(S.hist.mem || [0], 0.9), memBorrowed: S.memBorrowN, poseAgeMs: S.poseT != null ? Math.round(now() - S.poseT) : null, memErr: S.memErr || null, memHeld: S.memHeldN || 0, memFails: S.memFailN || 0, memDead: S.memDead.people, labelCut: S.labelCut || 0, labelW: labelWidths(),
+           fitBoxes: S.test.fitBoxes ? { ...S.test.fitBoxes } : null,
+           ppl: { ...(S.opt.memPeople && S.pmem ? S.pmem.stats() : { n: 0, coasting: 0, relinked: 0, low: 0 }), lowNow: S.pplLow.length, ghosts: S.opt.memPeople ? S.ghostsN || 0 : 0 },
            peopleMode: peopleMode(), ds: med('ds'), dsTracks: dsTracks.size, dsHands: (S.dsHands || []).length, dsHandsOnWrist: (S.dsHands || []).filter(h => h.id != null).length,
            mannequins: [...mannequins.values()].filter(m => m.group.visible).length, dsBones: dsMesh && dsMesh.bA.visible ? dsMesh.nb : 0,
-           ...meshStats() };
+           headDir: { on: hdOn(), rays: hdMesh && hdMesh.ray.visible ? hdMesh.nr : 0, dots: hdMesh && hdMesh.dot.visible ? hdMesh.nd : 0, ms: med('hd'), err: S.hdErr || '' },
+           ...meshStats(), roomMap: roomMapStats(), deskMap: deskMapStats() };
 }
 function meshStats() {
   const u = S.meshUpd || [], rate = u.length > 1 ? (u.length - 1) * 1000 / (u[u.length - 1] - u[0]) : 0, shown = S.meshDrawn || 0;
@@ -2668,15 +4347,16 @@ export function calibText() {
   const fov = c.fSrc === 'assumed' ? `HFOV ${c.hfov}° (assumed: Apple publishes no field of view for its cameras; a tag calibration is remembered for this camera)` : `HFOV ${c.hfov}° (${c.fSrc})`;
   const noDepth = S.flat ? ' No depth map yet: people are drawn flat at the distance their size gives.' : '';
   const ht = c.hFrom === 'typed' ? `camera ${c.hEst.toFixed(2)} m above the floor (ASSUMED: the typed height; people's feet did not give a steady one)` : c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m above the floor (from people's size and where their feet are)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m above the plane found in the depth (at that scale)` : `camera ${S.opt.camH.toFixed(2)} m above the floor (assumed; set when nobody's feet are in view)`;
-  return `No tag seen: ${fov}; ${ht}; plane ${c.plane}. ${sc}.${noDepth} A printed tag on the table makes all of this measured.`;
+  return `No tag seen: ${fov}; ${ht}; plane ${c.plane}. ${sc}.${noDepth}${levelSay()} A printed tag on the table makes all of this measured.`;
 }
 function hud() {
-  const s = stats(), every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
+  const s = stats(); s.memHidden = memHidden(); const every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
   if (!S.hudFull) {                  // one line by default; a click on it shows every stage
-    el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}  ▸`,
+    el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}${s.memHidden ? ` · memory: ${s.memHidden} hidden` : ''}${S.opt.roomMap && s.roomMap.worker ? ` · map ${(s.roomMap.surface / 1000).toFixed(1)}k cells` : ''}  ▸`,
+      ...roomHud(false),
       ...(meshLine(s, false) ? [meshLine(s, false)] : []),
       ...(S.arm ? [S.arm.hudLine(KP)] : []), ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
-      ...(S.map && S.map.rays ? [`map    ${S.map.stats().occupied} cells from ${S.map.rays} rays (4 cm)${S.selfHits ? `, ${S.selfHits} zones on the gripper ignored` : ''}`] : []), ...(S.opt.zoneShow && S.zone.alert ? [`zone   ALERT: ${S.zone.hits[0]} (display only)`] : [])].join('\n');
+      ...deskHud(), ...(S.opt.zoneShow && S.zone.alert ? [`zone   ALERT: ${S.zone.hits[0]} (display only)`] : [])].join('\n');
   } else el.hud.textContent = [
     `frame loop ${f1(s.fps)} fps`,
     `pose   ${f1(s.pose)} ms (${s.people} ${s.people === 1 ? 'person' : 'people'})`,
@@ -2685,10 +4365,13 @@ function hud() {
     `lift   ${f1(s.lift)} ms${s.peopleMode !== 'stick' ? ` + depth skeleton ${f1(s.ds)} ms` : ''} · 3D render ${f1(s.render)} ms (CPU side)`,
     ...(meshLine(s, true) ? [meshLine(s, true)] : []),
     `things ${s.objects} (${s.staticN} static) · ${f1(s.objMs)} ms · graph ${s.graphKB} kB · webcam ${s.camSteady ? 'steady: still/moving judged in the image' : `moving (${S.mot.why}): judged in 3D`}`,
+    ...memHud(s),
     `zone   ${!S.opt.zoneShow ? 'not shown' : S.zone.alert ? 'ALERT: ' + S.zone.hits[0] + (S.zone.hits.length > 1 ? ` +${S.zone.hits.length - 1}` : '') : 'clear'} (display only)`,
     ...(S.arm ? [S.arm.hudLine(KP)] : []),
     ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
     `scene  ${S.cloudN || 0} points from the depth map${S.cloudHeldN ? ` + ${S.cloudHeldN} held behind people (faint)` : ''} (${S.opt.cloud ? 'on' : 'off'}) · fog from ${f1(S.fogNear)} m  ▾`,
+    ...roomHud(true),
+    ...deskHud(),
   ].join('\n');
   el.msg.textContent = (S.err ? 'Error: see the World view card. ' : '') + calibShort();
   if (el.calib) el.calib.textContent = (S.err ? S.err + ' ' : '') + (S.peopleErr ? S.peopleErr + ' ' : '') + (S.meshErr ? S.meshErr + ' ' : '') + calibText();
@@ -2706,6 +4389,19 @@ function meshLine(s, full) {
   return full ? `mesh   InstantHMR ${w}: ${f1(s.meshMs)} ms a person (network ${f1(s.meshNet)} + body ${f1(s.meshBody)} for all at once), ${s.meshDrawn} meshed, up to ${S.opt.meshN} a frame, each updated ${f1(s.meshRateEach)}/s, GPU share ${sh}%${sh === 30 && S.opt.meshShare === 0.5 ? ' (pose tiles on)' : ''} · crops ${f1(s.meshCrop)} ms`
     : `mesh   ${f1(s.meshMs)} ms a person · ${s.meshDrawn} meshed · ${f1(s.meshRateEach)}/s each${s.meshNC ? ' (NC)' : ''}`;
 }
+/* The HUD's memory lines (9.2), full HUD: counts, gone in the last 10 min, people, the step's time, and a line when a
+   cap is hit. The one-line HUD adds ' · memory: N hidden' (memHidden) when N > 0. */
+function memHud(s) {
+  const m = S.opt.memOn ? S.mem : null, c = m ? m.stats() : null, pp = s.ppl || { n: 0, coasting: 0 };
+  if (!S.opt.memOn && !S.opt.memPeople) return ['memory off (things are forgotten as soon as they are not seen)'];
+  const g10 = m ? m.summary(now() / 1000).counts.gone_10min : 0, n = m ? m.live.length : 0;
+  const out = [`memory ${S.opt.memOn ? `${n} things (${c ? c.visible : 0} in view, ${c ? c.occluded : 0} behind, ${c ? c.out_of_view : 0} out of view, ${c ? c.missing : 0} missing${c && c.place_unknown ? `, ${c.place_unknown} place unknown` : ''}) · ${g10} gone (10 min)` : 'things off'} · people ${S.opt.memPeople ? `${pp.n} (${pp.coasting} hidden)` : 'off'} · ${memMean().toFixed(2)} ms a frame`];
+  if (m && m.full) out.push(`memory FULL (${OM.LIVE_MAX} things): longest-hidden forgotten first`);
+  if (S.opt.memPeople && S.pmem && S.pmem.full) out.push(`memory FULL (${PH.MAX} people): the oldest hidden person is forgotten first`);
+  return out;
+}
+function memMean() { const h = S.hist.mem; return h && h.length ? h.reduce((a, b) => a + b, 0) / h.length : 0; }   // the memory steps' mean per frame (most frames have none)
+function memHidden() { const c = S.opt.memOn && S.mem ? S.mem.stats() : null; return (c ? c.occluded + c.out_of_view + c.missing : 0) + (S.opt.memPeople && S.pmem ? S.pmem.stats().coasting : 0); }
 function calibShort() {
   const c = S.calib, fit = S.fit;
   if (!S.loaded) return 'loading…';
