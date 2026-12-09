@@ -336,7 +336,9 @@ The world view's default depth model is Apple's Depth Pro 2 S (24M parameters; N
 on WebGPU. It gives **metric** inverse depth and keeps a 4-frame temporal window, so depth is steady from frame to frame.
 Depth Anything V2 Small stays selectable (Depth model menu) and is used automatically when WebGPU is missing.
 
-- `depthpro2-s_384x672_w4_fp16_mha.onnx` + `.onnx.data` (parts aa, ab): unmodified copy of
+- `depthpro2-s_384x672_w4_fp16_mha.onnx` + `.onnx.data` (parts aa, ab): **used up to Fast Eyes 15.0; since 15.1 the page
+  loads our fp32-attention export instead (see "Depth memory" below); kept here for pages cached before 15.1.** Unmodified
+  copy of
   [obraia/depthpro2-s-onnx-webgpu](https://huggingface.co/obraia/depthpro2-s-onnx-webgpu) (revision 2dff1e2), the
   ONNX conversion of Apple's streaming step with the window caches as explicit inputs and outputs (float16, fused attention).
   The page joins the parts and passes them as external data named `depthpro2-s_384x672_w4_fp16_mha.onnx.data`.
@@ -354,3 +356,68 @@ Depth Anything V2 Small stays selectable (Depth model menu) and is used automati
 Agreement ([LICENSE-DepthPro2-apple-amlr.txt](LICENSE-DepthPro2-apple-amlr.txt)): research use only, no commercial use.
 Both files are Model Derivatives made by their uploaders (format conversion; see their repositories for the changes); we
 redistribute them unchanged. Not affiliated with or endorsed by Apple.
+
+### Depth Pro 2 B and Depth memory (8 Dec 2026)
+
+**Depth Pro 2 B** (Depth model menu: "Depth Pro 2 B (199 MB, slower)"; S stays the default):
+- File: `onnx/384x672/model_stream4_fp16.onnx` of
+  [christianengel/DepthPro2-B-ONNX](https://huggingface.co/christianengel/DepthPro2-B-ONNX) at revision
+  `ff8dceef904da6e026011760bc162bede72bbf61`, 198,569,641 bytes, sha256
+  `83afa6765e97ebde122a9dd2db5111034657253503bbe9da82331c2e12f6859d`. Export code (Apache-2.0):
+  [protortyp/depthpro2-onnx](https://github.com/protortyp/depthpro2-onnx).
+- **Not stored here.** The page fetches it from huggingface.co at that pinned revision (Hugging Face sends CORS headers for
+  the page's origin), checks size and sha256, and keeps it in the browser's Cache Storage (the redirect to Hugging Face's
+  CDN is not cacheable, so without that every switch would download it again). `?dp2bUrl=<same-origin path>` loads a
+  local copy instead (tests).
+- Interface: `pixel_values` float32 [1,3,384,672] RGB 0-1; `f_px` float32 [1] (focal length of the 672-wide frame);
+  `past_filled` float16 [4] and `past_keys_L` / `past_values_L` float16 [1,12,4032,64], `past_prefixes_L` float16
+  [4,5,768] for L = 5, 7, 9, 11 (zeros at the start); outputs `depth_meters` float32 [1,384,672] (inf for sky) and
+  `present_*` (fed back as the next run's `past_*`, kept on the GPU). The page feeds its own focal length (tag,
+  remembered, focal network or the 65 degree assumption; a new value starts B's memory afresh) and turns the metres back
+  into S's inverse depth, `f_px / (672 z)` (0 for inf), so the fit, the cloud and the map are unchanged. `f_px` only
+  enters the graph's last division, so this is S's convention exactly.
+- Measured on an M5 Max, headless Chrome, onnxruntime-web 1.31.1 WebGPU (research, 8 Dec, against S fp16 as in 15.0):
+  51 ms a map against 26 for S (4-frame memory both; about 29 for S since 15.1, fp32 attention); memory 49.5 MB against
+  24.8 MB; GPU process +50-70 MB. Against Apple's PyTorch fp32 on CPU: within 0.035%. Flicker on a still view with
+  noise (research, CPU): 0.11% frame to frame against 0.22% for S; in the 15.1 page about 1.7 times less than S (below).
+  Edges about as sharp as S.
+  B is 1.7% farther than S overall, 5-10% on people.
+- **Known bias (B):** with the memory on, ONNX Runtime WebGPU's fp16 attention over past frames puts B's depth about 3%
+  too far (research: 3.0% after 46 frames at 4 frames, up to 3.5% in other runs; Fast Eyes 15.1 check on a still view:
+  3.2% against ONNX Runtime on the CPU, same file and input), nearly a uniform scale. B ships as christianengel's file,
+  unchanged, so B keeps it. S had the same bias up to 15.0 (2.5-2.7%); since 15.1 S runs fp32 attention (below).
+
+**Depth memory** (World view panel; 1, 2, 3, 4 frames, default 4 as before; 8 and 16 for S): how many frames Depth Pro 2
+attends to for each map, this one plus k-1 past (Apple's live, unbuffered video mode, `model.stream(window,
+mode='unbuffered')`; `infer_video`'s default is buffered and looks ahead, so it only suits recorded files). Up to a graph's
+window W any k runs in that graph: before each run the oldest W-k+1 slots of its `filled` input are zeroed (ones in the
+last min(runs so far, k-1)), which gives Apple's window k exactly (S w4 masked to 1 is bit-identical to obraia's w1 graph;
+masked 1/2/4 within 0.05% of PyTorch). Same cost as W. Changing it starts the memory afresh (and the room map once).
+- **Since Fast Eyes 15.1, S at memory 1-4 runs `depthpro2-s_384x672_w4_fp16_mha_f32attn.onnx`** (980,036 bytes, sha256
+  `ee603f5d7a656e4aa8e9ad38566185fc50cc32bfa719307d0b7d525af6c67e04`): our 4-frame export, the same interface as obraia's
+  w4 file and bit-identical to it on the CPU, with the 4 cross-frame attention blocks in fp32. In fp16, ONNX Runtime
+  WebGPU's attention over the memory puts the depth too far: Fast Eyes 15.1 check (M5 Max, headless Chrome, still fake
+  webcam, 81-82 maps at memory 4, page depth against ONNX Runtime 1.32 on the CPU with the same graph and the same input
+  bits): obraia's fp16 graph (15.0) 2.47% too far (median inverse-depth ratio 0.9759, p10-p90 0.971-0.980); this graph
+  0.14% (ratio 1.0014, p10-p90 0.999-1.004). Cost: 28.7 ms a map against 26.3 (inference, median). It shares the
+  weights file below with the 8- and 16-frame graphs, so the page now needs one S weights file for every memory.
+- `depthpro2-s_384x672_w8_fp16_mha_f32attn.onnx` (980,036 bytes, sha256 `248cd025e40012fd3da6cde8f927c5da6435b17ae77c03ac89cd9156572bcb86`) and
+  `depthpro2-s_384x672_w16_fp16_mha_f32attn.onnx` (980,073 bytes, sha256 `ebb4af9efb0efd628c001744db0b599cf7c0844682cd3bddf9df93cfd5ad6af0`): S with an 8- and a 16-frame
+  window, exported by us from Apple's ml-depth-pro-2 at aa389cbb0b74341664ed663a0966c859905cd6c0 (demo/export/stream.py
+  CausalStep, unbuffered, plus its fp16 range fit) and the Apple S checkpoint `depthpro2-s-bgcc6f8bg3.pt`, same interface
+  as obraia's file (only the cache shapes grow with W). The 4 cross-frame attention blocks compute in fp32: in fp16 they
+  bias depth far on WebGPU (6.3% at 8 frames, 12.4% at 16); these match the CPU within 0.15%. They and the 4-frame graph above share
+  `depthpro2-s_384x672_fp16_mha.onnx.data` (48,875,904 bytes, sha256
+  `2418aa714fc7567ab0a34a917d473e6065a51e9953cc96a70934e7173185b8af`; parts aa, ab: join with `cat`). Script:
+  `dev/research/depthpro2/window/export_s_window.py` in tiny-cua (FP32_ATTN=1).
+- Measured (same machine, research): S 41.5 ms a map at 8 frames, 68.5 at 16 (fp32 attention), against 26 at 4 (fp16;
+  about 29 with fp32 attention). Flicker on a still view with noise (frame to frame, research, CPU): 1 frame 0.71%, 2
+  0.35%, 4 0.20%, 8 0.18%, 16 0.17%; B at 4 0.14%. In the page (WebGPU, 30 maps, noisy still feed): S 1 frame 1.04%,
+  2 0.44%, 4 0.35%, 8 0.22%, 16 0.22%; B 1 frame 0.64%, 4 0.20%, so B at 4 frames is about 1.7 times steadier than S
+  at 4. A longer
+  memory settles more slowly after a reset (scale wanders 3.5% over the first 48 frames at 16 against 2.3% at 4).
+
+**Licence (B and the window graphs).** Model Derivatives of Apple Depth Pro 2 under the Apple Machine Learning Research
+Model License Agreement ([LICENSE-DepthPro2-apple-amlr.txt](LICENSE-DepthPro2-apple-amlr.txt)): research use only, no
+commercial use. B is loaded from Hugging Face, not redistributed here; the 4-, 8- and 16-frame fp32-attention S graphs
+and their weights are our conversion (format conversion and fp32 attention only, no retraining). Not affiliated with or endorsed by Apple.

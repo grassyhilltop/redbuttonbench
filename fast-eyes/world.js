@@ -23,19 +23,49 @@ export const WORLD_MODELS = {
   depth: { name: 'Depth Anything V2 Small (fp16)', bytes: 49642442,
            files: ['models/depth-anything-v2-small-fp16.onnx.partaa', 'models/depth-anything-v2-small-fp16.onnx.partab'] },
   // Apple's Depth Pro 2 S (Nov 2026; research-only licence, see models/): metric inverse depth, steady from frame to frame
-  // (each run also attends to the last 3 depth frames, kept on the GPU). WebGPU only. The ONNX is obraia's conversion of
-  // Apple's own streaming step (hf.co/obraia/depthpro2-s-onnx-webgpu), unchanged; the weights split in two for Pages.
-  dp2: { name: 'Depth Pro 2 S (fp16, 4-frame memory)', w: 672, h: 384, graph: 'models/depthpro2-s_384x672_w4_fp16_mha.onnx', graphBytes: 966338,
-         data: 'depthpro2-s_384x672_w4_fp16_mha.onnx.data', bytes: 48801514,
-         files: ['models/depthpro2-s_384x672_w4_fp16_mha.onnx.data.partaa', 'models/depthpro2-s_384x672_w4_fp16_mha.onnx.data.partab'] },
+  // (each run also attends to the last 3 depth frames, kept on the GPU). WebGPU only. Depth memory 1-4 run in this 4-frame
+  // graph. Since r15.1 it is our export of Apple's own streaming step (Apple repo aa389cbb, the same interface as obraia's
+  // hf.co/obraia/depthpro2-s-onnx-webgpu, which 15.0 ran) with its 4 cross-frame attention blocks in fp32: ONNX Runtime
+  // WebGPU's fp16 attention over the memory put the depth 2.5% too far on a still view (2.7% in research); this one is
+  // within 0.14% of the CPU (r15.1 check), for about 2.4 ms more a map (28.7 against 26.3). One weights file for 4, 8 and 16 frames, split in two for
+  // Pages. obraia's files stay in models/ for pages cached before r15.1, unused.
+  dp2: { name: 'Depth Pro 2 S (fp16, 4-frame memory)', w: 672, h: 384, graph: 'models/depthpro2-s_384x672_w4_fp16_mha_f32attn.onnx', graphBytes: 980036,
+         data: 'depthpro2-s_384x672_fp16_mha.onnx.data', bytes: 48875904,
+         files: ['models/depthpro2-s_384x672_fp16_mha.onnx.data.partaa', 'models/depthpro2-s_384x672_fp16_mha.onnx.data.partab'], win: 4 },
+  dp2w8: { name: 'Depth Pro 2 S (fp16, 8-frame memory)', w: 672, h: 384, win: 8, graph: 'models/depthpro2-s_384x672_w8_fp16_mha_f32attn.onnx', graphBytes: 980036,
+           data: 'depthpro2-s_384x672_fp16_mha.onnx.data', bytes: 48875904,
+           files: ['models/depthpro2-s_384x672_fp16_mha.onnx.data.partaa', 'models/depthpro2-s_384x672_fp16_mha.onnx.data.partab'] },
+  dp2w16: { name: 'Depth Pro 2 S (fp16, 16-frame memory)', w: 672, h: 384, win: 16, graph: 'models/depthpro2-s_384x672_w16_fp16_mha_f32attn.onnx', graphBytes: 980073,
+            data: 'depthpro2-s_384x672_fp16_mha.onnx.data', bytes: 48875904,
+            files: ['models/depthpro2-s_384x672_fp16_mha.onnx.data.partaa', 'models/depthpro2-s_384x672_fp16_mha.onnx.data.partab'] },
+  // Depth Pro 2 B (8 Dec, picked in Depth model): christianengel's ONNX of the same streaming step for B (4-frame memory,
+  // one file, no external data), loaded from Hugging Face at a pinned revision and not stored here (research-only licence,
+  // Model Derivative). Its interface differs from S: RGB float32 in, the focal length f_px in, depth in metres out (inf for
+  // sky); the page feeds its own focal length and turns the metres back into S's inverse depth, so the rest is unchanged.
+  // About twice S's time (51 ms against 29), at 4 frames about 1.7 times steadier than S at 4 on a still view in the
+  // page, not sharper. Its fp16 attention over the memory puts the depth about 3% too far on WebGPU (r15.1 check:
+  // 3.2% against the CPU on a still view); ours of B in fp32 attention is not shipped (B stays christianengel's file).
+  dp2b: { name: 'Depth Pro 2 B (fp16, 4-frame memory)', w: 672, h: 384, win: 4, b: true, bytes: 198569641,
+          url: 'https://huggingface.co/christianengel/DepthPro2-B-ONNX/resolve/ff8dceef904da6e026011760bc162bede72bbf61/onnx/384x672/model_stream4_fp16.onnx',
+          sha256: '83afa6765e97ebde122a9dd2db5111034657253503bbe9da82331c2e12f6859d' },
   // its focal-length network (christianengel's ONNX of apple/DepthPro2-focal): run on a few frames when no tag has
   // measured the camera, so the depth is in metres without a tag; the estimate is remembered for that camera
   dp2focal: { name: 'Depth Pro 2 focal length (fp16)', bytes: 52689803,
               files: ['models/depthpro2-focal-384x672-fp16.onnx.partaa', 'models/depthpro2-focal-384x672-fp16.onnx.partab', 'models/depthpro2-focal-384x672-fp16.onnx.partac'] },
 };
 const DP2_LAYERS = [5, 7, 9, 11];
-const DP2_STATE = { filled: [4, 32], ...Object.fromEntries(DP2_LAYERS.flatMap(l => [[`keys_${l}`, [1, 6, 4032, 64]], [`values_${l}`, [1, 6, 4032, 64]], [`prefixes_${l}`, [4, 5, 384]]])) };
-const DP2_STALE_MS = 1500;         // a gap this long (tab hidden, depth paused) starts the 4-frame memory afresh
+// a Depth Pro 2 graph's memory (window W): its inputs and shapes, and the output each comes back as (S: name_out; B: present_)
+const dp2St = m => m.st || (m.st = m.b
+  ? { past_filled: [4], ...Object.fromEntries(DP2_LAYERS.flatMap(l => [[`past_keys_${l}`, [1, 12, 4032, 64]], [`past_values_${l}`, [1, 12, 4032, 64]], [`past_prefixes_${l}`, [4, 5, 768]]])) }
+  : { filled: [m.win, 32], ...Object.fromEntries(DP2_LAYERS.flatMap(l => [[`keys_${l}`, [1, 6, m.win * 1008, 64]], [`values_${l}`, [1, 6, m.win * 1008, 64]], [`prefixes_${l}`, [m.win, 5, 384]]])) });
+const dp2Out = (m, k) => m.b ? k.replace('past_', 'present_') : k + '_out';
+const isDP2 = k => k === 'dp2' || k === 'dp2b';
+// Depth memory: frames of memory (this one plus k-1 past). Up to a graph's window W any k runs in it: the oldest W-k+1
+// slots of its "filled" input are zeroed before each run, which gives Apple's window k exactly (research, 8 Dec: 1-4 in
+// the 4-frame graphs; 8 and 16 have their own S graphs). Same cost as W.
+const DP2_MEMS = [1, 2, 3, 4, 8, 16];
+const DP2B_GPU_TIMEOUT = 60000;  // Depth Pro 2 B's compile and each first run (the page's GPU_TIMEOUT, 15 s, for the rest)
+const DP2_STALE_MS = 1500;         // a gap this long (tab hidden, depth paused) starts the memory afresh
 const FOCAL_SAMPLES = 5;           // focal-length estimates (one every 10th depth run) whose median is used
 // float16 <-> float32 (the model's input and output are float16)
 const f2h = (() => { const f = new Float32Array(1), u = new Uint32Array(f.buffer);
@@ -211,7 +241,7 @@ export async function init(apiIn, elIn) {
   api = apiIn; el = elIn;
   setupScene();
   el.hud.addEventListener('click', () => { S.hudFull = !S.hudFull; hud(); });
-  const dm = depthWanted() === 'dp2' ? WORLD_MODELS.dp2 : WORLD_MODELS.depth;
+  const dm = isDP2(depthWanted()) ? dp2Model() : WORLD_MODELS.depth;
   api.status(`World view: downloading ${WORLD_MODELS.pose.name} (${(WORLD_MODELS.pose.bytes / 1e6).toFixed(1)} MB) and ${dm.name} (${(dm.bytes / 1e6).toFixed(1)} MB)…`);
   await api.ensureRuntime();
   const [pw, ph] = [WORLD_MODELS.pose.w, WORLD_MODELS.pose.h];
@@ -249,7 +279,22 @@ export function setOptions(o) {
   if ('mapOn' in o && o.mapOn && !before.mapOn) S.mapErr = '';   // ticked again after an error: it tries again
   if (['mapAnchor', 'roomMaxM', 'maskPeopleMap', 'maskArmMap', 'appearGate'].some(k => k in o && o[k] !== before[k])) mapRestart('map settings changed');
   if (o.depthSize && o.depthSize !== before.depthSize && S.depthKind === 'dav2') { S.disp = null; }
-  if (o.depthModel && o.depthModel !== before.depthModel && S.depth && depthWanted() !== S.depthKind) dropDepth();   // switched model: the new one loads below
+  if (o.depthModel === 'dp2b' && before.depthModel !== 'dp2b') S.dp2bFailed = '';   // picked again after a failed load: it tries again
+  if ('depthMem' in o && +o.depthMem !== +(before.depthMem || 4) && S.dp2MemFailed) { S.dp2MemFailed = ''; if (/-frame Depth Pro 2 S did not load/.test(S.err)) S.err = ''; }
+  // switched model (or a memory that needs another graph): the new one loads below; a memory length within the same graph
+  // starts the memory afresh at once
+  if ((o.depthModel && o.depthModel !== before.depthModel) || ('depthMem' in o && +o.depthMem !== +(before.depthMem || 4))) {
+    // while a model loads (its 2 first runs) it is not dropped here: the check at the end of loadDepth drops it and loads
+    // the one picked now (review 8 Dec: a drop mid-warm-up failed the second first run, counted as a failed load)
+    const memWhy = !(o.depthModel && o.depthModel !== before.depthModel);
+    if (S.depth && !S.depthLoading && !depthMatches()) dropDepth(memWhy ? 'depth memory changed' : 'depth model changed');
+    // the room map starts once on a Depth Pro 2 memory change within the same graph too (r15.1; another graph or model
+    // does through dropDepth's view epoch): the first maps, before the memory fills, wander in scale by about 2%. Not
+    // while a model loads: the check at the end of loadDepth drops it (with the reason) if the graph no longer matches
+    // (review 15.1: a restart here as well gave 2-3 restarts with mixed reasons)
+    else { if (S.depth && isDP2(S.depthKind)) dp2Reset(); if (memWhy && isDP2(depthWanted()) && S.depth && !S.depthLoading) mapRestart('depth memory changed'); }
+    S.hist.depth = []; S.hist.depthInf = [];         // the HUD's depth times: the new model's or memory's only
+  }
   zoneDirty = true;
   if (cloud && (!S.opt.cloud || !S.opt.depthOn)) { cloud.visible = cloudHeld.visible = false; S.cloudN = S.cloudHeldN = 0; manAlpha(1); }   // no scene points: solid mannequins
   if (S.opt.maskPeople) manAlpha(1);
@@ -262,71 +307,130 @@ export function setOptions(o) {
   if (S.opt.depthOn && !S.depth && !S.depthLoading && S.loaded) loadDepth();
   if (!S.opt.depthOn && before.depthOn) { S.disp = null; S.fit = S.calib && S.calib.mode === 'tag' ? S.fit : null; }
 }
-/* Which depth model: Depth Pro 2 S needs WebGPU (float16 attention); without it, Depth Anything V2 Small. */
-function depthWanted() { return S.opt.depthModel === 'dav2' || S.dp2Failed || !navigator.gpu || !api.epOrder().includes('webgpu') ? 'dav2' : 'dp2'; }
-function dropDepth() {
-  const s = S.depth; S.depth = null; S.depthKind = ''; dp2Reset(); S.disp = null;
+/* Which depth model: Depth Pro 2 S or B need WebGPU (float16 attention); without it, Depth Anything V2 Small. B that did
+   not load (no connection to Hugging Face) falls back to S. */
+function depthWanted() {
+  if (S.opt.depthModel === 'dav2' || S.dp2Failed || !navigator.gpu || !api.epOrder().includes('webgpu')) return 'dav2';
+  return S.opt.depthModel === 'dp2b' && !S.dp2bFailed ? 'dp2b' : 'dp2';
+}
+/* The Depth Pro 2 graph for the picked model and memory, and the memory frames it runs with (B: 4 at most). */
+function dp2Model() {
+  if (depthWanted() === 'dp2b') return WORLD_MODELS.dp2b;
+  const k = dp2Mem(WORLD_MODELS.dp2w16); return k > 8 ? WORLD_MODELS.dp2w16 : k > 4 ? WORLD_MODELS.dp2w8 : WORLD_MODELS.dp2;
+}
+function dp2Mem(m) { const k = DP2_MEMS.includes(+S.opt.depthMem) ? +S.opt.depthMem : 4; return Math.min(k, m.win, S.dp2MemFailed ? 4 : 99); }
+const depthMatches = () => depthWanted() === S.depthKind && (!isDP2(S.depthKind) || dp2Model() === S.dpModel);
+function dropDepth(why = 'depth model changed') {
+  const s = S.depth; S.depth = null; S.depthKind = ''; dp2Reset(); S.dpModel = null; S.disp = null;
   if (S.fit && !(S.calib && S.calib.mode === 'tag')) S.fit = null;
-  bumpViewEpoch('depth model changed', false);
+  bumpViewEpoch(why, false);
   if (s) api.lock.run(() => s.release()).catch(() => {});
 }
 /* The depth model (50 MB) loads only when it is switched on. */
 async function loadDepth() {
   S.depthLoading = true;
   const want = depthWanted();
+  let mTry = null, mine = null;
   try {
-    if (want === 'dp2') {
-      const m = WORLD_MODELS.dp2;
-      const [g, data] = await Promise.all([api.fetchInto([m.graph], m.graphBytes, `${m.name} (graph)`), api.fetchInto(m.files, m.bytes, m.name)]);
-      const outs = Object.keys(DP2_STATE).map(k => k + '_out');
+    if (isDP2(want)) {
+      const m = mTry = dp2Model();
+      let g, ext = null;
+      if (m.b) g = await dp2bBytes(m);
+      else { const [gb, data] = await Promise.all([api.fetchInto([m.graph], m.graphBytes, `${m.name} (graph)`), api.fetchInto(m.files, m.bytes, m.name)]); g = gb; ext = [{ path: m.data, data }]; }
+      const outs = Object.keys(dp2St(m)).map(k => dp2Out(m, k));
       api.status(`World view: compiling ${m.name} for ${api.ep2name('webgpu')}…`);
+      // B (199 MB) gets 60 s for its compile and each first run, not the page's 15 s: a slower GPU than the M5 Max (3.6 s)
+      // would otherwise fail it (review 8 Dec)
+      const tmo = m.b ? DP2B_GPU_TIMEOUT : undefined;
       const sess = (await api.gpuGuard('webgpu', api.lock.run(() => api.ort.InferenceSession.create(g, { executionProviders: ['webgpu'], graphOptimizationLevel: 'all',
-        externalData: [{ path: m.data, data }], preferredOutputLocation: Object.fromEntries(outs.map(o => [o, 'gpu-buffer'])) })), `creating the ${m.name} session`)).value;
-      S.depth = sess; S.depthKind = 'dp2';
-      const grey = new Uint16Array(3 * m.w * m.h).fill(F16_OF_BYTE[128]);
-      for (let i = 0; i < 2; i++) await api.gpuGuard('webgpu', dp2Run(grey), `first run of ${m.name}`);
+        ...(ext ? { externalData: ext } : {}), preferredOutputLocation: Object.fromEntries(outs.map(o => [o, 'gpu-buffer'])) })), `creating the ${m.name} session`, tmo)).value;
+      g = ext = null;
+      S.depth = mine = sess; S.depthKind = want; S.dpModel = m;
+      const grey = m.b ? new Float32Array(3 * m.w * m.h).fill(128 / 255) : new Uint16Array(3 * m.w * m.h).fill(F16_OF_BYTE[128]);
+      for (let i = 0; i < 2; i++) {
+        await api.gpuGuard('webgpu', dp2Run(grey, 0.8 * m.w, sess, m), `first run of ${m.name}`, tmo);
+        if (S.depth !== sess) { S.depthLoading = false; return; }   // dropped meanwhile (the world view released): not a failure
+      }
       dp2Reset();
-      S.depthEp = 'webgpu'; S.err = '';
+      S.depthEp = 'webgpu'; S.err = S.dp2bFailed && S.opt.depthModel === 'dp2b' ? `Depth Pro 2 B did not load (${S.dp2bFailed}); using Depth Pro 2 S.`
+        : S.dp2MemFailed ? `The ${S.opt.depthMem}-frame Depth Pro 2 S did not load (${S.dp2MemFailed}); using a 4-frame memory.` : '';
     } else {
       const [dw, dh] = DEPTH_SIZES[S.opt.depthSize];
       const depth = await makeSession(WORLD_MODELS.depth, () => ({ pixel_values: new api.ort.Tensor('float32', new Float32Array(3 * dw * dh), [1, 3, dh, dw]) }));
       S.depth = depth.sess; S.depthEp = depth.ep; S.depthKind = 'dav2'; S.err = '';
     }
     S.disp = null;
-    api.status(`World view: depth model ready (${S.depthKind === 'dp2' ? WORLD_MODELS.dp2.name : WORLD_MODELS.depth.name}) on ${api.ep2name(S.depthEp)}.`);
+    api.status(`World view: depth model ready (${isDP2(S.depthKind) ? S.dpModel.name : WORLD_MODELS.depth.name}) on ${api.ep2name(S.depthEp)}.`);
+    // the model or the memory was changed while this one loaded: the one picked now loads instead
+    if (!depthMatches()) { dropDepth(S.depthKind !== depthWanted() ? 'depth model changed' : 'depth memory changed'); S.depthLoading = false; if (S.opt.depthOn) return loadDepth(); return; }
   } catch (e) {
+    // this load's model was dropped while it ran its first runs (released): not a failed load
+    if (mine && S.depth !== mine) { S.depthLoading = false; return; }
     if (S.depth) dropDepth();
     S.err = `Depth model did not load (${e.message || e}).`;
+    // the 8- or 16-frame S graph did not load: S with a 4-frame memory (not Depth Anything)
+    if (want === 'dp2' && mTry && mTry.win > 4) { S.dp2MemFailed = String(e.message || e); S.err += ' Using a 4-frame memory.'; S.depthLoading = false; return loadDepth(); }
+    if (want === 'dp2b') { S.dp2bFailed = String(e.message || e); S.err += ' Falling back to Depth Pro 2 S.'; S.depthLoading = false; return loadDepth(); }
     if (want === 'dp2') { S.dp2Failed = String(e.message || e); S.err += ' Falling back to Depth Anything V2 Small.'; S.depthLoading = false; return loadDepth(); }
   }
   S.depthLoading = false;
 }
-/* Depth Pro 2's 4-frame memory: the keys, values and prefixes of its temporal attention, fed back each run (on the GPU).
+/* Depth Pro 2 B's 199 MB file, from Hugging Face (its redirect to the CDN is not cached by the browser, so the file is kept
+   in the page's Cache Storage for the next switch or visit). Size and sha256 checked. ?dp2bUrl= (same origin only) loads a
+   copy from the page's own server instead (tests). */
+async function dp2bBytes(m) {
+  let url = m.url;
+  try { const v = new URLSearchParams(location.search).get('dp2bUrl'); if (v) { const u = new URL(v, location.href); if (u.origin === location.origin) url = u.href; } } catch (e) { /* the pinned URL */ }
+  const sha = async b => crypto.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map(x => x.toString(16).padStart(2, '0')).join('') : m.sha256;
+  const cache = typeof caches !== 'undefined' ? await caches.open('fasteyes-models-1').catch(() => null) : null;
+  if (cache) {
+    // a cached copy is checked like a download (size and sha256, about 0.3 s): a bad one is deleted and downloaded again,
+    // not hit at every later pick of B (review 15.1)
+    const hit = await cache.match(url).catch(() => null);
+    if (hit) { const b = new Uint8Array(await hit.arrayBuffer()); if (b.length === m.bytes && await sha(b) === m.sha256) return b; await cache.delete(url).catch(() => {}); }
+  }
+  const buf = await api.fetchInto([url], m.bytes, `${m.name} (${url === m.url ? 'from Hugging Face' : 'local copy'})`);
+  if (buf.length !== m.bytes) throw new Error(`${m.name}: ${buf.length} bytes downloaded, ${m.bytes} expected`);
+  const h = await sha(buf);
+  if (h !== m.sha256) throw new Error(`${m.name}: sha256 ${h.slice(0, 12)}… is not the pinned file's`);
+  if (cache) await cache.put(url, new Response(buf)).catch(() => {});   // storage full or blocked: downloaded again next time
+  return buf;
+}
+/* Depth Pro 2's memory (4 frames; 1-4, 8 or 16 in Depth memory): the keys, values and prefixes of its temporal attention,
+   fed back each run (on the GPU); S.dpN counts the runs since it started afresh.
    A reset while a run uses the memory (a new source, Recalibrate, stop: resetCalibration) leaves it to that run, which
    frees it when it ends: its GPU buffers are that run's inputs (r14 test, 7 Dec: the reset used to free them mid-run and
    the run then read the memory as null, a TypeError that stopped the analysis on a YouTube hand-off). */
 const dp2Free = st => { if (st) for (const t of Object.values(st)) if (t && t.location === 'gpu-buffer') { try { t.dispose(); } catch (e) { /* already gone */ } } };
 function dp2Reset() {
   if (S.dpState !== S.dpUsing) dp2Free(S.dpState);
-  S.dpState = null; S.dpLast = 0;
+  S.dpState = null; S.dpLast = 0; S.dpN = 0;
 }
-async function dp2Run(frame16) {
-  const { w, h } = WORLD_MODELS.dp2, ort = api.ort;
-  if (!S.dpState) S.dpState = Object.fromEntries(Object.entries(DP2_STATE).map(([k, s]) => [k, new ort.Tensor('float16', new Uint16Array(s.reduce((a, b) => a * b, 1)), s)]));
-  const sess = S.depth, st = S.dpState, feeds = { frame: new ort.Tensor('float16', frame16, [1, 3, h, w]), ...st };
+/* One run. frame: S float16 / B float32, [3, 384, 672] RGB in [0, 1]; f672 (B only): the focal length of the 672-wide frame.
+   With fewer memory frames k than the graph's window, "filled" is fed fresh: ones in its last min(runs so far, k-1) slots. */
+async function dp2Run(frame, f672, sess = S.depth, m = S.dpModel) {
+  const { w, h } = m, ort = api.ort, spec = dp2St(m);
+  if (!S.dpState) { S.dpState = Object.fromEntries(Object.entries(spec).map(([k, s]) => [k, new ort.Tensor('float16', new Uint16Array(s.reduce((a, b) => a * b, 1)), s)])); S.dpN = 0; }
+  const st = S.dpState, k = dp2Mem(m), fk = m.b ? 'past_filled' : 'filled';
+  const feeds = m.b ? { pixel_values: new ort.Tensor('float32', frame, [1, 3, h, w]), f_px: new ort.Tensor('float32', Float32Array.of(f672), [1]), ...st }
+    : { frame: new ort.Tensor('float16', frame, [1, 3, h, w]), ...st };
+  if (k < m.win) {
+    const shp = spec[fk], n = shp.reduce((a, b) => a * b, 1), row = n / shp[0], on = Math.min(S.dpN || 0, k - 1);
+    feeds[fk] = new ort.Tensor('float16', new Uint16Array(n).fill(0x3c00, n - on * row), shp);
+  }
   S.dpUsing = st; let res;
   try { res = await api.lock.run(() => sess.run(feeds)); }
   catch (e) { S.dpUsing = null; if (S.dpState !== st) dp2Free(st); throw e; }
   S.dpUsing = null;
   const r = res.value;
   if (S.depth !== sess || S.dpState !== st) {          // the model dropped, or the memory started afresh, while it ran
-    for (const k of Object.keys(DP2_STATE)) try { r[k + '_out'].dispose(); } catch (e) { /* gone */ }
+    for (const key of Object.keys(spec)) try { r[dp2Out(m, key)].dispose(); } catch (e) { /* gone */ }
     if (S.dpState !== st) dp2Free(st);                  // reset meanwhile: freed now that the run is done with it
     return res;
   }
-  S.dpState = Object.fromEntries(Object.keys(DP2_STATE).map(k => [k, r[k + '_out']]));
+  S.dpState = Object.fromEntries(Object.keys(spec).map(key => [key, r[dp2Out(m, key)]]));
   dp2Free(st);
-  S.dpLast = now();
+  S.dpN = (S.dpN || 0) + 1; S.dpLast = now();
   return res;
 }
 export function resetCalibration(why = 'Recalibrate') {
@@ -340,7 +444,7 @@ export function resetCalibration(why = 'Recalibrate') {
 }
 // (the source changing also comes through here: the scene points' memory and the camera-motion reference go with it)
 export function stop(why = 'the source stopped') { dp2Reset(); dsTracks.clear(); hdClear(); meshTracks.clear(); S.dsHands = []; S.tracks = []; S.people = []; S.objs = []; S.bg = null; S.mot = null; S.zone = { alert: false, hits: [] }; for (const m of mannequins.values()) m.group.visible = false; bumpViewEpoch('the source changed', true); omClear(why); }
-export function release() { mapStop(); dp2Reset(); focalDrop(); if (meshRun) { meshRun.release(); meshRun = null; } meshTracks.clear(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.loaded = false; }
+export function release() { mapStop(); dp2Reset(); focalDrop(); if (meshRun) { meshRun.release(); meshRun = null; } meshTracks.clear(); for (const s of [S.pose, S.depth]) if (s) api.lock.run(() => s.release()).catch(() => {}); S.pose = S.depth = null; S.depthKind = ''; S.dpModel = null; S.loaded = false; }
 
 /* ---------- per frame ---------- */
 const poseCanvas = document.createElement('canvas'), pctx = poseCanvas.getContext('2d', { willReadFrequently: true });
@@ -376,8 +480,8 @@ export async function frame(src, W, H, T, det) {
   // had it as inputs, and its outputs got the same GPU buffers, a WebGPU error that stopped the analysis at its second
   // frame (r14 test, 7 Dec: head_check with the camera started while the model compiled)
   T.wDepth = 0;
-  if (S.depth && !S.depthLoading && !(S.depthKind === 'dp2' && S.dpUsing) && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
-    t = now(); await (S.depthKind === 'dp2' ? runDepthDP2 : runDepth)(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
+  if (S.depth && !S.depthLoading && !(isDP2(S.depthKind) && S.dpUsing) && S.opt.depthOn && (S.frameN % S.opt.depthEvery === 0 || !S.disp)) {
+    t = now(); await (isDP2(S.depthKind) ? runDepthDP2 : runDepth)(src, W, H, T); T.wDepth = now() - t; rec('depth', T.wDepth);
     if (S.test.depthGain || S.test.depthPaint || S.test.dispPaint) testDepth();   // tests only (S-6); inert otherwise
     if (!S.opt.depthOn) S.disp = null;   // switched off while the model ran: setOptions has already hidden the points and dropped the fit
     else {
@@ -444,7 +548,7 @@ function intrinsics(W, H, f) {
     const r = memGet(camKey(W, H)), e = memGet(camKey(W, H) && camKey(W, H) + '|est');
     if (r && r.hfov > 30 && r.hfov < 120) { hfov = r.hfov; src = `remembered from a tag on ${r.at}`; }
     else if (S.fEst && S.fEst.done && S.fEst.W === W && S.fEst.H === H) { hfov = S.fEst.hfov; src = 'estimated by Depth Pro 2'; }
-    else if (e && e.hfov > 30 && e.hfov < 120 && S.opt.depthModel === 'dp2') { hfov = e.hfov; src = `estimated by Depth Pro 2 on ${e.at}`; }
+    else if (e && e.hfov > 30 && e.hfov < 120 && isDP2(S.opt.depthModel)) { hfov = e.hfov; src = `estimated by Depth Pro 2 on ${e.at}`; }
   }
   return { W, H, cx: W / 2, cy: H / 2, f: f || (W / 2) / Math.tan(hfov * Math.PI / 360), measured: !!f, hfov, src };
 }
@@ -533,21 +637,41 @@ async function runDepth(src, W, H, T) {
   S.disp = d.data; S.dH = d.dims[1]; S.dW = d.dims[2]; S.dispFrame = S.frameN; S.dispKind = 'dav2';
 }
 /* Depth Pro 2 S: the frame squeezed to 672x384 (a 16:9 frame by 1.6% vertically), RGB in [0, 1] as float16; out comes
-   inverse depth over the focal length, 1/z = inv * 672 / f672 (f672: the focal length in pixels of the 672-wide frame). */
-let dp2In = null;
+   inverse depth over the focal length, 1/z = inv * 672 / f672 (f672: the focal length in pixels of the 672-wide frame).
+   B: the same frame as float32 and f672 (the page's focal: tag, remembered, estimated or the 65° assumption) in, metres
+   out, turned into S's inverse depth (inv = f672 / (672 z), 0 for the sky's inf). A new f672 (the focal estimate landed,
+   a tag locked) starts B's memory afresh. */
+let dp2In = null, dp2In32 = null;
 async function runDepthDP2(src, W, H, T) {
-  const { w: dw, h: dh } = WORLD_MODELS.dp2;
+  const m = S.dpModel, sess = S.depth, kind = S.depthKind, { w: dw, h: dh } = m;
+  // the focal read here, not after frame()'s awaits: Recalibrate (or a new source) meanwhile nulls S.K, and B then threw a
+  // TypeError that stopped the analysis (review 8 Dec); the same intrinsics frame() builds at its next frame
+  const K = S.K || intrinsics(W, H, null);
   if (depthCanvas.width !== dw || depthCanvas.height !== dh) { depthCanvas.width = dw; depthCanvas.height = dh; }
   dctx.drawImage(src, 0, 0, W, H, 0, 0, dw, dh);
   const px = dctx.getImageData(0, 0, dw, dh).data, n = dw * dh;
-  if (!dp2In) dp2In = new Uint16Array(3 * n);
-  for (let i = 0, j = 0; i < n; i++, j += 4) { dp2In[i] = F16_OF_BYTE[px[j]]; dp2In[n + i] = F16_OF_BYTE[px[j + 1]]; dp2In[2 * n + i] = F16_OF_BYTE[px[j + 2]]; }
+  let inp, f672 = 0;
+  if (m.b) {
+    if (!dp2In32) dp2In32 = new Float32Array(3 * n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) { dp2In32[i] = px[j] / 255; dp2In32[n + i] = px[j + 1] / 255; dp2In32[2 * n + i] = px[j + 2] / 255; }
+    inp = dp2In32; f672 = K.f * dw / W;
+    if (S.dpF && Math.abs(f672 / S.dpF - 1) > 0.002) dp2Reset();
+    S.dpF = f672;
+  } else {
+    if (!dp2In) dp2In = new Uint16Array(3 * n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) { dp2In[i] = F16_OF_BYTE[px[j]]; dp2In[n + i] = F16_OF_BYTE[px[j + 1]]; dp2In[2 * n + i] = F16_OF_BYTE[px[j + 2]]; }
+    inp = dp2In;
+  }
   if (S.dpLast && now() - S.dpLast > DP2_STALE_MS) dp2Reset();
   const t = now();
-  const res = await dp2Run(dp2In);
+  const res = await dp2Run(inp, f672, sess, m);
   T.wDepthInf = now() - t - res.waited; rec('depthInf', T.wDepthInf);
-  const d = res.value.inverse_depth;
-  S.disp = halfToFloat(d.data); S.dH = d.dims[1]; S.dW = d.dims[2]; S.dispFrame = S.frameN; S.dispKind = 'dp2';
+  if (m.b) {
+    const z = res.value.depth_meters, zd = z.data, d = new Float32Array(zd.length), c = f672 / dw;
+    for (let i = 0; i < zd.length; i++) { const v = zd[i]; d[i] = v > 0 && v < Infinity ? c / v : 0; }
+    S.disp = d; S.dH = z.dims[1]; S.dW = z.dims[2];
+  } else { const d = res.value.inverse_depth; S.disp = halfToFloat(d.data); S.dH = d.dims[1]; S.dW = d.dims[2]; }
+  S.dispFrame = S.frameN; S.dispKind = kind;
   focalStep(px, dw, dh, W, H);
 }
 /* The focal length when no tag measured it (and none is remembered): Depth Pro 2's focal network on FOCAL_SAMPLES frames
@@ -555,7 +679,7 @@ async function runDepthDP2(src, W, H, T) {
    65 degree field of view. The network loads once (53 MB) and is released after. */
 async function focalStep(px, dw, dh, W, H) {
   const fsrc = S.K && S.K.src;
-  if (!S.calib || S.calib.mode === 'tag' || !fsrc || fsrc !== 'assumed' || S.opt.depthModel !== 'dp2') return;
+  if (!S.calib || S.calib.mode === 'tag' || !fsrc || fsrc !== 'assumed' || !isDP2(S.opt.depthModel)) return;
   const fe = S.fEst || (S.fEst = { n: 0, f: [], busy: false, sess: null, failed: false, W, H });
   if (fe.busy || fe.failed || fe.W !== W || fe.H !== H || (fe.n++ % 10) !== 0) return;
   fe.busy = true;
@@ -842,7 +966,7 @@ function levelPlane(mp, cover) {
 // the level webcam's state for stats() (tests, the HUD): on, the frame's and the agreed plane's pitch and roll, why held
 function levelStats() {
   const L = S.level, c = S.calib, r = x => +x.toFixed(2);
-  if (!levelCam() || S.dispKind !== 'dp2' || !c || c.mode === 'tag') return { on: false, box: S.opt.levelCam !== false };
+  if (!levelCam() || !isDP2(S.dispKind) || !c || c.mode === 'tag') return { on: false, box: S.opt.levelCam !== false };
   const f = c.nrm ? pitchRoll(c.nrm) : null, t = S.plane.n ? pitchRoll(S.plane.n) : null;
   return { on: true, pitch: f && r(f[0]), roll: f && r(f[1]), target: t && [r(t[0]), r(t[1])], maps: L ? L.maps : 0, used: L ? L.used : 0, changes: L ? L.changes : 0, held: L ? L.why : '', reject: L ? L.reject : '',
            settled: !!(L && L.settled), hold: L ? L.hold : '', reaims: L ? L.reaims : 0, refused: L ? L.refused : 0, zHeld: S.zHeld || 0, zMatch: S.zMatch || null, zApply: !zStopLive() };
@@ -876,7 +1000,7 @@ function fitDepth(W, H, ppl) {
   }
   // no tag, Depth Pro 2: the depth is metric already (1/z = inv * W / f, f the focal length of the full frame, as the
   // network's frame spans its whole width); the floor or table plane then gives the tilt and the camera's height in metres
-  if (S.dispKind === 'dp2') {
+  if (isDP2(S.dispKind)) {
     S.fit = { a: W / S.K.f, b: 0, n: 0, err: NaN, terms: 1, how: 'model', stale: false };
     const K = S.K, mp = [];
     let cut = 0, cells = 0;            // how much of the lower band people cover (the level webcam's pause)
@@ -3641,6 +3765,13 @@ export function drawWrist2d(ctx, k, W, H) {
   S.tof.draw2d(ctx, k, { W, H, cx: W / 2, cy: H / 2, f });
 }
 export function dispProbe(u, v) { return S.K && S.disp ? dispAt(u, v, S.K.W, S.K.H, 2) : NaN; }   // for tests
+export function zProbe(u, v) { return S.K && S.disp ? zFromDisp(dispAt(u, v, S.K.W, S.K.H, 2)) : NaN; }   // for tests: metres
+// (tests) Depth Pro 2's last input frame (float16 bits; B's bytes / 255 as float16) and depth map, the runs since its memory started, and the graph:
+// the fp32-attention check compares them with ONNX Runtime on the CPU
+export function dp2Probe() {
+  const m = S.dpModel; if (!m || !S.disp || !isDP2(S.dispKind)) return null;
+  return { n: S.dpN, graph: m.graph || m.url, win: m.win, mem: dp2Mem(m), f672: S.dpF || 0, inp: m.b ? (dp2In32 ? Uint16Array.from(dp2In32, v => F16_OF_BYTE[Math.round(v * 255)]) : null) : dp2In ? dp2In.slice() : null, disp: Float32Array.from(S.disp), dW: S.dW, dH: S.dH };
+}
 export function intrinsicsNow() { return S.K; }
 export function setArm(m) { S.arm = m; dirty = true; zoneDirty = true; if (!userMovedView) placeView(); }
 // (tests) the 3D view's camera at eye looking at at (floor frame, m), as if the user had moved it; resetView undoes it
@@ -4305,7 +4436,7 @@ const f1 = v => isFinite(v) ? v.toFixed(1) : '–';
 export function stats() {
   const rate = S.depthRuns.length > 1 ? (S.depthRuns.length - 1) * 1000 / (S.depthRuns[S.depthRuns.length - 1] - S.depthRuns[0]) : NaN;
   return { pose: med('pose'), poseInf: med('poseInf'), depth: med('depth'), depthInf: med('depthInf'), depthEvery: S.opt.depthEvery,
-           depthRate: rate, depthSize: S.depthKind === 'dp2' ? [WORLD_MODELS.dp2.w, WORLD_MODELS.dp2.h] : DEPTH_SIZES[S.opt.depthSize], depthModel: S.depthKind || '-', masks: med('masks'), lift: med('lift'), render: med('render'),
+           depthRate: rate, depthSize: isDP2(S.depthKind) ? [WORLD_MODELS.dp2.w, WORLD_MODELS.dp2.h] : DEPTH_SIZES[S.opt.depthSize], depthModel: S.depthKind || '-', depthName: depthName(), depthMem: isDP2(S.depthKind) && S.dpModel ? dp2Mem(S.dpModel) : 0, masks: med('masks'), lift: med('lift'), render: med('render'),
            tag: med('tag'), fps: api ? api.fps() : NaN, people: S.people.length, tracks: S.tracks.length, ep: S.ep, depthEp: S.depthEp,
            calib: S.calib && { ...S.calib, samples: S.calib.samples ? S.calib.samples.length : 0, Rw: undefined, o: undefined, corners: undefined, nrm: undefined },
            fit: S.fit, err: S.err, frames: S.frameN,
@@ -4324,6 +4455,9 @@ export function stats() {
            headDir: { on: hdOn(), rays: hdMesh && hdMesh.ray.visible ? hdMesh.nr : 0, dots: hdMesh && hdMesh.dot.visible ? hdMesh.nd : 0, ms: med('hd'), err: S.hdErr || '' },
            ...meshStats(), roomMap: roomMapStats(), deskMap: deskMapStats() };
 }
+/* The depth model in the HUD and stats: its name, and the memory frames it runs with (Depth Pro 2). */
+function depthName() { return !S.depthKind ? '-' : !isDP2(S.depthKind) ? 'Depth Anything V2 S' : S.dpModel && S.dpModel.b ? 'Depth Pro 2 B' : 'Depth Pro 2 S'; }
+const depthTag = s => !isDP2(s.depthModel) ? '' : ` (${s.depthModel === 'dp2b' ? 'Pro 2 B' : 'Pro 2 S'}, ${s.depthMem} fr)`;
 function meshStats() {
   const u = S.meshUpd || [], rate = u.length > 1 ? (u.length - 1) * 1000 / (u[u.length - 1] - u[0]) : 0, shown = S.meshDrawn || 0;
   return { meshState: S.meshState || 'off', meshWeights: meshRun ? meshRun.weights : '', meshNC: !!(meshRun && meshRun.nc), meshMs: med('meshPerson'), meshNet: med('meshNet'), meshBody: med('meshBody'),
@@ -4352,7 +4486,7 @@ export function calibText() {
 function hud() {
   const s = stats(); s.memHidden = memHidden(); const every = s.depthEvery === 1 ? 'every frame' : `every ${s.depthEvery === 2 ? '2nd' : '3rd'} frame`;
   if (!S.hudFull) {                  // one line by default; a click on it shows every stage
-    el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}${s.memHidden ? ` · memory: ${s.memHidden} hidden` : ''}${S.opt.roomMap && s.roomMap.worker ? ` · map ${(s.roomMap.surface / 1000).toFixed(1)}k cells` : ''}  ▸`,
+    el.hud.textContent = [`${f1(s.fps)} fps · pose ${f1(s.pose)} · depth${depthTag(s)} ${f1(s.depth)} · masks ${f1(s.masks)} ms · ${s.people} ${s.people === 1 ? 'person' : 'people'} · ${s.objects} ${s.objects === 1 ? 'thing' : 'things'}${S.cloudN ? ` · ${(S.cloudN / 1000).toFixed(1)}k scene points` : ''}${s.memHidden ? ` · memory: ${s.memHidden} hidden` : ''}${S.opt.roomMap && s.roomMap.worker ? ` · map ${(s.roomMap.surface / 1000).toFixed(1)}k cells` : ''}  ▸`,
       ...roomHud(false),
       ...(meshLine(s, false) ? [meshLine(s, false)] : []),
       ...(S.arm ? [S.arm.hudLine(KP)] : []), ...(S.tof ? [`tof    ${S.tof.status()}`] : []),
@@ -4360,7 +4494,7 @@ function hud() {
   } else el.hud.textContent = [
     `frame loop ${f1(s.fps)} fps`,
     `pose   ${f1(s.pose)} ms (${s.people} ${s.people === 1 ? 'person' : 'people'})`,
-    `depth  ${f1(s.depth)} ms, ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}`,
+    `depth  ${f1(s.depth)} ms (inference ${f1(s.depthInf)}), ${every}, ${f1(s.depthRate)}/s, ${s.depthSize.join('×')}${s.depthModel === '-' ? '' : ` · ${s.depthName}${s.depthMem ? `, depth memory ${s.depthMem} frame${s.depthMem > 1 ? 's' : ''}` : ''}`}`,
     `masks  ${f1(s.masks)} ms (detector${s.depthEvery > 1 ? ', frames without depth' : ''})`,
     `lift   ${f1(s.lift)} ms${s.peopleMode !== 'stick' ? ` + depth skeleton ${f1(s.ds)} ms` : ''} · 3D render ${f1(s.render)} ms (CPU side)`,
     ...(meshLine(s, true) ? [meshLine(s, true)] : []),
@@ -4407,7 +4541,7 @@ function calibShort() {
   if (!S.loaded) return 'loading…';
   if (!c) return `looking for the tag (${S.tag.obs.length} sightings)`;
   const fs = !fit ? (S.flat ? 'no depth: people flat at their size distance' : 'depth: waiting') : fit.stale ? 'depth scale held' : c.mode === 'tag' ? `depth fit ${(100 * fit.err).toFixed(1)}% on ${fit.n} px`
-    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'model' ? 'metric depth (Depth Pro 2 S, the smallest size)' : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
+    : fit.how === 'tof' ? `depth from the 8×8 sensor ${(100 * fit.err).toFixed(1)}% on ${fit.n} zones` : fit.how === 'model' ? (S.depthKind === 'dp2b' ? 'metric depth (Depth Pro 2 B)' : 'metric depth (Depth Pro 2 S, the smallest size)') : fit.how === 'floor' ? `depth fitted on the floor ${(100 * fit.err).toFixed(1)}%` : fit.how === 'person' ? 'scale from body size ASSUMED' : fit.how === 'objects' ? 'scale from object sizes ASSUMED' : fit.how === 'plane' ? 'depth from the assumed height' : `depth from an assumed ${ASSUMED_SCENE_Z} m`;
   if (c.mode === 'tag') return `tag #${c.id} · focal ${c.f.toFixed(0)} px ${c.fMeasured ? 'measured' : 'ASSUMED'} · camera ${c.camHeight.toFixed(2)} m above the plane · ${fs}`;
   const h = c.hFrom === 'typed' ? `camera ${c.hEst.toFixed(2)} m up ASSUMED` : c.hFrom === 'feet' ? `camera ${c.hEst.toFixed(2)} m up (from feet)` : c.hFrom === 'plane' ? `camera ${c.hEst.toFixed(2)} m up (plane)` : `camera ${S.opt.camH.toFixed(2)} m up ASSUMED`;
   return `no tag · ${h} · HFOV ${c.hfov}° ${c.fSrc === 'assumed' ? 'ASSUMED' : /^estimated/.test(c.fSrc) ? 'estimated' : 'remembered'} · plane ${S.plane.n ? 'from depth' : tiltOn() ? `tilted ${S.tilt.pitch.toFixed(0)}° (upright people)` : 'level, ASSUMED'} · ${fs}`;
